@@ -1,1322 +1,798 @@
-import { createRequire } from "node:module";
-import { BrowserWindow, app, ipcMain, safeStorage } from "electron";
-import path from "path";
-import fs from "fs/promises";
-import { exec } from "child_process";
-import { fileURLToPath } from "url";
+import { createRequire as e } from "node:module";
+import { BrowserWindow as t, app as n, ipcMain as r, safeStorage as i } from "electron";
+import a from "path";
+import o from "fs/promises";
+import { execFile as s } from "child_process";
+import { fileURLToPath as c } from "url";
 //#region \0rolldown/runtime.js
-var __create = Object.create;
-var __defProp = Object.defineProperty;
-var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __getOwnPropNames = Object.getOwnPropertyNames;
-var __getProtoOf = Object.getPrototypeOf;
-var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod), cb = null), mod.exports);
-var __copyProps = (to, from, except, desc) => {
-	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
-		key = keys[i];
-		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
-			get: ((k) => from[k]).bind(null, key),
-			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
-		});
-	}
-	return to;
-};
-var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", {
-	value: mod,
-	enumerable: true
-}) : target, mod));
-var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-//#endregion
-//#region node_modules/node-pty/lib/utils.js
-var require_utils = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2017, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.loadNativeModule = exports.assign = void 0;
-	function assign(target) {
-		var sources = [];
-		for (var _i = 1; _i < arguments.length; _i++) sources[_i - 1] = arguments[_i];
-		sources.forEach(function(source) {
-			return Object.keys(source).forEach(function(key) {
-				return target[key] = source[key];
+var l = Object.create, u = Object.defineProperty, d = Object.getOwnPropertyDescriptor, f = Object.getOwnPropertyNames, p = Object.getPrototypeOf, m = Object.prototype.hasOwnProperty, h = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t.exports), g = (e, t, n, r) => {
+	if (t && typeof t == "object" || typeof t == "function") for (var i = f(t), a = 0, o = i.length, s; a < o; a++) s = i[a], !m.call(e, s) && s !== n && u(e, s, {
+		get: ((e) => t[e]).bind(null, s),
+		enumerable: !(r = d(t, s)) || r.enumerable
+	});
+	return e;
+}, _ = (e, t, n) => (n = e == null ? {} : l(p(e)), g(t || !e || !e.__esModule ? u(n, "default", {
+	value: e,
+	enumerable: !0
+}) : n, e)), v = /* @__PURE__ */ e(import.meta.url), y = /* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.loadNativeModule = e.assign = void 0;
+	function t(e) {
+		return [...arguments].slice(1).forEach(function(t) {
+			return Object.keys(t).forEach(function(n) {
+				return e[n] = t[n];
 			});
-		});
-		return target;
+		}), e;
 	}
-	exports.assign = assign;
-	function loadNativeModule(name) {
-		var dirs = [
+	e.assign = t;
+	function n(e) {
+		for (var t = [
 			"build/Release",
 			"build/Debug",
 			"prebuilds/" + process.platform + "-" + process.arch
-		];
-		var relative = ["..", "."];
-		var lastError;
-		for (var _i = 0, dirs_1 = dirs; _i < dirs_1.length; _i++) {
-			var d = dirs_1[_i];
-			for (var _a = 0, relative_1 = relative; _a < relative_1.length; _a++) {
-				var dir = relative_1[_a] + "/" + d + "/";
-				try {
-					return {
-						dir,
-						module: __require(dir + "/" + name + ".node")
-					};
-				} catch (e) {
-					lastError = e;
-				}
+		], n = ["..", "."], r, i = 0, a = t; i < a.length; i++) for (var o = a[i], s = 0, c = n; s < c.length; s++) {
+			var l = c[s] + "/" + o + "/";
+			try {
+				return {
+					dir: l,
+					module: v(l + "/" + e + ".node")
+				};
+			} catch (e) {
+				r = e;
 			}
 		}
-		throw new Error("Failed to load native module: " + name + ".node, checked: " + dirs.join(", ") + ": " + lastError);
+		throw Error("Failed to load native module: " + e + ".node, checked: " + t.join(", ") + ": " + r);
 	}
-	exports.loadNativeModule = loadNativeModule;
-}));
-//#endregion
-//#region node_modules/node-pty/lib/eventEmitter2.js
-var require_eventEmitter2 = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2019, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.EventEmitter2 = void 0;
-	exports.EventEmitter2 = function() {
-		function EventEmitter2() {
+	e.loadNativeModule = n;
+})), b = /* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.EventEmitter2 = void 0, e.EventEmitter2 = function() {
+		function e() {
 			this._listeners = [];
 		}
-		Object.defineProperty(EventEmitter2.prototype, "event", {
+		return Object.defineProperty(e.prototype, "event", {
 			get: function() {
-				var _this = this;
-				if (!this._event) this._event = function(listener) {
-					_this._listeners.push(listener);
-					return { dispose: function() {
-						for (var i = 0; i < _this._listeners.length; i++) if (_this._listeners[i] === listener) {
-							_this._listeners.splice(i, 1);
+				var e = this;
+				return this._event ||= function(t) {
+					return e._listeners.push(t), { dispose: function() {
+						for (var n = 0; n < e._listeners.length; n++) if (e._listeners[n] === t) {
+							e._listeners.splice(n, 1);
 							return;
 						}
 					} };
-				};
-				return this._event;
+				}, this._event;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		EventEmitter2.prototype.fire = function(data) {
-			var queue = [];
-			for (var i = 0; i < this._listeners.length; i++) queue.push(this._listeners[i]);
-			for (var i = 0; i < queue.length; i++) queue[i].call(void 0, data);
-		};
-		return EventEmitter2;
+			enumerable: !1,
+			configurable: !0
+		}), e.prototype.fire = function(e) {
+			for (var t = [], n = 0; n < this._listeners.length; n++) t.push(this._listeners[n]);
+			for (var n = 0; n < t.length; n++) t[n].call(void 0, e);
+		}, e;
 	}();
-}));
-//#endregion
-//#region node_modules/node-pty/lib/terminal.js
-var require_terminal = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2012-2015, Christopher Jeffrey (MIT License)
-	* Copyright (c) 2016, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.Terminal = exports.DEFAULT_ROWS = exports.DEFAULT_COLS = void 0;
-	var events_1 = __require("events");
-	var eventEmitter2_1 = require_eventEmitter2();
-	exports.DEFAULT_COLS = 80;
-	exports.DEFAULT_ROWS = 24;
-	/**
-	* Default messages to indicate PAUSE/RESUME for automatic flow control.
-	* To avoid conflicts with rebound XON/XOFF control codes (such as on-my-zsh),
-	* the sequences can be customized in `IPtyForkOptions`.
-	*/
-	var FLOW_CONTROL_PAUSE = "";
-	var FLOW_CONTROL_RESUME = "";
-	exports.Terminal = function() {
-		function Terminal(opt) {
-			this._pid = 0;
-			this._fd = 0;
-			this._cols = 0;
-			this._rows = 0;
-			this._readable = false;
-			this._writable = false;
-			this._onData = new eventEmitter2_1.EventEmitter2();
-			this._onExit = new eventEmitter2_1.EventEmitter2();
-			this._internalee = new events_1.EventEmitter();
-			this.handleFlowControl = !!(opt === null || opt === void 0 ? void 0 : opt.handleFlowControl);
-			this._flowControlPause = (opt === null || opt === void 0 ? void 0 : opt.flowControlPause) || FLOW_CONTROL_PAUSE;
-			this._flowControlResume = (opt === null || opt === void 0 ? void 0 : opt.flowControlResume) || FLOW_CONTROL_RESUME;
-			if (!opt) return;
-			this._checkType("name", opt.name ? opt.name : void 0, "string");
-			this._checkType("cols", opt.cols ? opt.cols : void 0, "number");
-			this._checkType("rows", opt.rows ? opt.rows : void 0, "number");
-			this._checkType("cwd", opt.cwd ? opt.cwd : void 0, "string");
-			this._checkType("env", opt.env ? opt.env : void 0, "object");
-			this._checkType("uid", opt.uid ? opt.uid : void 0, "number");
-			this._checkType("gid", opt.gid ? opt.gid : void 0, "number");
-			this._checkType("encoding", opt.encoding ? opt.encoding : void 0, "string");
+})), x = /* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.Terminal = e.DEFAULT_ROWS = e.DEFAULT_COLS = void 0;
+	var t = v("events"), n = b();
+	e.DEFAULT_COLS = 80, e.DEFAULT_ROWS = 24;
+	var r = "", i = "";
+	e.Terminal = function() {
+		function e(e) {
+			this._pid = 0, this._fd = 0, this._cols = 0, this._rows = 0, this._readable = !1, this._writable = !1, this._onData = new n.EventEmitter2(), this._onExit = new n.EventEmitter2(), this._internalee = new t.EventEmitter(), this.handleFlowControl = !!e?.handleFlowControl, this._flowControlPause = e?.flowControlPause || r, this._flowControlResume = e?.flowControlResume || i, e && (this._checkType("name", e.name ? e.name : void 0, "string"), this._checkType("cols", e.cols ? e.cols : void 0, "number"), this._checkType("rows", e.rows ? e.rows : void 0, "number"), this._checkType("cwd", e.cwd ? e.cwd : void 0, "string"), this._checkType("env", e.env ? e.env : void 0, "object"), this._checkType("uid", e.uid ? e.uid : void 0, "number"), this._checkType("gid", e.gid ? e.gid : void 0, "number"), this._checkType("encoding", e.encoding ? e.encoding : void 0, "string"));
 		}
-		Object.defineProperty(Terminal.prototype, "onData", {
+		return Object.defineProperty(e.prototype, "onData", {
 			get: function() {
 				return this._onData.event;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(Terminal.prototype, "onExit", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "onExit", {
 			get: function() {
 				return this._onExit.event;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(Terminal.prototype, "pid", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "pid", {
 			get: function() {
 				return this._pid;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(Terminal.prototype, "cols", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "cols", {
 			get: function() {
 				return this._cols;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(Terminal.prototype, "rows", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "rows", {
 			get: function() {
 				return this._rows;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Terminal.prototype.write = function(data) {
+			enumerable: !1,
+			configurable: !0
+		}), e.prototype.write = function(e) {
 			if (this.handleFlowControl) {
-				if (data === this._flowControlPause) {
+				if (e === this._flowControlPause) {
 					this.pause();
 					return;
 				}
-				if (data === this._flowControlResume) {
+				if (e === this._flowControlResume) {
 					this.resume();
 					return;
 				}
 			}
-			this._write(data);
-		};
-		Terminal.prototype._forwardEvents = function() {
-			var _this = this;
-			this.on("data", function(e) {
-				return _this._onData.fire(e);
-			});
-			this.on("exit", function(exitCode, signal) {
-				return _this._onExit.fire({
-					exitCode,
-					signal
+			this._write(e);
+		}, e.prototype._forwardEvents = function() {
+			var e = this;
+			this.on("data", function(t) {
+				return e._onData.fire(t);
+			}), this.on("exit", function(t, n) {
+				return e._onExit.fire({
+					exitCode: t,
+					signal: n
 				});
 			});
-		};
-		Terminal.prototype._checkType = function(name, value, type, allowArray) {
-			if (allowArray === void 0) allowArray = false;
-			if (value === void 0) return;
-			if (allowArray) {
-				if (Array.isArray(value)) {
-					value.forEach(function(v, i) {
-						if (typeof v !== type) throw new Error(name + "[" + i + "] must be a " + type + " (not a " + typeof v[i] + ")");
+		}, e.prototype._checkType = function(e, t, n, r) {
+			if (r === void 0 && (r = !1), t !== void 0) {
+				if (r && Array.isArray(t)) {
+					t.forEach(function(t, r) {
+						if (typeof t !== n) throw Error(e + "[" + r + "] must be a " + n + " (not a " + typeof t[r] + ")");
 					});
 					return;
 				}
+				if (typeof t !== n) throw Error(e + " must be a " + n + " (not a " + typeof t + ")");
 			}
-			if (typeof value !== type) throw new Error(name + " must be a " + type + " (not a " + typeof value + ")");
-		};
-		/** See net.Socket.end */
-		Terminal.prototype.end = function(data) {
-			this._socket.end(data);
-		};
-		/** See stream.Readable.pipe */
-		Terminal.prototype.pipe = function(dest, options) {
-			return this._socket.pipe(dest, options);
-		};
-		/** See net.Socket.pause */
-		Terminal.prototype.pause = function() {
+		}, e.prototype.end = function(e) {
+			this._socket.end(e);
+		}, e.prototype.pipe = function(e, t) {
+			return this._socket.pipe(e, t);
+		}, e.prototype.pause = function() {
 			return this._socket.pause();
-		};
-		/** See net.Socket.resume */
-		Terminal.prototype.resume = function() {
+		}, e.prototype.resume = function() {
 			return this._socket.resume();
-		};
-		/** See net.Socket.setEncoding */
-		Terminal.prototype.setEncoding = function(encoding) {
-			if (this._socket._decoder) delete this._socket._decoder;
-			if (encoding) this._socket.setEncoding(encoding);
-		};
-		Terminal.prototype.addListener = function(eventName, listener) {
-			this.on(eventName, listener);
-		};
-		Terminal.prototype.on = function(eventName, listener) {
-			if (eventName === "close") {
-				this._internalee.on("close", listener);
+		}, e.prototype.setEncoding = function(e) {
+			this._socket._decoder && delete this._socket._decoder, e && this._socket.setEncoding(e);
+		}, e.prototype.addListener = function(e, t) {
+			this.on(e, t);
+		}, e.prototype.on = function(e, t) {
+			if (e === "close") {
+				this._internalee.on("close", t);
 				return;
 			}
-			this._socket.on(eventName, listener);
-		};
-		Terminal.prototype.emit = function(eventName) {
-			var args = [];
-			for (var _i = 1; _i < arguments.length; _i++) args[_i - 1] = arguments[_i];
-			if (eventName === "close") return this._internalee.emit.apply(this._internalee, arguments);
-			return this._socket.emit.apply(this._socket, arguments);
-		};
-		Terminal.prototype.listeners = function(eventName) {
-			return this._socket.listeners(eventName);
-		};
-		Terminal.prototype.removeListener = function(eventName, listener) {
-			this._socket.removeListener(eventName, listener);
-		};
-		Terminal.prototype.removeAllListeners = function(eventName) {
-			this._socket.removeAllListeners(eventName);
-		};
-		Terminal.prototype.once = function(eventName, listener) {
-			this._socket.once(eventName, listener);
-		};
-		Terminal.prototype._close = function() {
-			this._socket.readable = false;
-			this.write = function() {};
-			this.end = function() {};
-			this._writable = false;
-			this._readable = false;
-		};
-		Terminal.prototype._parseEnv = function(env) {
-			var keys = Object.keys(env || {});
-			var pairs = [];
-			for (var i = 0; i < keys.length; i++) {
-				if (keys[i] === void 0) continue;
-				pairs.push(keys[i] + "=" + env[keys[i]]);
-			}
-			return pairs;
-		};
-		return Terminal;
+			this._socket.on(e, t);
+		}, e.prototype.emit = function(e) {
+			return e === "close" ? this._internalee.emit.apply(this._internalee, arguments) : this._socket.emit.apply(this._socket, arguments);
+		}, e.prototype.listeners = function(e) {
+			return this._socket.listeners(e);
+		}, e.prototype.removeListener = function(e, t) {
+			this._socket.removeListener(e, t);
+		}, e.prototype.removeAllListeners = function(e) {
+			this._socket.removeAllListeners(e);
+		}, e.prototype.once = function(e, t) {
+			this._socket.once(e, t);
+		}, e.prototype._close = function() {
+			this._socket.readable = !1, this.write = function() {}, this.end = function() {}, this._writable = !1, this._readable = !1;
+		}, e.prototype._parseEnv = function(e) {
+			for (var t = Object.keys(e || {}), n = [], r = 0; r < t.length; r++) t[r] !== void 0 && n.push(t[r] + "=" + e[t[r]]);
+			return n;
+		}, e;
 	}();
-}));
-//#endregion
-//#region node_modules/node-pty/lib/shared/conout.js
-var require_conout = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2020, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.getWorkerPipeName = void 0;
-	function getWorkerPipeName(conoutPipeName) {
-		return conoutPipeName + "-worker";
+})), S = /* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.getWorkerPipeName = void 0;
+	function t(e) {
+		return e + "-worker";
 	}
-	exports.getWorkerPipeName = getWorkerPipeName;
-}));
-//#endregion
-//#region node_modules/node-pty/lib/windowsConoutConnection.js
-var require_windowsConoutConnection = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2020, Microsoft Corporation (MIT License).
-	*/
-	var __awaiter = exports && exports.__awaiter || function(thisArg, _arguments, P, generator) {
-		function adopt(value) {
-			return value instanceof P ? value : new P(function(resolve) {
-				resolve(value);
+	e.getWorkerPipeName = t;
+})), C = /* @__PURE__ */ h(((e) => {
+	var t = e && e.__awaiter || function(e, t, n, r) {
+		function i(e) {
+			return e instanceof n ? e : new n(function(t) {
+				t(e);
 			});
 		}
-		return new (P || (P = Promise))(function(resolve, reject) {
-			function fulfilled(value) {
+		return new (n ||= Promise)(function(n, a) {
+			function o(e) {
 				try {
-					step(generator.next(value));
+					c(r.next(e));
 				} catch (e) {
-					reject(e);
+					a(e);
 				}
 			}
-			function rejected(value) {
+			function s(e) {
 				try {
-					step(generator["throw"](value));
+					c(r.throw(e));
 				} catch (e) {
-					reject(e);
+					a(e);
 				}
 			}
-			function step(result) {
-				result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected);
+			function c(e) {
+				e.done ? n(e.value) : i(e.value).then(o, s);
 			}
-			step((generator = generator.apply(thisArg, _arguments || [])).next());
+			c((r = r.apply(e, t || [])).next());
 		});
-	};
-	var __generator = exports && exports.__generator || function(thisArg, body) {
-		var _ = {
+	}, n = e && e.__generator || function(e, t) {
+		var n = {
 			label: 0,
 			sent: function() {
-				if (t[0] & 1) throw t[1];
-				return t[1];
+				if (a[0] & 1) throw a[1];
+				return a[1];
 			},
 			trys: [],
 			ops: []
-		}, f, y, t, g;
-		return g = {
-			next: verb(0),
-			"throw": verb(1),
-			"return": verb(2)
-		}, typeof Symbol === "function" && (g[Symbol.iterator] = function() {
+		}, r, i, a, o;
+		return o = {
+			next: s(0),
+			throw: s(1),
+			return: s(2)
+		}, typeof Symbol == "function" && (o[Symbol.iterator] = function() {
 			return this;
-		}), g;
-		function verb(n) {
-			return function(v) {
-				return step([n, v]);
+		}), o;
+		function s(e) {
+			return function(t) {
+				return c([e, t]);
 			};
 		}
-		function step(op) {
-			if (f) throw new TypeError("Generator is already executing.");
-			while (_) try {
-				if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
-				if (y = 0, t) op = [op[0] & 2, t.value];
-				switch (op[0]) {
+		function c(o) {
+			if (r) throw TypeError("Generator is already executing.");
+			for (; n;) try {
+				if (r = 1, i && (a = o[0] & 2 ? i.return : o[0] ? i.throw || ((a = i.return) && a.call(i), 0) : i.next) && !(a = a.call(i, o[1])).done) return a;
+				switch (i = 0, a && (o = [o[0] & 2, a.value]), o[0]) {
 					case 0:
 					case 1:
-						t = op;
+						a = o;
 						break;
-					case 4:
-						_.label++;
-						return {
-							value: op[1],
-							done: false
-						};
+					case 4: return n.label++, {
+						value: o[1],
+						done: !1
+					};
 					case 5:
-						_.label++;
-						y = op[1];
-						op = [0];
+						n.label++, i = o[1], o = [0];
 						continue;
 					case 7:
-						op = _.ops.pop();
-						_.trys.pop();
+						o = n.ops.pop(), n.trys.pop();
 						continue;
 					default:
-						if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) {
-							_ = 0;
+						if ((a = n.trys, !(a = a.length > 0 && a[a.length - 1])) && (o[0] === 6 || o[0] === 2)) {
+							n = 0;
 							continue;
 						}
-						if (op[0] === 3 && (!t || op[1] > t[0] && op[1] < t[3])) {
-							_.label = op[1];
+						if (o[0] === 3 && (!a || o[1] > a[0] && o[1] < a[3])) {
+							n.label = o[1];
 							break;
 						}
-						if (op[0] === 6 && _.label < t[1]) {
-							_.label = t[1];
-							t = op;
+						if (o[0] === 6 && n.label < a[1]) {
+							n.label = a[1], a = o;
 							break;
 						}
-						if (t && _.label < t[2]) {
-							_.label = t[2];
-							_.ops.push(op);
+						if (a && n.label < a[2]) {
+							n.label = a[2], n.ops.push(o);
 							break;
 						}
-						if (t[2]) _.ops.pop();
-						_.trys.pop();
+						a[2] && n.ops.pop(), n.trys.pop();
 						continue;
 				}
-				op = body.call(thisArg, _);
+				o = t.call(e, n);
 			} catch (e) {
-				op = [6, e];
-				y = 0;
+				o = [6, e], i = 0;
 			} finally {
-				f = t = 0;
+				r = a = 0;
 			}
-			if (op[0] & 5) throw op[1];
+			if (o[0] & 5) throw o[1];
 			return {
-				value: op[0] ? op[1] : void 0,
-				done: true
+				value: o[0] ? o[1] : void 0,
+				done: !0
 			};
 		}
 	};
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.ConoutConnection = void 0;
-	var worker_threads_1 = __require("worker_threads");
-	var conout_1 = require_conout();
-	var path_1 = __require("path");
-	var eventEmitter2_1 = require_eventEmitter2();
-	/**
-	* The amount of time to wait for additional data after the conpty shell process has exited before
-	* shutting down the worker and sockets. The timer will be reset if a new data event comes in after
-	* the timer has started.
-	*/
-	var FLUSH_DATA_INTERVAL = 1e3;
-	exports.ConoutConnection = function() {
-		function ConoutConnection(_conoutPipeName, _useConptyDll) {
-			var _this = this;
-			this._conoutPipeName = _conoutPipeName;
-			this._useConptyDll = _useConptyDll;
-			this._isDisposed = false;
-			this._onReady = new eventEmitter2_1.EventEmitter2();
-			var workerData = { conoutPipeName: _conoutPipeName };
-			var scriptPath = __dirname.replace("node_modules.asar", "node_modules.asar.unpacked");
-			this._worker = new worker_threads_1.Worker(path_1.join(scriptPath, "worker/conoutSocketWorker.js"), { workerData });
-			this._worker.on("message", function(message) {
-				switch (message) {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.ConoutConnection = void 0;
+	var r = v("worker_threads"), i = S(), a = v("path"), o = b(), s = 1e3;
+	e.ConoutConnection = function() {
+		function e(e, t) {
+			var n = this;
+			this._conoutPipeName = e, this._useConptyDll = t, this._isDisposed = !1, this._onReady = new o.EventEmitter2();
+			var i = { conoutPipeName: e }, s = __dirname.replace("node_modules.asar", "node_modules.asar.unpacked");
+			this._worker = new r.Worker(a.join(s, "worker/conoutSocketWorker.js"), { workerData: i }), this._worker.on("message", function(e) {
+				switch (e) {
 					case 1:
-						_this._onReady.fire();
+						n._onReady.fire();
 						return;
-					default: console.warn("Unexpected ConoutWorkerMessage", message);
+					default: console.warn("Unexpected ConoutWorkerMessage", e);
 				}
 			});
 		}
-		Object.defineProperty(ConoutConnection.prototype, "onReady", {
+		return Object.defineProperty(e.prototype, "onReady", {
 			get: function() {
 				return this._onReady.event;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		ConoutConnection.prototype.dispose = function() {
-			if (!this._useConptyDll && this._isDisposed) return;
-			this._isDisposed = true;
-			this._drainDataAndClose();
-		};
-		ConoutConnection.prototype.connectSocket = function(socket) {
-			socket.connect(conout_1.getWorkerPipeName(this._conoutPipeName));
-		};
-		ConoutConnection.prototype._drainDataAndClose = function() {
-			var _this = this;
-			if (this._drainTimeout) clearTimeout(this._drainTimeout);
-			this._drainTimeout = setTimeout(function() {
-				return _this._destroySocket();
-			}, FLUSH_DATA_INTERVAL);
-		};
-		ConoutConnection.prototype._destroySocket = function() {
-			return __awaiter(this, void 0, void 0, function() {
-				return __generator(this, function(_a) {
-					switch (_a.label) {
+			enumerable: !1,
+			configurable: !0
+		}), e.prototype.dispose = function() {
+			!this._useConptyDll && this._isDisposed || (this._isDisposed = !0, this._drainDataAndClose());
+		}, e.prototype.connectSocket = function(e) {
+			e.connect(i.getWorkerPipeName(this._conoutPipeName));
+		}, e.prototype._drainDataAndClose = function() {
+			var e = this;
+			this._drainTimeout && clearTimeout(this._drainTimeout), this._drainTimeout = setTimeout(function() {
+				return e._destroySocket();
+			}, s);
+		}, e.prototype._destroySocket = function() {
+			return t(this, void 0, void 0, function() {
+				return n(this, function(e) {
+					switch (e.label) {
 						case 0: return [4, this._worker.terminate()];
-						case 1:
-							_a.sent();
-							return [2];
+						case 1: return e.sent(), [2];
 					}
 				});
 			});
-		};
-		return ConoutConnection;
+		}, e;
 	}();
-}));
-//#endregion
-//#region node_modules/node-pty/lib/windowsPtyAgent.js
-var require_windowsPtyAgent = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2012-2015, Christopher Jeffrey, Peter Sunde (MIT License)
-	* Copyright (c) 2016, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.argsToCommandLine = exports.WindowsPtyAgent = void 0;
-	var fs$2 = __require("fs");
-	var os = __require("os");
-	var path$2 = __require("path");
-	var child_process_1 = __require("child_process");
-	var net_1 = __require("net");
-	var windowsConoutConnection_1 = require_windowsConoutConnection();
-	var utils_1 = require_utils();
-	var conptyNative;
-	var winptyNative;
-	/**
-	* The amount of time to wait for additional data after the conpty shell process has exited before
-	* shutting down the socket. The timer will be reset if a new data event comes in after the timer
-	* has started.
-	*/
-	var FLUSH_DATA_INTERVAL = 1e3;
-	exports.WindowsPtyAgent = function() {
-		function WindowsPtyAgent(file, args, env, cwd, cols, rows, debug, _useConpty, _useConptyDll, conptyInheritCursor) {
-			var _this = this;
-			if (_useConptyDll === void 0) _useConptyDll = false;
-			if (conptyInheritCursor === void 0) conptyInheritCursor = false;
-			this._useConpty = _useConpty;
-			this._useConptyDll = _useConptyDll;
-			this._pid = 0;
-			this._innerPid = 0;
-			if (this._useConpty === void 0 || this._useConpty === true) this._useConpty = this._getWindowsBuildNumber() >= 18309;
-			if (this._useConpty) {
-				if (!conptyNative) conptyNative = utils_1.loadNativeModule("conpty").module;
-			} else if (!winptyNative) winptyNative = utils_1.loadNativeModule("pty").module;
-			this._ptyNative = this._useConpty ? conptyNative : winptyNative;
-			cwd = path$2.resolve(cwd);
-			var commandLine = argsToCommandLine(file, args);
-			var term;
-			if (this._useConpty) term = this._ptyNative.startProcess(file, cols, rows, debug, this._generatePipeName(), conptyInheritCursor, this._useConptyDll);
-			else {
-				term = this._ptyNative.startProcess(file, commandLine, env, cwd, cols, rows, debug);
-				this._pid = term.pid;
-				this._innerPid = term.innerPid;
-			}
-			this._fd = term.fd;
-			this._pty = term.pty;
-			this._outSocket = new net_1.Socket();
-			this._outSocket.setEncoding("utf8");
-			this._conoutSocketWorker = new windowsConoutConnection_1.ConoutConnection(term.conout, this._useConptyDll);
-			this._conoutSocketWorker.onReady(function() {
-				_this._conoutSocketWorker.connectSocket(_this._outSocket);
+})), w = /* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.argsToCommandLine = e.WindowsPtyAgent = void 0;
+	var t = v("fs"), n = v("os"), r = v("path"), i = v("child_process"), a = v("net"), o = C(), s = y(), c, l, u = 1e3;
+	e.WindowsPtyAgent = function() {
+		function e(e, n, i, u, f, p, m, h, g, _) {
+			var v = this;
+			g === void 0 && (g = !1), _ === void 0 && (_ = !1), this._useConpty = h, this._useConptyDll = g, this._pid = 0, this._innerPid = 0, (this._useConpty === void 0 || this._useConpty === !0) && (this._useConpty = this._getWindowsBuildNumber() >= 18309), this._useConpty ? c ||= s.loadNativeModule("conpty").module : l ||= s.loadNativeModule("pty").module, this._ptyNative = this._useConpty ? c : l, u = r.resolve(u);
+			var y = d(e, n), b;
+			this._useConpty ? b = this._ptyNative.startProcess(e, f, p, m, this._generatePipeName(), _, this._useConptyDll) : (b = this._ptyNative.startProcess(e, y, i, u, f, p, m), this._pid = b.pid, this._innerPid = b.innerPid), this._fd = b.fd, this._pty = b.pty, this._outSocket = new a.Socket(), this._outSocket.setEncoding("utf8"), this._conoutSocketWorker = new o.ConoutConnection(b.conout, this._useConptyDll), this._conoutSocketWorker.onReady(function() {
+				v._conoutSocketWorker.connectSocket(v._outSocket);
+			}), this._outSocket.on("connect", function() {
+				v._outSocket.emit("ready_datapipe");
 			});
-			this._outSocket.on("connect", function() {
-				_this._outSocket.emit("ready_datapipe");
-			});
-			var inSocketFD = fs$2.openSync(term.conin, "w");
-			this._inSocket = new net_1.Socket({
-				fd: inSocketFD,
-				readable: false,
-				writable: true
-			});
-			this._inSocket.setEncoding("utf8");
-			if (this._useConpty) {
-				var connect = this._ptyNative.connect(this._pty, commandLine, cwd, env, this._useConptyDll, function(c) {
-					return _this._$onProcessExit(c);
+			var x = t.openSync(b.conin, "w");
+			if (this._inSocket = new a.Socket({
+				fd: x,
+				readable: !1,
+				writable: !0
+			}), this._inSocket.setEncoding("utf8"), this._useConpty) {
+				var S = this._ptyNative.connect(this._pty, y, u, i, this._useConptyDll, function(e) {
+					return v._$onProcessExit(e);
 				});
-				this._innerPid = connect.pid;
+				this._innerPid = S.pid;
 			}
 		}
-		Object.defineProperty(WindowsPtyAgent.prototype, "inSocket", {
+		return Object.defineProperty(e.prototype, "inSocket", {
 			get: function() {
 				return this._inSocket;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsPtyAgent.prototype, "outSocket", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "outSocket", {
 			get: function() {
 				return this._outSocket;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsPtyAgent.prototype, "fd", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "fd", {
 			get: function() {
 				return this._fd;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsPtyAgent.prototype, "innerPid", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "innerPid", {
 			get: function() {
 				return this._innerPid;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsPtyAgent.prototype, "pty", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(e.prototype, "pty", {
 			get: function() {
 				return this._pty;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		WindowsPtyAgent.prototype.resize = function(cols, rows) {
+			enumerable: !1,
+			configurable: !0
+		}), e.prototype.resize = function(e, t) {
 			if (this._useConpty) {
-				if (this._exitCode !== void 0) throw new Error("Cannot resize a pty that has already exited");
-				this._ptyNative.resize(this._pty, cols, rows, this._useConptyDll);
+				if (this._exitCode !== void 0) throw Error("Cannot resize a pty that has already exited");
+				this._ptyNative.resize(this._pty, e, t, this._useConptyDll);
 				return;
 			}
-			this._ptyNative.resize(this._pid, cols, rows);
-		};
-		WindowsPtyAgent.prototype.clear = function() {
-			if (this._useConpty) this._ptyNative.clear(this._pty, this._useConptyDll);
-		};
-		WindowsPtyAgent.prototype.kill = function() {
-			var _this = this;
-			if (this._useConpty) if (!this._useConptyDll) {
-				this._inSocket.readable = false;
-				this._outSocket.readable = false;
-				this._getConsoleProcessList().then(function(consoleProcessList) {
-					consoleProcessList.forEach(function(pid) {
-						try {
-							process.kill(pid);
-						} catch (e) {}
-					});
-				});
-				this._ptyNative.kill(this._pty, this._useConptyDll);
-				this._conoutSocketWorker.dispose();
-			} else {
-				this._inSocket.destroy();
-				this._ptyNative.kill(this._pty, this._useConptyDll);
-				this._outSocket.on("data", function() {
-					_this._conoutSocketWorker.dispose();
-				});
-			}
-			else {
-				var processList = this._ptyNative.getProcessList(this._pid);
-				this._ptyNative.kill(this._pid, this._innerPid);
-				processList.forEach(function(pid) {
+			this._ptyNative.resize(this._pid, e, t);
+		}, e.prototype.clear = function() {
+			this._useConpty && this._ptyNative.clear(this._pty, this._useConptyDll);
+		}, e.prototype.kill = function() {
+			var e = this;
+			if (this._useConpty) this._useConptyDll ? (this._inSocket.destroy(), this._ptyNative.kill(this._pty, this._useConptyDll), this._outSocket.on("data", function() {
+				e._conoutSocketWorker.dispose();
+			})) : (this._inSocket.readable = !1, this._outSocket.readable = !1, this._getConsoleProcessList().then(function(e) {
+				e.forEach(function(e) {
 					try {
-						process.kill(pid);
-					} catch (e) {}
+						process.kill(e);
+					} catch {}
+				});
+			}), this._ptyNative.kill(this._pty, this._useConptyDll), this._conoutSocketWorker.dispose());
+			else {
+				var t = this._ptyNative.getProcessList(this._pid);
+				this._ptyNative.kill(this._pid, this._innerPid), t.forEach(function(e) {
+					try {
+						process.kill(e);
+					} catch {}
 				});
 			}
-		};
-		WindowsPtyAgent.prototype._getConsoleProcessList = function() {
-			var _this = this;
-			return new Promise(function(resolve) {
-				var agent = child_process_1.fork(path$2.join(__dirname, "conpty_console_list_agent"), [_this._innerPid.toString()]);
-				agent.on("message", function(message) {
-					clearTimeout(timeout);
-					resolve(message.consoleProcessList);
+		}, e.prototype._getConsoleProcessList = function() {
+			var e = this;
+			return new Promise(function(t) {
+				var n = i.fork(r.join(__dirname, "conpty_console_list_agent"), [e._innerPid.toString()]);
+				n.on("message", function(e) {
+					clearTimeout(a), t(e.consoleProcessList);
 				});
-				var timeout = setTimeout(function() {
-					agent.kill();
-					resolve([_this._innerPid]);
+				var a = setTimeout(function() {
+					n.kill(), t([e._innerPid]);
 				}, 5e3);
 			});
-		};
-		Object.defineProperty(WindowsPtyAgent.prototype, "exitCode", {
+		}, Object.defineProperty(e.prototype, "exitCode", {
 			get: function() {
 				if (this._useConpty) return this._exitCode;
-				var winptyExitCode = this._ptyNative.getExitCode(this._innerPid);
-				return winptyExitCode === -1 ? void 0 : winptyExitCode;
+				var e = this._ptyNative.getExitCode(this._innerPid);
+				return e === -1 ? void 0 : e;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		WindowsPtyAgent.prototype._getWindowsBuildNumber = function() {
-			var osVersion = /(\d+)\.(\d+)\.(\d+)/g.exec(os.release());
-			var buildNumber = 0;
-			if (osVersion && osVersion.length === 4) buildNumber = parseInt(osVersion[3]);
-			return buildNumber;
-		};
-		WindowsPtyAgent.prototype._generatePipeName = function() {
+			enumerable: !1,
+			configurable: !0
+		}), e.prototype._getWindowsBuildNumber = function() {
+			var e = /(\d+)\.(\d+)\.(\d+)/g.exec(n.release()), t = 0;
+			return e && e.length === 4 && (t = parseInt(e[3])), t;
+		}, e.prototype._generatePipeName = function() {
 			return "conpty-" + Math.random() * 1e7;
-		};
-		/**
-		* Triggered from the native side when a contpy process exits.
-		*/
-		WindowsPtyAgent.prototype._$onProcessExit = function(exitCode) {
-			var _this = this;
-			this._exitCode = exitCode;
-			if (!this._useConptyDll) {
-				this._flushDataAndCleanUp();
-				this._outSocket.on("data", function() {
-					return _this._flushDataAndCleanUp();
-				});
-			}
-		};
-		WindowsPtyAgent.prototype._flushDataAndCleanUp = function() {
-			var _this = this;
-			if (this._useConptyDll) return;
-			if (this._closeTimeout) clearTimeout(this._closeTimeout);
-			this._closeTimeout = setTimeout(function() {
-				return _this._cleanUpProcess();
-			}, FLUSH_DATA_INTERVAL);
-		};
-		WindowsPtyAgent.prototype._cleanUpProcess = function() {
-			if (this._useConptyDll) return;
-			this._inSocket.readable = false;
-			this._outSocket.readable = false;
-			this._outSocket.destroy();
-		};
-		return WindowsPtyAgent;
+		}, e.prototype._$onProcessExit = function(e) {
+			var t = this;
+			this._exitCode = e, this._useConptyDll || (this._flushDataAndCleanUp(), this._outSocket.on("data", function() {
+				return t._flushDataAndCleanUp();
+			}));
+		}, e.prototype._flushDataAndCleanUp = function() {
+			var e = this;
+			this._useConptyDll || (this._closeTimeout && clearTimeout(this._closeTimeout), this._closeTimeout = setTimeout(function() {
+				return e._cleanUpProcess();
+			}, u));
+		}, e.prototype._cleanUpProcess = function() {
+			this._useConptyDll || (this._inSocket.readable = !1, this._outSocket.readable = !1, this._outSocket.destroy());
+		}, e;
 	}();
-	function argsToCommandLine(file, args) {
-		if (isCommandLine(args)) {
-			if (args.length === 0) return file;
-			return argsToCommandLine(file, []) + " " + args;
-		}
-		var argv = [file];
-		Array.prototype.push.apply(argv, args);
-		var result = "";
-		for (var argIndex = 0; argIndex < argv.length; argIndex++) {
-			if (argIndex > 0) result += " ";
-			var arg = argv[argIndex];
-			var hasLopsidedEnclosingQuote = xOr(arg[0] !== "\"", arg[arg.length - 1] !== "\"");
-			var hasNoEnclosingQuotes = arg[0] !== "\"" && arg[arg.length - 1] !== "\"";
-			var quote = arg === "" || (arg.indexOf(" ") !== -1 || arg.indexOf("	") !== -1) && arg.length > 1 && (hasLopsidedEnclosingQuote || hasNoEnclosingQuotes);
-			if (quote) result += "\"";
-			var bsCount = 0;
-			for (var i = 0; i < arg.length; i++) {
-				var p = arg[i];
-				if (p === "\\") bsCount++;
-				else if (p === "\"") {
-					result += repeatText("\\", bsCount * 2 + 1);
-					result += "\"";
-					bsCount = 0;
-				} else {
-					result += repeatText("\\", bsCount);
-					bsCount = 0;
-					result += p;
-				}
+	function d(e, t) {
+		if (f(t)) return t.length === 0 ? e : d(e, []) + " " + t;
+		var n = [e];
+		Array.prototype.push.apply(n, t);
+		for (var r = "", i = 0; i < n.length; i++) {
+			i > 0 && (r += " ");
+			var a = n[i], o = m(a[0] !== "\"", a[a.length - 1] !== "\""), s = a[0] !== "\"" && a[a.length - 1] !== "\"", c = a === "" || (a.indexOf(" ") !== -1 || a.indexOf("	") !== -1) && a.length > 1 && (o || s);
+			c && (r += "\"");
+			for (var l = 0, u = 0; u < a.length; u++) {
+				var h = a[u];
+				h === "\\" ? l++ : h === "\"" ? (r += p("\\", l * 2 + 1), r += "\"", l = 0) : (r += p("\\", l), l = 0, r += h);
 			}
-			if (quote) {
-				result += repeatText("\\", bsCount * 2);
-				result += "\"";
-			} else result += repeatText("\\", bsCount);
+			c ? (r += p("\\", l * 2), r += "\"") : r += p("\\", l);
 		}
-		return result;
+		return r;
 	}
-	exports.argsToCommandLine = argsToCommandLine;
-	function isCommandLine(args) {
-		return typeof args === "string";
+	e.argsToCommandLine = d;
+	function f(e) {
+		return typeof e == "string";
 	}
-	function repeatText(text, count) {
-		var result = "";
-		for (var i = 0; i < count; i++) result += text;
-		return result;
+	function p(e, t) {
+		for (var n = "", r = 0; r < t; r++) n += e;
+		return n;
 	}
-	function xOr(arg1, arg2) {
-		return arg1 && !arg2 || !arg1 && arg2;
+	function m(e, t) {
+		return e && !t || !e && t;
 	}
-}));
-//#endregion
-//#region node_modules/node-pty/lib/windowsTerminal.js
-var require_windowsTerminal = /* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2012-2015, Christopher Jeffrey, Peter Sunde (MIT License)
-	* Copyright (c) 2016, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	var __extends = exports && exports.__extends || (function() {
-		var extendStatics = function(d, b) {
-			extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d, b) {
-				d.__proto__ = b;
-			} || function(d, b) {
-				for (var p in b) if (b.hasOwnProperty(p)) d[p] = b[p];
-			};
-			return extendStatics(d, b);
+})), T = /* @__PURE__ */ h(((e) => {
+	var t = e && e.__extends || (function() {
+		var e = function(t, n) {
+			return e = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(e, t) {
+				e.__proto__ = t;
+			} || function(e, t) {
+				for (var n in t) t.hasOwnProperty(n) && (e[n] = t[n]);
+			}, e(t, n);
 		};
-		return function(d, b) {
-			extendStatics(d, b);
-			function __() {
-				this.constructor = d;
+		return function(t, n) {
+			e(t, n);
+			function r() {
+				this.constructor = t;
 			}
-			d.prototype = b === null ? Object.create(b) : (__.prototype = b.prototype, new __());
+			t.prototype = n === null ? Object.create(n) : (r.prototype = n.prototype, new r());
 		};
 	})();
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.WindowsTerminal = void 0;
-	var terminal_1 = require_terminal();
-	var windowsPtyAgent_1 = require_windowsPtyAgent();
-	var utils_1 = require_utils();
-	var DEFAULT_FILE = "cmd.exe";
-	var DEFAULT_NAME = "Windows Shell";
-	exports.WindowsTerminal = function(_super) {
-		__extends(WindowsTerminal, _super);
-		function WindowsTerminal(file, args, opt) {
-			var _this = _super.call(this, opt) || this;
-			_this._checkType("args", args, "string", true);
-			args = args || [];
-			file = file || DEFAULT_FILE;
-			opt = opt || {};
-			opt.env = opt.env || process.env;
-			if (opt.encoding) console.warn("Setting encoding on Windows is not supported");
-			var env = utils_1.assign({}, opt.env);
-			_this._cols = opt.cols || terminal_1.DEFAULT_COLS;
-			_this._rows = opt.rows || terminal_1.DEFAULT_ROWS;
-			var cwd = opt.cwd || process.cwd();
-			var name = opt.name || env.TERM || DEFAULT_NAME;
-			var parsedEnv = _this._parseEnv(env);
-			_this._isReady = false;
-			_this._deferreds = [];
-			_this._agent = new windowsPtyAgent_1.WindowsPtyAgent(file, args, parsedEnv, cwd, _this._cols, _this._rows, false, opt.useConpty, opt.useConptyDll, opt.conptyInheritCursor);
-			_this._socket = _this._agent.outSocket;
-			_this._pid = _this._agent.innerPid;
-			_this._fd = _this._agent.fd;
-			_this._pty = _this._agent.pty;
-			_this._socket.on("ready_datapipe", function() {
-				_this._socket.once("data", function() {
-					if (!_this._isReady) {
-						_this._isReady = true;
-						_this._deferreds.forEach(function(fn) {
-							fn.run();
-						});
-						_this._deferreds = [];
-					}
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.WindowsTerminal = void 0;
+	var n = x(), r = w(), i = y(), a = "cmd.exe", o = "Windows Shell";
+	e.WindowsTerminal = function(e) {
+		t(s, e);
+		function s(t, s, c) {
+			var l = e.call(this, c) || this;
+			l._checkType("args", s, "string", !0), s ||= [], t ||= a, c ||= {}, c.env = c.env || process.env, c.encoding && console.warn("Setting encoding on Windows is not supported");
+			var u = i.assign({}, c.env);
+			l._cols = c.cols || n.DEFAULT_COLS, l._rows = c.rows || n.DEFAULT_ROWS;
+			var d = c.cwd || process.cwd(), f = c.name || u.TERM || o, p = l._parseEnv(u);
+			return l._isReady = !1, l._deferreds = [], l._agent = new r.WindowsPtyAgent(t, s, p, d, l._cols, l._rows, !1, c.useConpty, c.useConptyDll, c.conptyInheritCursor), l._socket = l._agent.outSocket, l._pid = l._agent.innerPid, l._fd = l._agent.fd, l._pty = l._agent.pty, l._socket.on("ready_datapipe", function() {
+				l._socket.once("data", function() {
+					l._isReady || (l._isReady = !0, l._deferreds.forEach(function(e) {
+						e.run();
+					}), l._deferreds = []);
+				}), l._socket.on("error", function(e) {
+					if (l._close(), !(e.code && (~e.code.indexOf("errno 5") || ~e.code.indexOf("EIO"))) && l.listeners("error").length < 2) throw e;
+				}), l._socket.on("close", function() {
+					l.emit("exit", l._agent.exitCode), l._close();
 				});
-				_this._socket.on("error", function(err) {
-					_this._close();
-					if (err.code) {
-						if (~err.code.indexOf("errno 5") || ~err.code.indexOf("EIO")) return;
-					}
-					if (_this.listeners("error").length < 2) throw err;
-				});
-				_this._socket.on("close", function() {
-					_this.emit("exit", _this._agent.exitCode);
-					_this._close();
-				});
-			});
-			_this._file = file;
-			_this._name = name;
-			_this._readable = true;
-			_this._writable = true;
-			_this._forwardEvents();
-			return _this;
+			}), l._file = t, l._name = f, l._readable = !0, l._writable = !0, l._forwardEvents(), l;
 		}
-		WindowsTerminal.prototype._write = function(data) {
-			this._defer(this._doWrite, data);
-		};
-		WindowsTerminal.prototype._doWrite = function(data) {
-			this._agent.inSocket.write(data);
-		};
-		/**
-		* openpty
-		*/
-		WindowsTerminal.open = function(options) {
-			throw new Error("open() not supported on windows, use Fork() instead.");
-		};
-		/**
-		* TTY
-		*/
-		WindowsTerminal.prototype.resize = function(cols, rows) {
-			var _this = this;
-			if (cols <= 0 || rows <= 0 || isNaN(cols) || isNaN(rows) || cols === Infinity || rows === Infinity) throw new Error("resizing must be done using positive cols and rows");
+		return s.prototype._write = function(e) {
+			this._defer(this._doWrite, e);
+		}, s.prototype._doWrite = function(e) {
+			this._agent.inSocket.write(e);
+		}, s.open = function(e) {
+			throw Error("open() not supported on windows, use Fork() instead.");
+		}, s.prototype.resize = function(e, t) {
+			var n = this;
+			if (e <= 0 || t <= 0 || isNaN(e) || isNaN(t) || e === Infinity || t === Infinity) throw Error("resizing must be done using positive cols and rows");
 			this._deferNoArgs(function() {
-				_this._agent.resize(cols, rows);
-				_this._cols = cols;
-				_this._rows = rows;
+				n._agent.resize(e, t), n._cols = e, n._rows = t;
 			});
-		};
-		WindowsTerminal.prototype.clear = function() {
-			var _this = this;
+		}, s.prototype.clear = function() {
+			var e = this;
 			this._deferNoArgs(function() {
-				_this._agent.clear();
+				e._agent.clear();
 			});
-		};
-		WindowsTerminal.prototype.destroy = function() {
-			var _this = this;
+		}, s.prototype.destroy = function() {
+			var e = this;
 			this._deferNoArgs(function() {
-				_this.kill();
+				e.kill();
 			});
-		};
-		WindowsTerminal.prototype.kill = function(signal) {
-			var _this = this;
+		}, s.prototype.kill = function(e) {
+			var t = this;
 			this._deferNoArgs(function() {
-				if (signal) throw new Error("Signals not supported on windows.");
-				_this._close();
-				_this._agent.kill();
+				if (e) throw Error("Signals not supported on windows.");
+				t._close(), t._agent.kill();
 			});
-		};
-		WindowsTerminal.prototype._deferNoArgs = function(deferredFn) {
-			var _this = this;
+		}, s.prototype._deferNoArgs = function(e) {
+			var t = this;
 			if (this._isReady) {
-				deferredFn.call(this);
+				e.call(this);
 				return;
 			}
 			this._deferreds.push({ run: function() {
-				return deferredFn.call(_this);
+				return e.call(t);
 			} });
-		};
-		WindowsTerminal.prototype._defer = function(deferredFn, arg) {
-			var _this = this;
+		}, s.prototype._defer = function(e, t) {
+			var n = this;
 			if (this._isReady) {
-				deferredFn.call(this, arg);
+				e.call(this, t);
 				return;
 			}
 			this._deferreds.push({ run: function() {
-				return deferredFn.call(_this, arg);
+				return e.call(n, t);
 			} });
-		};
-		Object.defineProperty(WindowsTerminal.prototype, "process", {
+		}, Object.defineProperty(s.prototype, "process", {
 			get: function() {
 				return this._name;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsTerminal.prototype, "master", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(s.prototype, "master", {
 			get: function() {
-				throw new Error("master is not supported on Windows");
+				throw Error("master is not supported on Windows");
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(WindowsTerminal.prototype, "slave", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(s.prototype, "slave", {
 			get: function() {
-				throw new Error("slave is not supported on Windows");
+				throw Error("slave is not supported on Windows");
 			},
-			enumerable: false,
-			configurable: true
-		});
-		return WindowsTerminal;
-	}(terminal_1.Terminal);
-}));
-//#endregion
-//#region node_modules/node-pty/lib/unixTerminal.js
-var require_unixTerminal = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var __extends = exports && exports.__extends || (function() {
-		var extendStatics = function(d, b) {
-			extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d, b) {
-				d.__proto__ = b;
-			} || function(d, b) {
-				for (var p in b) if (b.hasOwnProperty(p)) d[p] = b[p];
-			};
-			return extendStatics(d, b);
+			enumerable: !1,
+			configurable: !0
+		}), s;
+	}(n.Terminal);
+})), E = /* @__PURE__ */ h(((e) => {
+	var t = e && e.__extends || (function() {
+		var e = function(t, n) {
+			return e = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(e, t) {
+				e.__proto__ = t;
+			} || function(e, t) {
+				for (var n in t) t.hasOwnProperty(n) && (e[n] = t[n]);
+			}, e(t, n);
 		};
-		return function(d, b) {
-			extendStatics(d, b);
-			function __() {
-				this.constructor = d;
+		return function(t, n) {
+			e(t, n);
+			function r() {
+				this.constructor = t;
 			}
-			d.prototype = b === null ? Object.create(b) : (__.prototype = b.prototype, new __());
+			t.prototype = n === null ? Object.create(n) : (r.prototype = n.prototype, new r());
 		};
 	})();
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.UnixTerminal = void 0;
-	/**
-	* Copyright (c) 2012-2015, Christopher Jeffrey (MIT License)
-	* Copyright (c) 2016, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	var fs$1 = __require("fs");
-	var path$1 = __require("path");
-	var tty = __require("tty");
-	var terminal_1 = require_terminal();
-	var utils_1 = require_utils();
-	var native = utils_1.loadNativeModule("pty");
-	var pty = native.module;
-	var helperPath = native.dir + "/spawn-helper";
-	helperPath = path$1.resolve(__dirname, helperPath);
-	helperPath = helperPath.replace("app.asar", "app.asar.unpacked");
-	helperPath = helperPath.replace("node_modules.asar", "node_modules.asar.unpacked");
-	var DEFAULT_FILE = "sh";
-	var DEFAULT_NAME = "xterm";
-	var DESTROY_SOCKET_TIMEOUT_MS = 200;
-	exports.UnixTerminal = function(_super) {
-		__extends(UnixTerminal, _super);
-		function UnixTerminal(file, args, opt) {
-			var _a, _b;
-			var _this = _super.call(this, opt) || this;
-			_this._boundClose = false;
-			_this._emittedClose = false;
-			if (typeof args === "string") throw new Error("args as a string is not supported on unix.");
-			args = args || [];
-			file = file || DEFAULT_FILE;
-			opt = opt || {};
-			opt.env = opt.env || process.env;
-			_this._cols = opt.cols || terminal_1.DEFAULT_COLS;
-			_this._rows = opt.rows || terminal_1.DEFAULT_ROWS;
-			var uid = (_a = opt.uid) !== null && _a !== void 0 ? _a : -1;
-			var gid = (_b = opt.gid) !== null && _b !== void 0 ? _b : -1;
-			var env = utils_1.assign({}, opt.env);
-			if (opt.env === process.env) _this._sanitizeEnv(env);
-			var cwd = opt.cwd || process.cwd();
-			env.PWD = cwd;
-			var name = opt.name || env.TERM || DEFAULT_NAME;
-			env.TERM = name;
-			var parsedEnv = _this._parseEnv(env);
-			var encoding = opt.encoding === void 0 ? "utf8" : opt.encoding;
-			var onexit = function(code, signal) {
-				if (!_this._emittedClose) {
-					if (_this._boundClose) return;
-					_this._boundClose = true;
-					var timeout_1 = setTimeout(function() {
-						timeout_1 = null;
-						_this._socket.destroy();
-					}, DESTROY_SOCKET_TIMEOUT_MS);
-					_this.once("close", function() {
-						if (timeout_1 !== null) clearTimeout(timeout_1);
-						_this.emit("exit", code, signal);
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.UnixTerminal = void 0;
+	var n = v("fs"), r = v("path"), i = v("tty"), a = x(), o = y(), s = o.loadNativeModule("pty"), c = s.module, l = s.dir + "/spawn-helper";
+	l = r.resolve(__dirname, l), l = l.replace("app.asar", "app.asar.unpacked"), l = l.replace("node_modules.asar", "node_modules.asar.unpacked");
+	var u = "sh", d = "xterm", f = 200;
+	e.UnixTerminal = function(e) {
+		t(n, e);
+		function n(t, n, r) {
+			var s = e.call(this, r) || this;
+			if (s._boundClose = !1, s._emittedClose = !1, typeof n == "string") throw Error("args as a string is not supported on unix.");
+			n ||= [], t ||= u, r ||= {}, r.env = r.env || process.env, s._cols = r.cols || a.DEFAULT_COLS, s._rows = r.rows || a.DEFAULT_ROWS;
+			var m = r.uid ?? -1, h = r.gid ?? -1, g = o.assign({}, r.env);
+			r.env === process.env && s._sanitizeEnv(g);
+			var _ = r.cwd || process.cwd();
+			g.PWD = _;
+			var v = r.name || g.TERM || d;
+			g.TERM = v;
+			var y = s._parseEnv(g), b = r.encoding === void 0 ? "utf8" : r.encoding, x = c.fork(t, n, y, _, s._cols, s._rows, m, h, b === "utf8", l, function(e, t) {
+				if (!s._emittedClose) {
+					if (s._boundClose) return;
+					s._boundClose = !0;
+					var n = setTimeout(function() {
+						n = null, s._socket.destroy();
+					}, f);
+					s.once("close", function() {
+						n !== null && clearTimeout(n), s.emit("exit", e, t);
 					});
 					return;
 				}
-				_this.emit("exit", code, signal);
-			};
-			var term = pty.fork(file, args, parsedEnv, cwd, _this._cols, _this._rows, uid, gid, encoding === "utf8", helperPath, onexit);
-			_this._socket = new tty.ReadStream(term.fd);
-			if (encoding !== null) _this._socket.setEncoding(encoding);
-			_this._writeStream = new CustomWriteStream(term.fd, encoding || void 0);
-			_this._socket.on("error", function(err) {
-				if (err.code) {
-					if (~err.code.indexOf("EAGAIN")) return;
-				}
-				_this._close();
-				if (!_this._emittedClose) {
-					_this._emittedClose = true;
-					_this.emit("close");
-				}
-				if (err.code) {
-					if (~err.code.indexOf("errno 5") || ~err.code.indexOf("EIO")) return;
-				}
-				if (_this.listeners("error").length < 2) throw err;
+				s.emit("exit", e, t);
 			});
-			_this._pid = term.pid;
-			_this._fd = term.fd;
-			_this._pty = term.pty;
-			_this._file = file;
-			_this._name = name;
-			_this._readable = true;
-			_this._writable = true;
-			_this._socket.on("close", function() {
-				if (_this._emittedClose) return;
-				_this._emittedClose = true;
-				_this._close();
-				_this.emit("close");
-			});
-			_this._forwardEvents();
-			return _this;
+			return s._socket = new i.ReadStream(x.fd), b !== null && s._socket.setEncoding(b), s._writeStream = new p(x.fd, b || void 0), s._socket.on("error", function(e) {
+				if (!(e.code && ~e.code.indexOf("EAGAIN")) && (s._close(), s._emittedClose || (s._emittedClose = !0, s.emit("close")), !(e.code && (~e.code.indexOf("errno 5") || ~e.code.indexOf("EIO"))) && s.listeners("error").length < 2)) throw e;
+			}), s._pid = x.pid, s._fd = x.fd, s._pty = x.pty, s._file = t, s._name = v, s._readable = !0, s._writable = !0, s._socket.on("close", function() {
+				s._emittedClose || (s._emittedClose = !0, s._close(), s.emit("close"));
+			}), s._forwardEvents(), s;
 		}
-		Object.defineProperty(UnixTerminal.prototype, "master", {
+		return Object.defineProperty(n.prototype, "master", {
 			get: function() {
 				return this._master;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(UnixTerminal.prototype, "slave", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(n.prototype, "slave", {
 			get: function() {
 				return this._slave;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		UnixTerminal.prototype._write = function(data) {
-			this._writeStream.write(data);
-		};
-		Object.defineProperty(UnixTerminal.prototype, "fd", {
+			enumerable: !1,
+			configurable: !0
+		}), n.prototype._write = function(e) {
+			this._writeStream.write(e);
+		}, Object.defineProperty(n.prototype, "fd", {
 			get: function() {
 				return this._fd;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		Object.defineProperty(UnixTerminal.prototype, "ptsName", {
+			enumerable: !1,
+			configurable: !0
+		}), Object.defineProperty(n.prototype, "ptsName", {
 			get: function() {
 				return this._pty;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		/**
-		* openpty
-		*/
-		UnixTerminal.open = function(opt) {
-			var self = Object.create(UnixTerminal.prototype);
-			opt = opt || {};
-			if (arguments.length > 1) opt = {
+			enumerable: !1,
+			configurable: !0
+		}), n.open = function(e) {
+			var t = Object.create(n.prototype);
+			e ||= {}, arguments.length > 1 && (e = {
 				cols: arguments[1],
 				rows: arguments[2]
-			};
-			var cols = opt.cols || terminal_1.DEFAULT_COLS;
-			var rows = opt.rows || terminal_1.DEFAULT_ROWS;
-			var encoding = opt.encoding === void 0 ? "utf8" : opt.encoding;
-			var term = pty.open(cols, rows);
-			self._master = new tty.ReadStream(term.master);
-			if (encoding !== null) self._master.setEncoding(encoding);
-			self._master.resume();
-			self._slave = new tty.ReadStream(term.slave);
-			if (encoding !== null) self._slave.setEncoding(encoding);
-			self._slave.resume();
-			self._socket = self._master;
-			self._pid = -1;
-			self._fd = term.master;
-			self._pty = term.pty;
-			self._file = process.argv[0] || "node";
-			self._name = process.env.TERM || "";
-			self._readable = true;
-			self._writable = true;
-			self._socket.on("error", function(err) {
-				self._close();
-				if (self.listeners("error").length < 2) throw err;
 			});
-			self._socket.on("close", function() {
-				self._close();
-			});
-			return self;
-		};
-		UnixTerminal.prototype.destroy = function() {
-			var _this = this;
-			this._close();
-			this._socket.once("close", function() {
-				_this.kill("SIGHUP");
-			});
-			this._socket.destroy();
-			this._writeStream.dispose();
-		};
-		UnixTerminal.prototype.kill = function(signal) {
+			var r = e.cols || a.DEFAULT_COLS, o = e.rows || a.DEFAULT_ROWS, s = e.encoding === void 0 ? "utf8" : e.encoding, l = c.open(r, o);
+			return t._master = new i.ReadStream(l.master), s !== null && t._master.setEncoding(s), t._master.resume(), t._slave = new i.ReadStream(l.slave), s !== null && t._slave.setEncoding(s), t._slave.resume(), t._socket = t._master, t._pid = -1, t._fd = l.master, t._pty = l.pty, t._file = process.argv[0] || "node", t._name = process.env.TERM || "", t._readable = !0, t._writable = !0, t._socket.on("error", function(e) {
+				if (t._close(), t.listeners("error").length < 2) throw e;
+			}), t._socket.on("close", function() {
+				t._close();
+			}), t;
+		}, n.prototype.destroy = function() {
+			var e = this;
+			this._close(), this._socket.once("close", function() {
+				e.kill("SIGHUP");
+			}), this._socket.destroy(), this._writeStream.dispose();
+		}, n.prototype.kill = function(e) {
 			try {
-				process.kill(this.pid, signal || "SIGHUP");
-			} catch (e) {}
-		};
-		Object.defineProperty(UnixTerminal.prototype, "process", {
-			/**
-			* Gets the name of the process.
-			*/
+				process.kill(this.pid, e || "SIGHUP");
+			} catch {}
+		}, Object.defineProperty(n.prototype, "process", {
 			get: function() {
 				if (process.platform === "darwin") {
-					var title = pty.process(this._fd);
-					return title !== "kernel_task" ? title : this._file;
+					var e = c.process(this._fd);
+					return e === "kernel_task" ? this._file : e;
 				}
-				return pty.process(this._fd, this._pty) || this._file;
+				return c.process(this._fd, this._pty) || this._file;
 			},
-			enumerable: false,
-			configurable: true
-		});
-		/**
-		* TTY
-		*/
-		UnixTerminal.prototype.resize = function(cols, rows) {
-			if (cols <= 0 || rows <= 0 || isNaN(cols) || isNaN(rows) || cols === Infinity || rows === Infinity) throw new Error("resizing must be done using positive cols and rows");
-			pty.resize(this._fd, cols, rows);
-			this._cols = cols;
-			this._rows = rows;
-		};
-		UnixTerminal.prototype.clear = function() {};
-		UnixTerminal.prototype._sanitizeEnv = function(env) {
-			delete env["TMUX"];
-			delete env["TMUX_PANE"];
-			delete env["STY"];
-			delete env["WINDOW"];
-			delete env["WINDOWID"];
-			delete env["TERMCAP"];
-			delete env["COLUMNS"];
-			delete env["LINES"];
-		};
-		return UnixTerminal;
-	}(terminal_1.Terminal);
-	/**
-	* A custom write stream that writes directly to a file descriptor with proper
-	* handling of backpressure and errors. This avoids some event loop exhaustion
-	* issues that can occur when using the standard APIs in Node.
-	*/
-	var CustomWriteStream = function() {
-		function CustomWriteStream(_fd, _encoding) {
-			this._fd = _fd;
-			this._encoding = _encoding;
-			this._writeQueue = [];
+			enumerable: !1,
+			configurable: !0
+		}), n.prototype.resize = function(e, t) {
+			if (e <= 0 || t <= 0 || isNaN(e) || isNaN(t) || e === Infinity || t === Infinity) throw Error("resizing must be done using positive cols and rows");
+			c.resize(this._fd, e, t), this._cols = e, this._rows = t;
+		}, n.prototype.clear = function() {}, n.prototype._sanitizeEnv = function(e) {
+			delete e.TMUX, delete e.TMUX_PANE, delete e.STY, delete e.WINDOW, delete e.WINDOWID, delete e.TERMCAP, delete e.COLUMNS, delete e.LINES;
+		}, n;
+	}(a.Terminal);
+	var p = function() {
+		function e(e, t) {
+			this._fd = e, this._encoding = t, this._writeQueue = [];
 		}
-		CustomWriteStream.prototype.dispose = function() {
-			clearImmediate(this._writeImmediate);
-			this._writeImmediate = void 0;
-		};
-		CustomWriteStream.prototype.write = function(data) {
-			var buffer = typeof data === "string" ? Buffer.from(data, this._encoding) : Buffer.from(data);
-			if (buffer.byteLength !== 0) {
-				this._writeQueue.push({
-					buffer,
-					offset: 0
-				});
-				if (this._writeQueue.length === 1) this._processWriteQueue();
-			}
-		};
-		CustomWriteStream.prototype._processWriteQueue = function() {
-			var _this = this;
-			this._writeImmediate = void 0;
-			if (this._writeQueue.length === 0) return;
-			var task = this._writeQueue[0];
-			fs$1.write(this._fd, task.buffer, task.offset, function(err, written) {
-				if (err) {
-					if ("code" in err && err.code === "EAGAIN") _this._writeImmediate = setImmediate(function() {
-						return _this._processWriteQueue();
-					});
-					else {
-						_this._writeQueue.length = 0;
-						console.error("Unhandled pty write error", err);
+		return e.prototype.dispose = function() {
+			clearImmediate(this._writeImmediate), this._writeImmediate = void 0;
+		}, e.prototype.write = function(e) {
+			var t = typeof e == "string" ? Buffer.from(e, this._encoding) : Buffer.from(e);
+			t.byteLength !== 0 && (this._writeQueue.push({
+				buffer: t,
+				offset: 0
+			}), this._writeQueue.length === 1 && this._processWriteQueue());
+		}, e.prototype._processWriteQueue = function() {
+			var e = this;
+			if (this._writeImmediate = void 0, this._writeQueue.length !== 0) {
+				var t = this._writeQueue[0];
+				n.write(this._fd, t.buffer, t.offset, function(n, r) {
+					if (n) {
+						"code" in n && n.code === "EAGAIN" ? e._writeImmediate = setImmediate(function() {
+							return e._processWriteQueue();
+						}) : (e._writeQueue.length = 0, console.error("Unhandled pty write error", n));
+						return;
 					}
-					return;
-				}
-				task.offset += written;
-				if (task.offset >= task.buffer.byteLength) _this._writeQueue.shift();
-				_this._processWriteQueue();
-			});
-		};
-		return CustomWriteStream;
+					t.offset += r, t.offset >= t.buffer.byteLength && e._writeQueue.shift(), e._processWriteQueue();
+				});
+			}
+		}, e;
 	}();
-}));
-//#endregion
-//#region electron/main.ts
-var import_lib = /* @__PURE__ */ __toESM((/* @__PURE__ */ __commonJSMin(((exports) => {
-	/**
-	* Copyright (c) 2012-2015, Christopher Jeffrey, Peter Sunde (MIT License)
-	* Copyright (c) 2016, Daniel Imms (MIT License).
-	* Copyright (c) 2018, Microsoft Corporation (MIT License).
-	*/
-	Object.defineProperty(exports, "__esModule", { value: true });
-	exports.native = exports.open = exports.createTerminal = exports.fork = exports.spawn = void 0;
-	var utils_1 = require_utils();
-	var terminalCtor;
-	if (process.platform === "win32") terminalCtor = require_windowsTerminal().WindowsTerminal;
-	else terminalCtor = require_unixTerminal().UnixTerminal;
-	/**
-	* Forks a process as a pseudoterminal.
-	* @param file The file to launch.
-	* @param args The file's arguments as argv (string[]) or in a pre-escaped
-	* CommandLine format (string). Note that the CommandLine option is only
-	* available on Windows and is expected to be escaped properly.
-	* @param options The options of the terminal.
-	* @throws When the file passed to spawn with does not exists.
-	* @see CommandLineToArgvW https://msdn.microsoft.com/en-us/library/windows/desktop/bb776391(v=vs.85).aspx
-	* @see Parsing C++ Comamnd-Line Arguments https://msdn.microsoft.com/en-us/library/17w5ykft.aspx
-	* @see GetCommandLine https://msdn.microsoft.com/en-us/library/windows/desktop/ms683156.aspx
-	*/
-	function spawn(file, args, opt) {
-		return new terminalCtor(file, args, opt);
+})), D = /* @__PURE__ */ _((/* @__PURE__ */ h(((e) => {
+	Object.defineProperty(e, "__esModule", { value: !0 }), e.native = e.open = e.createTerminal = e.fork = e.spawn = void 0;
+	var t = y(), n = process.platform === "win32" ? T().WindowsTerminal : E().UnixTerminal;
+	function r(e, t, r) {
+		return new n(e, t, r);
 	}
-	exports.spawn = spawn;
-	/** @deprecated */
-	function fork(file, args, opt) {
-		return new terminalCtor(file, args, opt);
+	e.spawn = r;
+	function i(e, t, r) {
+		return new n(e, t, r);
 	}
-	exports.fork = fork;
-	/** @deprecated */
-	function createTerminal(file, args, opt) {
-		return new terminalCtor(file, args, opt);
+	e.fork = i;
+	function a(e, t, r) {
+		return new n(e, t, r);
 	}
-	exports.createTerminal = createTerminal;
-	function open(options) {
-		return terminalCtor.open(options);
+	e.createTerminal = a;
+	function o(e) {
+		return n.open(e);
 	}
-	exports.open = open;
-	/**
-	* Expose the native API when not Windows, note that this is not public API and
-	* could be removed at any time.
-	*/
-	exports.native = process.platform !== "win32" ? utils_1.loadNativeModule("pty").module : null;
-})))(), 1);
-var __filename = fileURLToPath(import.meta.url);
-var __dirname$1 = path.dirname(__filename);
-var mainWindow = null;
-var getConfigPath = () => path.join(app.getPath("userData"), "synod-config.json");
-ipcMain.handle("get-config", async () => {
+	e.open = o, e.native = process.platform === "win32" ? null : t.loadNativeModule("pty").module;
+})))(), 1), O = c(import.meta.url), k = a.dirname(O), A = null, j = () => a.join(n.getPath("userData"), "synod-config.json");
+async function M() {
 	try {
-		const data = await fs.readFile(getConfigPath(), "utf-8");
-		const parsed = JSON.parse(data);
-		if (safeStorage.isEncryptionAvailable() && parsed.encrypted && parsed.data) return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, "base64")));
-		return parsed;
+		let e = await o.readFile(j(), "utf-8"), t = JSON.parse(e);
+		return i.isEncryptionAvailable() && t.encrypted && t.data ? JSON.parse(i.decryptString(Buffer.from(t.data, "base64"))) : t;
 	} catch {
 		return {};
 	}
-});
-ipcMain.handle("save-config", async (_, config) => {
+}
+r.handle("get-config", async () => {
+	let e = { ...await M() };
+	for (let t of Object.keys(e)) t.endsWith("_key") && e[t] && (e[t] = "***");
+	return e;
+}), r.handle("save-config", async (e, t) => {
 	try {
-		let outData = JSON.stringify(config, null, 2);
-		if (safeStorage.isEncryptionAvailable()) {
-			const encrypted = safeStorage.encryptString(outData);
-			outData = JSON.stringify({
-				encrypted: true,
-				data: encrypted.toString("base64")
+		let e = await M();
+		for (let n of Object.keys(t)) n.endsWith("_key") && t[n] === "***" && (t[n] = e[n]);
+		let n = JSON.stringify(t, null, 2);
+		if (i.isEncryptionAvailable()) {
+			let e = i.encryptString(n);
+			n = JSON.stringify({
+				encrypted: !0,
+				data: e.toString("base64")
 			}, null, 2);
 		}
-		await fs.writeFile(getConfigPath(), outData, "utf-8");
-		return true;
+		return await o.writeFile(j(), n, "utf-8"), !0;
 	} catch {
-		return false;
+		return !1;
 	}
 });
-var getThreadsPath = () => path.join(app.getPath("userData"), "synod-threads.json");
-ipcMain.handle("get-threads", async () => {
+var N = () => a.join(n.getPath("userData"), "synod-threads.json");
+r.handle("get-threads", async () => {
 	try {
-		const data = await fs.readFile(getThreadsPath(), "utf-8");
-		const parsed = JSON.parse(data);
-		if (safeStorage.isEncryptionAvailable() && parsed.encrypted && parsed.data) return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, "base64")));
-		return parsed;
+		let e = await o.readFile(N(), "utf-8"), t = JSON.parse(e);
+		return i.isEncryptionAvailable() && t.encrypted && t.data ? JSON.parse(i.decryptString(Buffer.from(t.data, "base64"))) : t;
 	} catch {
 		return [];
 	}
-});
-ipcMain.handle("save-threads", async (_, threads) => {
+}), r.handle("save-threads", async (e, t) => {
 	try {
-		let outData = JSON.stringify(threads, null, 2);
-		if (safeStorage.isEncryptionAvailable()) {
-			const encrypted = safeStorage.encryptString(outData);
-			outData = JSON.stringify({
-				encrypted: true,
-				data: encrypted.toString("base64")
+		let e = JSON.stringify(t, null, 2);
+		if (i.isEncryptionAvailable()) {
+			let t = i.encryptString(e);
+			e = JSON.stringify({
+				encrypted: !0,
+				data: t.toString("base64")
 			}, null, 2);
 		}
-		await fs.writeFile(getThreadsPath(), outData, "utf-8");
-		return true;
+		return await o.writeFile(N(), e, "utf-8"), !0;
 	} catch {
-		return false;
+		return !1;
 	}
-});
-ipcMain.handle("scan-tools", async () => {
-	const tools = [
+}), r.handle("scan-tools", async () => {
+	let e = [
 		"ollama",
 		"cursor",
 		"codex",
@@ -1324,155 +800,159 @@ ipcMain.handle("scan-tools", async () => {
 		"zcode",
 		"hermes"
 	];
-	return new Promise((resolve) => {
-		exec(`${process.platform === "win32" ? "where.exe" : "which"} ${tools.join(" ")}`, (error, stdout) => {
-			const paths = stdout.split("\n").map((p) => p.trim()).filter((p) => p);
-			const results = {};
-			for (const tool of tools) {
-				const matchedPath = paths.find((p) => p.toLowerCase().includes(`\\${tool}.`) || p.toLowerCase().endsWith(`\\${tool}`));
-				if (matchedPath) results[tool] = matchedPath;
+	return new Promise((t) => {
+		s(process.platform === "win32" ? "where.exe" : "which", e, (n, r) => {
+			let i = r.split("\n").map((e) => e.trim()).filter((e) => e), a = {};
+			for (let t of e) {
+				let e = i.find((e) => e.toLowerCase().includes(`\\${t}.`) || e.toLowerCase().endsWith(`\\${t}`));
+				e && (a[t] = e);
 			}
-			resolve(results);
+			t(a);
 		});
 	});
-});
-ipcMain.handle("check-tool", async (_, command, isHttp) => {
-	if (isHttp) try {
-		return (await fetch(command)).ok;
+}), r.handle("check-tool", async (e, t, n) => {
+	if (n) try {
+		return (await fetch(t)).ok;
 	} catch {
-		return false;
+		return !1;
 	}
-	return new Promise(async (resolve) => {
-		if (path.isAbsolute(command)) {
+	return new Promise(async (e) => {
+		if (a.isAbsolute(t)) {
 			try {
-				await fs.access(command);
-				resolve(true);
+				await o.access(t), e(!0);
 			} catch {
-				resolve(false);
+				e(!1);
 			}
 			return;
 		}
-		exec(`${command.includes(" ") ? `"${command}"` : command} --version`, (error, stdout, stderr) => {
-			if (!error) return resolve(true);
-			if (stdout.length > 0 || stderr.length > 0) return resolve(true);
-			resolve(false);
+		s(t, ["--version"], (t, n, r) => {
+			if (!t || n.length > 0 || r.length > 0) return e(!0);
+			e(!1);
 		});
 	});
-});
-ipcMain.handle("execute-tool", async (_, command, isHttp, prompt) => {
-	if (isHttp) try {
-		const endpoint = command.endsWith("/") ? command.slice(0, -1) : command;
-		const res = await fetch(`${endpoint}/api/generate`, {
+}), r.handle("execute-tool", async (e, t, n, r) => {
+	if (n) try {
+		let e = t.endsWith("/") ? t.slice(0, -1) : t, n = await fetch(`${e}/api/generate`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
 				model: "llama3",
-				prompt,
-				stream: false
+				prompt: r,
+				stream: !1
 			})
 		});
-		if (!res.ok) return `HTTP Error: ${res.statusText}`;
-		const data = await res.json();
-		return data.response || JSON.stringify(data);
+		if (!n.ok) return `HTTP Error: ${n.statusText}`;
+		let i = await n.json();
+		return i.response || JSON.stringify(i);
 	} catch (e) {
 		return `Error: ${e.message}`;
 	}
-	return new Promise((resolve) => {
-		const safePrompt = prompt.replace(/"/g, "\\\"");
-		exec(`${command.includes(" ") ? `"${command}"` : command} "${safePrompt}"`, (error, stdout, stderr) => {
-			if (error) resolve(`Error: ${stderr || error.message}`);
-			else resolve(stdout || "Command executed successfully.");
+	return new Promise((e) => {
+		s(t, [r], (t, n, r) => {
+			e(t ? `Error: ${r || t.message}` : n || "Command executed successfully.");
 		});
 	});
+}), r.handle("execute-cloud-tool", async (e, t, n) => {
+	let r = await M(), i = r[`${t.id}_key`];
+	if (!i) return `Error: Missing API Key for ${t.name}`;
+	let a = r[`${t.id}_model`];
+	try {
+		if (t.id === "gemini") {
+			let e = a || "gemini-1.5-flash", r = `${t.command}/v1beta/models/${e}:generateContent?key=${i}`, o = n.map((e) => ({
+				role: e.role === "assistant" ? "model" : "user",
+				parts: [{ text: e.content }]
+			})), s = await fetch(r, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ contents: o })
+			});
+			if (!s.ok) {
+				let e = s.statusText;
+				try {
+					let t = await s.json();
+					e = JSON.stringify(t);
+				} catch {
+					e = await s.text();
+				}
+				return `Error: Gemini API Error: ${e}`;
+			}
+			return (await s.json()).candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
+		}
+		let e = "gpt-3.5-turbo", r = `${t.command}/chat/completions`;
+		t.id === "openrouter" ? e = "meta-llama/llama-3.1-8b-instruct:free" : t.id === "nim" && (e = "meta/llama3-8b-instruct");
+		let o = a || e, s = await fetch(r, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${i}`,
+				"Content-Type": "application/json",
+				"HTTP-Referer": "app://synod",
+				"X-Title": "Synod App"
+			},
+			body: JSON.stringify({
+				model: o,
+				messages: n
+			})
+		});
+		if (!s.ok) {
+			let e = s.statusText;
+			try {
+				let t = await s.json();
+				e = JSON.stringify(t);
+			} catch {
+				e = await s.text();
+			}
+			return `Error: ${t.name} API Error: ${e}`;
+		}
+		return (await s.json()).choices?.[0]?.message?.content || "No response generated.";
+	} catch (e) {
+		return `Error: ${e.message}`;
+	}
 });
-var ptyProcesses = {};
-ipcMain.on("terminal-create", (event, id) => {
-	const shell = process.env[process.platform === "win32" ? "COMSPEC" : "SHELL"] || (process.platform === "win32" ? "powershell.exe" : "bash");
-	const ptyProcess = import_lib.spawn(shell, [], {
+var P = {};
+r.on("terminal-create", (e, t) => {
+	let n = process.env[process.platform === "win32" ? "COMSPEC" : "SHELL"] || (process.platform === "win32" ? "powershell.exe" : "bash"), r = D.spawn(n, [], {
 		name: "xterm-color",
 		cols: 80,
 		rows: 30,
 		cwd: process.env.HOME || process.cwd(),
 		env: process.env
 	});
-	ptyProcess.onData((data) => {
-		event.sender.send("terminal-on-data", id, data);
-	});
-	ptyProcesses[id] = ptyProcess;
-});
-ipcMain.on("terminal-write", (event, id, data) => {
-	if (ptyProcesses[id]) ptyProcesses[id].write(data);
-});
-ipcMain.on("terminal-resize", (event, id, cols, rows) => {
-	if (ptyProcesses[id]) try {
-		ptyProcesses[id].resize(cols, rows);
+	r.onData((n) => {
+		e.sender.send("terminal-on-data", t, n);
+	}), P[t] = r;
+}), r.on("terminal-write", (e, t, n) => {
+	P[t] && P[t].write(n);
+}), r.on("terminal-resize", (e, t, n, r) => {
+	if (P[t]) try {
+		P[t].resize(n, r);
 	} catch (e) {
 		console.error("Failed to resize pty", e);
 	}
-});
-ipcMain.on("terminal-kill", (event, id) => {
-	if (ptyProcesses[id]) {
-		ptyProcesses[id].kill();
-		delete ptyProcesses[id];
-	}
-});
-ipcMain.handle("window-minimize", (event) => {
-	fs.writeFileSync("debug.log", "Minimize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" });
-	if (mainWindow) {
-		mainWindow.minimize();
-		fs.writeFileSync("debug.log", "Window minimized successfully\n", { flag: "a" });
-		return "Success: Minimized";
-	}
-	fs.writeFileSync("debug.log", "Window NOT FOUND\n", { flag: "a" });
-	return "Error: Window not found";
-});
-ipcMain.handle("window-maximize", (event) => {
-	fs.writeFileSync("debug.log", "Maximize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" });
-	if (mainWindow) if (mainWindow.isMaximized()) {
-		mainWindow.unmaximize();
-		return "Success: Unmaximized";
-	} else {
-		mainWindow.maximize();
-		return "Success: Maximized";
-	}
-	return "Error: Window not found";
-});
-ipcMain.handle("window-close", (event) => {
-	fs.writeFileSync("debug.log", "Close called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" });
-	if (mainWindow) mainWindow.close();
-	app.quit();
-	return "Success: Closed";
-});
-function createWindow() {
-	mainWindow = new BrowserWindow({
+}), r.on("terminal-kill", (e, t) => {
+	P[t] && (P[t].kill(), delete P[t]);
+}), r.handle("window-minimize", (e) => (o.writeFileSync("debug.log", "Minimize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), A ? (A.minimize(), o.writeFileSync("debug.log", "Window minimized successfully\n", { flag: "a" }), "Success: Minimized") : (o.writeFileSync("debug.log", "Window NOT FOUND\n", { flag: "a" }), "Error: Window not found"))), r.handle("window-maximize", (e) => (o.writeFileSync("debug.log", "Maximize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), A ? A.isMaximized() ? (A.unmaximize(), "Success: Unmaximized") : (A.maximize(), "Success: Maximized") : "Error: Window not found")), r.handle("window-close", (e) => (o.writeFileSync("debug.log", "Close called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), A && A.close(), n.quit(), "Success: Closed"));
+function F() {
+	A = new t({
 		width: 1200,
 		height: 800,
-		frame: false,
+		frame: !1,
 		backgroundColor: "#0a0a0a",
-		autoHideMenuBar: true,
+		autoHideMenuBar: !0,
 		webPreferences: {
-			preload: path.join(__dirname$1, "preload.cjs"),
-			nodeIntegration: false,
-			contextIsolation: true
+			preload: a.join(k, "preload.cjs"),
+			nodeIntegration: !1,
+			contextIsolation: !0
 		}
-	});
-	if (process.env.VITE_DEV_SERVER_URL) {
-		mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-		mainWindow.webContents.openDevTools();
-	} else mainWindow.loadFile(path.join(__dirname$1, "../dist/index.html"));
-	mainWindow.on("maximize", () => {
-		mainWindow?.webContents.send("window-maximized", true);
-	});
-	mainWindow.on("unmaximize", () => {
-		mainWindow?.webContents.send("window-maximized", false);
+	}), process.env.VITE_DEV_SERVER_URL ? (A.loadURL(process.env.VITE_DEV_SERVER_URL), A.webContents.openDevTools()) : A.loadFile(a.join(k, "../dist/index.html")), A.on("maximize", () => {
+		A?.webContents.send("window-maximized", !0);
+	}), A.on("unmaximize", () => {
+		A?.webContents.send("window-maximized", !1);
 	});
 }
-app.whenReady().then(createWindow);
-app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
-});
-app.on("activate", () => {
-	if (BrowserWindow.getAllWindows().length === 0) createWindow();
+n.whenReady().then(F), n.on("window-all-closed", () => {
+	process.platform !== "darwin" && n.quit();
+}), n.on("activate", () => {
+	t.getAllWindows().length === 0 && F();
 });
 //#endregion
 export {};

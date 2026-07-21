@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, X, Plus, RefreshCw, Server, Terminal, Key } from 'lucide-react';
+import { useState } from 'react';
+import { Plus, RefreshCw, Server, Terminal, Key } from 'lucide-react';
 import type { Tool } from '../types';
 import './WorkerPool.css';
 
@@ -19,7 +19,7 @@ const PRESETS = [
   { id: 'groq', name: 'Groq', command: 'https://api.groq.com/openai/v1', isHttp: true, requiresKey: true, specialty: 'cloud' },
 ];
 
-export function WorkerPool({ tools, setTools, checkTools, config, updateConfig }: WorkerPoolProps) {
+export function WorkerPool({ tools, setTools, checkTools, updateConfig }: WorkerPoolProps) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [addMode, setAddMode] = useState<'preset' | 'custom'>('preset');
   

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, Code, Image as ImageIcon, LayoutDashboard, PenTool, Cpu } from 'lucide-react';
 import type { Tool } from '../types';
 import './ModelPicker.css';

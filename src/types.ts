@@ -25,6 +25,7 @@ export interface Thread {
 export interface IElectronAPI {
   checkTool: (command: string, isHttp: boolean) => Promise<boolean>;
   executeTool: (command: string, isHttp: boolean, prompt: string) => Promise<string>;
+  executeCloudTool: (tool: any, history: { role: string, content: string }[]) => Promise<string>;
   getConfig: () => Promise<Record<string, string>>;
   saveConfig: (config: Record<string, string>) => Promise<boolean>;
   getThreads: () => Promise<Thread[]>;
@@ -36,9 +37,9 @@ export interface IElectronAPI {
   killTerminal: (id: string) => void;
   onTerminalData: (callback: (id: string, data: string) => void) => void;
   offTerminalData: () => void;
-  windowMinimize: () => void;
-  windowMaximize: () => void;
-  windowClose: () => void;
+  windowMinimize: () => Promise<string>;
+  windowMaximize: () => Promise<string>;
+  windowClose: () => Promise<string>;
   onWindowMaximizeChange: (callback: (isMaximized: boolean) => void) => void;
   offWindowMaximizeChange: () => void;
 }

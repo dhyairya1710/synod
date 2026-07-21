@@ -1,12 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { WorkerPool } from './components/WorkerPool';
+import { useEffect, useState } from 'react';
 import { TaskIntake } from './components/TaskIntake';
 import { ModelPicker } from './components/ModelPicker';
 import { BootSequence } from './components/BootSequence';
 import { SettingsModal, applyTheme } from './components/SettingsModal';
 import { TerminalPanel } from './components/Terminal';
 import type { Tool, Thread, Message } from './types';
-import { Smartphone, Settings, MessageSquarePlus, History, Menu, X, Terminal } from 'lucide-react';
+import { Settings, MessageSquarePlus, Menu, Terminal } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import './App.css'; 
 
@@ -93,7 +92,7 @@ function App() {
           const toolId = key.replace('_key', '');
           const tool = tools.find(t => t.id === toolId);
           if (tool && tool.requiresKey) {
-            validateCloudKey(tool, val, newConfig).then(isValid => {
+            validateCloudKey(tool, val).then(isValid => {
               setTools(prevTools => prevTools.map(t => 
                 t.id === tool.id ? { ...t, status: isValid ? 'connected' : 'disconnected' } : t
               ));
@@ -106,7 +105,7 @@ function App() {
     });
   };
 
-  const validateCloudKey = async (tool: Tool, key: string, currentConfig: Record<string, string>): Promise<boolean> => {
+  const validateCloudKey = async (tool: Tool, key: string): Promise<boolean> => {
     try {
       if (tool.id === 'gemini') {
         const url = `${tool.command}/v1beta/models/gemini-1.5-flash?key=${key}`;

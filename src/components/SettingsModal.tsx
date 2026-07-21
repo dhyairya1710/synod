@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import './SettingsModal.css';
 import type { Tool } from '../types';
 import { WorkerPool } from './WorkerPool';
@@ -37,7 +37,6 @@ export function SettingsModal({ config, updateConfig, onClose, tools, setTools, 
   const [dirtyKeys, setDirtyKeys] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<'account' | 'providers' | 'theme'>('account');
 
-  const cloudTools = tools.filter(t => t.requiresKey);
 
   const handleSave = () => {
     // Only save keys that were actually modified in this form!

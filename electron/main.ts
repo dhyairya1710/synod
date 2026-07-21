@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import * as pty from 'node-pty';
 import os from 'os';
@@ -13,7 +13,7 @@ let mainWindow: BrowserWindow | null = null;
 
 const getConfigPath = () => path.join(app.getPath('userData'), 'synod-config.json');
 
-ipcMain.handle('get-config', async () => {
+async function readConfig() {
   try {
     const data = await fs.readFile(getConfigPath(), 'utf-8');
     const parsed = JSON.parse(data);
@@ -24,10 +24,27 @@ ipcMain.handle('get-config', async () => {
   } catch {
     return {};
   }
+}
+
+ipcMain.handle('get-config', async () => {
+  const config = await readConfig();
+  const safeConfig = { ...config };
+  for (const key of Object.keys(safeConfig)) {
+    if (key.endsWith('_key') && safeConfig[key]) {
+      safeConfig[key] = '***';
+    }
+  }
+  return safeConfig;
 });
 
 ipcMain.handle('save-config', async (_, config: any) => {
   try {
+    const oldConfig = await readConfig();
+    for (const key of Object.keys(config)) {
+      if (key.endsWith('_key') && config[key] === '***') {
+        config[key] = oldConfig[key];
+      }
+    }
     let outData = JSON.stringify(config, null, 2);
     if (safeStorage.isEncryptionAvailable()) {
       const encrypted = safeStorage.encryptString(outData);
@@ -73,7 +90,7 @@ ipcMain.handle('scan-tools', async () => {
   const tools = ['ollama', 'cursor', 'codex', 'opencode', 'zcode', 'hermes'];
   return new Promise((resolve) => {
     const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
-    exec(`${cmd} ${tools.join(' ')}`, (error, stdout) => {
+    execFile(cmd, tools, (error, stdout) => {
       const paths = stdout.split('\n').map(p => p.trim()).filter(p => p);
       const results: Record<string, string> = {};
       
@@ -111,8 +128,7 @@ ipcMain.handle('check-tool', async (_, command: string, isHttp: boolean) => {
       return;
     }
 
-    const safeCommand = command.includes(' ') ? `"${command}"` : command;
-    exec(`${safeCommand} --version`, (error, stdout, stderr) => {
+    execFile(command, ['--version'], (error, stdout, stderr) => {
       // If it returns anything in stdout or stderr, it exists. 
       // Command not found usually has a specific error code or empty stdout.
       if (!error) return resolve(true);
@@ -141,10 +157,7 @@ ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, promp
   }
 
   return new Promise((resolve) => {
-    // Escape prompt for CLI
-    const safePrompt = prompt.replace(/"/g, '\\"');
-    const safeCommand = command.includes(' ') ? `"${command}"` : command;
-    exec(`${safeCommand} "${safePrompt}"`, (error, stdout, stderr) => {
+    execFile(command, [prompt], (error, stdout, stderr) => {
       if (error) {
         resolve(`Error: ${stderr || error.message}`);
       } else {
@@ -152,6 +165,82 @@ ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, promp
       }
     });
   });
+});
+
+ipcMain.handle('execute-cloud-tool', async (_, tool: any, history: { role: string, content: string }[]) => {
+  const config = await readConfig();
+  const apiKey = config[`${tool.id}_key`];
+  if (!apiKey) return `Error: Missing API Key for ${tool.name}`;
+
+  const userModel = config[`${tool.id}_model`];
+  
+  try {
+    if (tool.id === 'gemini') {
+      const geminiModel = userModel || 'gemini-1.5-flash';
+      const url = `${tool.command}/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`;
+      const contents = history.map(m => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }));
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents })
+      });
+      if (!res.ok) {
+        let errorDetail = res.statusText;
+        try {
+          const errJson = await res.json();
+          errorDetail = JSON.stringify(errJson);
+        } catch (e) {
+          errorDetail = await res.text();
+        }
+        return `Error: Gemini API Error: ${errorDetail}`;
+      }
+      const data: any = await res.json();
+      return data.candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
+    } 
+    
+    let defaultModel = 'gpt-3.5-turbo';
+    let url = `${tool.command}/chat/completions`;
+    
+    if (tool.id === 'openrouter') {
+      defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';
+    } else if (tool.id === 'nim') {
+      defaultModel = 'meta/llama3-8b-instruct';
+    }
+    
+    const finalModel = userModel || defaultModel;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'app://synod',
+        'X-Title': 'Synod App'
+      },
+      body: JSON.stringify({
+        model: finalModel,
+        messages: history
+      })
+    });
+    
+    if (!res.ok) {
+      let errorDetail = res.statusText;
+      try {
+        const errJson = await res.json();
+        errorDetail = JSON.stringify(errJson);
+      } catch (e) {
+        errorDetail = await res.text();
+      }
+      return `Error: ${tool.name} API Error: ${errorDetail}`;
+    }
+    const data: any = await res.json();
+    return data.choices?.[0]?.message?.content || "No response generated.";
+  } catch (e: any) {
+    return `Error: ${e.message}`;
+  }
 });
 
 const ptyProcesses: Record<string, pty.IPty> = {};

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import './BootSequence.css';
 
 const FINAL_WORD = "SYNOD";

@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = electron;
 contextBridge.exposeInMainWorld('electronAPI', {
   checkTool: (command: string, isHttp: boolean) => ipcRenderer.invoke('check-tool', command, isHttp),
   executeTool: (command: string, isHttp: boolean, prompt: string) => ipcRenderer.invoke('execute-tool', command, isHttp, prompt),
+  executeCloudTool: (tool: any, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-cloud-tool', tool, history),
   getConfig: () => ipcRenderer.invoke('get-config'),
   saveConfig: (config: any) => ipcRenderer.invoke('save-config', config),
   getThreads: () => ipcRenderer.invoke('get-threads'),
