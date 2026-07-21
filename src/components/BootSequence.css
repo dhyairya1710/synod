@@ -1,0 +1,49 @@
+.boot-container {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: var(--bg-deep, #000000);
+  color: var(--text-main, #FFFFFF);
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.8s ease-out;
+}
+
+.boot-container.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-glitch-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+}
+
+.boot-logo {
+  font-family: var(--font-display, 'VT323', monospace);
+  font-size: 8rem;
+  letter-spacing: 0.2em;
+  margin: 0;
+  text-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+  color: var(--text-main, #FFFFFF);
+}
+
+.boot-subtitle {
+  font-family: var(--font-sans, 'Share Tech Mono', monospace);
+  color: var(--text-dim, #00FF00);
+  font-size: 1.5rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  animation: pulse-boot 1s infinite;
+}
+
+@keyframes pulse-boot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}

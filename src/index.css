@@ -1,0 +1,105 @@
+:root {
+  --font-display: 'Press Start 2P', monospace;
+  --font-sans: 'JetBrains Mono', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-serif: 'VT323', monospace;
+
+  --bg-deep: #000000;
+  --bg-glass: #000000;
+  --bg-glass-hover: #111111;
+  --border-glass: #FFFFFF;
+  --border-glass-hover: #00CC00;
+  
+  --text-main: #FFFFFF;
+  --text-dim: #00CC00;
+  
+  --accent-color: #00CC00;
+  --success-color: #00CC00;
+  --error-color: #FF0000;
+
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
+
+  --transition-fast: 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-smooth: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+body {
+  margin: 0;
+  background: var(--bg-deep);
+  color: var(--text-dim);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: auto;
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: background-color var(--transition-smooth), color var(--transition-smooth);
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  padding: 0;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+/* Base Terminal Utility */
+.glass-panel {
+  background: var(--bg-deep);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--text-main);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent-color) 15%, transparent);
+  border-radius: 12px;
+}
+
+/* Animations */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.1s steps(1) forwards;
+}
+
+/* Typography Overrides */
+h1, h2, h3 {
+  margin: 0;
+  font-weight: normal;
+  color: var(--text-main);
+}
+
+h1 {
+  font-family: var(--font-display);
+  font-size: 4rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+h2 {
+  font-family: var(--font-serif);
+  font-size: 2rem;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+button {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+button:active {
+  transform: translate(2px, 2px);
+}
+
+button, select, input, textarea, .glass-panel, .chip-dropdown, .specialty-chip, .dropdown-item, .chat-message, .routing-badge, .tool-card {
+  transition: all var(--transition-fast);
+}

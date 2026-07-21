@@ -1,0 +1,138 @@
+.worker-pool-container { display: flex; flex-direction: column; gap: 1rem; height: 100%; }
+.worker-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px dashed var(--text-dim); padding-bottom: 0.5rem; }
+.worker-header h2 { font-size: 1.2rem; }
+.actions { display: flex; gap: 0.5rem; }
+.icon-btn { color: var(--text-dim); padding: 0.25rem; border: 2px solid transparent; }
+.icon-btn:hover { color: var(--bg-deep); background: var(--text-dim); }
+
+.add-tool-container {
+  padding: 1rem;
+  border-radius: 8px;
+  background: var(--bg-deep);
+  border: 1px solid var(--text-dim);
+  margin-bottom: 1rem;
+}
+
+.add-tool-tabs {
+  display: flex;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--text-dim);
+  padding-bottom: 0.5rem;
+}
+
+.tab-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-weight: bold;
+  cursor: pointer;
+  padding: 0.25rem 0.5rem;
+}
+
+.tab-btn.active {
+  color: var(--text-main);
+  border-bottom: 2px solid var(--text-main);
+}
+
+.add-tool-form { display: flex; flex-direction: column; gap: 0.75rem; }
+.add-tool-form input[type="text"], .add-tool-form select { 
+  background: transparent; 
+  border: 2px solid var(--text-dim); 
+  color: var(--text-main); 
+  padding: 0.5rem; 
+  padding: 0.5rem; 
+  font-family: var(--font-sans); 
+  font-size: 0.85rem;
+  border-radius: 8px;
+}
+.add-tool-form input:focus, .add-tool-form select:focus { outline: none; border-color: var(--text-main); }
+.checkboxes-row { display: flex; gap: 1rem; }
+.checkbox-label { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-dim); }
+.primary-btn { 
+  background: var(--text-dim); 
+  color: var(--bg-deep); 
+  padding: 0.5rem; 
+  text-align: center; 
+  font-weight: 600; 
+  font-size: 0.85rem;
+  text-transform: uppercase; 
+  border-radius: 8px;
+}
+.primary-btn:hover { background: var(--text-main); }
+
+.tools-list { display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto; flex: 1; padding-right: 0.5rem; }
+
+.tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 2px solid var(--text-dim);
+  padding: 0.75rem;
+  border-radius: 8px;
+}
+
+.tool-item { display: flex; align-items: center; gap: 0.5rem; }
+.tool-icon-wrapper { color: var(--text-dim); display: none; /* Hide icons */ }
+.tool-info { flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.tool-name { font-size: 0.75rem; text-transform: uppercase; word-break: break-all; line-height: 1.4; }
+
+.key-btn {
+  font-size: 0.7rem;
+  padding: 0.2rem 0.4rem;
+  border: 2px solid var(--text-dim);
+  color: var(--text-dim);
+  background: transparent;
+  border-radius: 4px;
+}
+.key-btn:hover {
+  background: var(--text-dim);
+  color: var(--bg-deep);
+}
+
+.tool-status-indicator { display: flex; align-items: center; justify-content: center; width: 16px; }
+.dot { width: 8px; height: 8px; border-radius: 0; }
+.dot.success { 
+  background: var(--text-dim); 
+  animation: pixel-pulse 1.5s steps(2) infinite;
+}
+
+@keyframes pixel-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+.dot.error { background: transparent; border: 2px solid var(--error-color); }
+.spin { animation: spin 1s steps(8) infinite; color: var(--text-dim); }
+
+.key-input-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  border-top: 1px dashed var(--text-dim);
+  padding-top: 0.5rem;
+}
+.key-input-row input {
+  flex: 1;
+  background: transparent;
+  border: 2px solid var(--text-dim);
+  color: var(--text-main);
+  padding: 0.25rem 0.5rem;
+  font-family: var(--font-sans);
+  border-radius: 4px;
+}
+.key-input-row input:focus { outline: none; border-color: var(--text-main); }
+.save-btn, .cancel-btn {
+  background: transparent;
+  border: 2px solid var(--text-dim);
+  color: var(--text-dim);
+  padding: 0.25rem 0.5rem;
+  font-weight: 600;
+  border-radius: 4px;
+}
+.save-btn:hover, .cancel-btn:hover {
+  background: var(--text-dim);
+  color: var(--bg-deep);
+}
+
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

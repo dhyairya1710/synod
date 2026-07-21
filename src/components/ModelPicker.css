@@ -1,0 +1,53 @@
+.model-picker-container { position: relative; z-index: 10; width: 100%; }
+.chips-row { display: flex; flex-wrap: wrap; gap: 0; justify-content: flex-start; border: 2px solid var(--text-dim); border-radius: 8px; overflow: hidden; }
+.chip-wrapper { position: relative; flex: 1; min-width: 150px; border-right: 2px solid var(--text-dim); }
+.chip-wrapper:last-child { border-right: none; }
+.specialty-chip { 
+  display: flex; 
+  flex-direction: row;
+  align-items: baseline; 
+  justify-content: center;
+  gap: 0.5rem; 
+  padding: 0.4rem 0.5rem; 
+  color: var(--text-dim); 
+  background: var(--bg-deep); 
+  width: 100%;
+  border: none;
+  outline: none;
+}
+.specialty-chip:hover { background: var(--text-dim); color: var(--bg-deep); }
+.specialty-chip.active { background: var(--text-main); color: var(--bg-deep); }
+.chip-label { font-size: 0.8rem; letter-spacing: 0.05em; font-weight: 600; }
+.chip-value { font-size: 0.7rem; font-weight: normal; text-transform: uppercase; word-break: break-all; }
+.chip-icon, .chip-chevron { display: none; /* Hide icons as they don't look good with pixel fonts */ }
+
+.chip-dropdown { 
+  position: absolute; 
+  top: 100%; 
+  left: -1px; 
+  right: -1px; 
+  background: var(--bg-deep);
+  border: 1px solid var(--text-main);
+  padding: 0; 
+  display: flex; 
+  flex-direction: column; 
+  gap: 0; 
+  z-index: 100; 
+  border-radius: 8px;
+  overflow: hidden;
+}
+.dropdown-item { 
+  padding: 0.75rem; 
+  font-size: 1rem; 
+  font-weight: 600;
+  text-align: left; 
+  color: var(--text-dim); 
+  border-bottom: 1px dashed var(--text-dim);
+  text-transform: uppercase;
+}
+.dropdown-item:last-child { border-bottom: none; }
+.dropdown-item:hover { background: var(--text-dim); color: var(--bg-deep); }
+.dropdown-item.selected { background: var(--text-main); color: var(--bg-deep); }
+.dropdown-empty { padding: 1rem; font-size: 0.85rem; text-align: center; color: var(--text-dim); }
+.dropdown-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 50; opacity: 0; pointer-events: none; }
+.dropdown-overlay.visible { opacity: 1; pointer-events: auto; }
