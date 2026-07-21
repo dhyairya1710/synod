@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Send, Cpu, Image as ImageIcon, Code, PenTool, LayoutDashboard } from 'lucide-react';
 import type { Tool, Message } from '../types';
+import { determineToolsToTry } from '../utils/routing';
 import './TaskIntake.css';
 
 interface TaskIntakeProps {
@@ -25,14 +26,6 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
     scrollToBottom();
   }, [messages]);
 
-  const detectSpecialty = (text: string) => {
-    const lower = text.toLowerCase();
-    if (lower.includes('image') || lower.includes('draw') || lower.includes('generate a picture')) return 'images';
-    if (lower.includes('code') || lower.includes('script') || lower.includes('debug')) return 'code';
-    if (lower.includes('write') || lower.includes('essay') || lower.includes('blog')) return 'writing';
-    if (lower.includes('plan') || lower.includes('think') || lower.includes('reason')) return 'reasoning';
-    return 'write';
-  };
 
   // executeCloudApi has been moved to main process for security.
 
@@ -47,7 +40,6 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
     setPrompt('');
     setIsExecuting(true);
 
-    const specialty = detectSpecialty(userPrompt);
     const connectedTools = tools.filter(t => t.status === 'connected');
     
     if (connectedTools.length === 0) {
@@ -56,34 +48,7 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
       return;
     }
 
-    let primaryTool: Tool | undefined;
-    if (bossAiOverride) {
-      primaryTool = connectedTools.find(t => t.id === bossAiOverride);
-    } else {
-      if (config[specialty]) {
-        primaryTool = connectedTools.find(t => t.id === config[specialty]);
-      }
-      if (!primaryTool) {
-        const specialtyTools = connectedTools.filter(t => t.specialty === specialty);
-        primaryTool = specialtyTools.length > 0 ? specialtyTools[0] : undefined;
-      }
-    }
-
-    let toolsToTry: Tool[] = [];
-    if (primaryTool) toolsToTry.push(primaryTool);
-    
-    if (!bossAiOverride) {
-      const ollamaTool = connectedTools.find(t => t.id === 'ollama');
-      if (ollamaTool && ollamaTool.id !== primaryTool?.id) {
-          toolsToTry.push(ollamaTool);
-      }
-
-      for (const t of connectedTools) {
-          if (!toolsToTry.find(used => used.id === t.id)) {
-              toolsToTry.push(t);
-          }
-      }
-    }
+    const toolsToTry = determineToolsToTry(userPrompt, connectedTools, config, bossAiOverride);
 
     let success = false;
     let errorLogs: string[] = [];
@@ -94,26 +59,59 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
         });
         
         try {
+            const historyForApi = [
+              ...messages.map(m => ({ role: m.role, content: m.content })),
+              { role: 'user', content: userPrompt }
+            ];
+
             let result = '';
             if (tool.requiresKey) {
                 if (!window.electronAPI) throw new Error('ELECTRON API NOT FOUND.');
-                const historyForApi = [
-                  ...messages.map(m => ({ role: m.role, content: m.content })),
-                  { role: 'user', content: userPrompt }
-                ];
-                result = await window.electronAPI.executeCloudTool(tool, historyForApi);
-                if (result.startsWith('Error:')) throw new Error(result.substring(7));
+                
+                await new Promise<void>((resolve, reject) => {
+                    const reqId = crypto.randomUUID();
+                    window.electronAPI!.offStreamChunk();
+                    window.electronAPI!.offStreamEnd();
+
+                    window.electronAPI!.onStreamChunk((resReqId, chunk) => {
+                        if (resReqId === reqId) {
+                            onUpdateMessages(prev => {
+                                const msgs = [...prev];
+                                const idx = msgs.findIndex(m => m.id === newAiMsgId);
+                                if (idx !== -1) {
+                                    if (msgs[idx].content === '...') msgs[idx].content = '';
+                                    msgs[idx].content += chunk;
+                                }
+                                return msgs;
+                            });
+                        }
+                    });
+
+                    window.electronAPI!.onStreamEnd((resReqId, error) => {
+                        if (resReqId === reqId) {
+                            window.electronAPI!.offStreamChunk();
+                            window.electronAPI!.offStreamEnd();
+                            if (error) {
+                                reject(new Error(error.startsWith('Error:') ? error.substring(7) : error));
+                            } else {
+                                resolve();
+                            }
+                        }
+                    });
+
+                    window.electronAPI!.streamCloudTool(tool, historyForApi, reqId);
+                });
             } else {
                 if (!window.electronAPI) throw new Error('ELECTRON API NOT FOUND.');
-                result = await window.electronAPI.executeTool(tool.command, tool.isHttp, userPrompt);
+                result = await window.electronAPI.executeTool(tool.command, tool.isHttp, historyForApi);
+                
+                await new Promise(resolve => setTimeout(resolve, 300));
+                
+                onUpdateMessages(prev => {
+                   const filtered = prev.filter(m => m.id !== newAiMsgId);
+                   return [...filtered, { id: newAiMsgId, role: 'assistant', content: result, tool }];
+                });
             }
-            
-            await new Promise(resolve => setTimeout(resolve, 300));
-            
-            onUpdateMessages(prev => {
-               const filtered = prev.filter(m => m.id !== newAiMsgId);
-               return [...filtered, { id: newAiMsgId, role: 'assistant', content: result, tool }];
-            });
             
             success = true;
             break; 

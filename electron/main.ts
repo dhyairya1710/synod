@@ -6,6 +6,25 @@ import { fileURLToPath } from 'url';
 import * as pty from 'node-pty';
 import os from 'os';
 
+async function fetchWithRetry(url: string, options: RequestInit, maxRetries = 2): Promise<Response> {
+  let attempt = 0;
+  while (attempt <= maxRetries) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok || res.status < 500 && res.status !== 429) {
+        return res;
+      }
+      if (attempt === maxRetries) return res;
+    } catch (error) {
+      if (attempt === maxRetries) throw error;
+    }
+    const backoff = Math.pow(2, attempt) * 500;
+    await new Promise(r => setTimeout(r, backoff));
+    attempt++;
+  }
+  throw new Error("fetchWithRetry failed");
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -138,26 +157,28 @@ ipcMain.handle('check-tool', async (_, command: string, isHttp: boolean) => {
   });
 });
 
-ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, prompt: string) => {
+ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, history: { role: string, content: string }[]) => {
   if (isHttp) {
     try {
       const endpoint = command.endsWith('/') ? command.slice(0, -1) : command;
       // Assuming Ollama API for prototype
-      const res = await fetch(`${endpoint}/api/generate`, {
+      const res = await fetch(`${endpoint}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: 'llama3', prompt: prompt, stream: false })
+        body: JSON.stringify({ model: 'llama3', messages: history, stream: false })
       });
       if (!res.ok) return `HTTP Error: ${res.statusText}`;
       const data: any = await res.json();
-      return data.response || JSON.stringify(data);
+      return data.message?.content || JSON.stringify(data);
     } catch (e: any) {
       return `Error: ${e.message}`;
     }
   }
 
+  const prompt = history[history.length - 1].content;
+
   return new Promise((resolve) => {
-    execFile(command, [prompt], (error, stdout, stderr) => {
+    execFile(command, [prompt], { timeout: 60000 }, (error, stdout, stderr) => {
       if (error) {
         resolve(`Error: ${stderr || error.message}`);
       } else {
@@ -182,7 +203,7 @@ ipcMain.handle('execute-cloud-tool', async (_, tool: any, history: { role: strin
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }]
       }));
-      const res = await fetch(url, {
+      const res = await fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contents })
@@ -208,11 +229,15 @@ ipcMain.handle('execute-cloud-tool', async (_, tool: any, history: { role: strin
       defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';
     } else if (tool.id === 'nim') {
       defaultModel = 'meta/llama3-8b-instruct';
+    } else if (tool.id === 'openai') {
+      defaultModel = 'gpt-4o-mini';
+    } else if (tool.id === 'groq') {
+      defaultModel = 'llama3-8b-8192';
     }
-    
+
     const finalModel = userModel || defaultModel;
 
-    const res = await fetch(url, {
+    const res = await fetchWithRetry(url, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${apiKey}`,
@@ -281,9 +306,133 @@ ipcMain.on('terminal-resize', (event, id: string, cols: number, rows: number) =>
 });
 
 ipcMain.on('terminal-kill', (event, id: string) => {
-  if (ptyProcesses[id]) {
-    ptyProcesses[id].kill();
+  const ptyProcess = ptyProcesses[id];
+  if (ptyProcess) {
+    ptyProcess.kill();
     delete ptyProcesses[id];
+  }
+});
+
+ipcMain.on('stream-cloud-tool', async (event, tool: any, history: { role: string, content: string }[], reqId: string) => {
+  const config = await readConfig();
+  const apiKey = config[`${tool.id}_key`];
+  if (!apiKey) {
+    event.sender.send('stream-end', reqId, `Error: Missing API Key for ${tool.name}`);
+    return;
+  }
+
+  const userModel = config[`${tool.id}_model`];
+  
+  try {
+    if (tool.id === 'gemini') {
+      const geminiModel = userModel || 'gemini-1.5-flash';
+      const url = `${tool.command}/v1beta/models/${geminiModel}:streamGenerateContent?alt=sse&key=${apiKey}`;
+      const contents = history.map(m => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }));
+      const res = await fetchWithRetry(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents })
+      });
+      if (!res.ok) {
+        let errorDetail = res.statusText;
+        try {
+          const errJson = await res.json();
+          errorDetail = JSON.stringify(errJson);
+        } catch (e) {
+          errorDetail = await res.text();
+        }
+        event.sender.send('stream-end', reqId, `Error: Gemini API Error: ${errorDetail}`);
+        return;
+      }
+      
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder("utf-8");
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n');
+        for (const line of lines) {
+            if (line.startsWith('data: ') && !line.includes('data: [DONE]')) {
+                try {
+                    const data = JSON.parse(line.slice(6));
+                    if (data.candidates?.[0]?.content?.parts?.[0]?.text) {
+                        event.sender.send('stream-chunk', reqId, data.candidates[0].content.parts[0].text);
+                    }
+                } catch(e) {}
+            }
+        }
+      }
+      event.sender.send('stream-end', reqId);
+      return;
+    } 
+    
+    let defaultModel = 'gpt-3.5-turbo';
+    let url = `${tool.command}/chat/completions`;
+    
+    if (tool.id === 'openrouter') {
+      defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';
+    } else if (tool.id === 'nim') {
+      defaultModel = 'meta/llama3-8b-instruct';
+    } else if (tool.id === 'openai') {
+      defaultModel = 'gpt-4o-mini';
+    } else if (tool.id === 'groq') {
+      defaultModel = 'llama3-8b-8192';
+    }
+
+    const finalModel = userModel || defaultModel;
+
+    const res = await fetchWithRetry(url, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'app://synod',
+        'X-Title': 'Synod App'
+      },
+      body: JSON.stringify({
+        model: finalModel,
+        messages: history,
+        stream: true
+      })
+    });
+    
+    if (!res.ok) {
+      let errorDetail = res.statusText;
+      try {
+        const errJson = await res.json();
+        errorDetail = JSON.stringify(errJson);
+      } catch (e) {
+        errorDetail = await res.text();
+      }
+      event.sender.send('stream-end', reqId, `Error: API Error: ${errorDetail}`);
+      return;
+    }
+
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder("utf-8");
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      const lines = chunk.split('\n');
+      for (const line of lines) {
+          if (line.startsWith('data: ') && !line.includes('data: [DONE]')) {
+              try {
+                  const data = JSON.parse(line.slice(6));
+                  if (data.choices?.[0]?.delta?.content) {
+                      event.sender.send('stream-chunk', reqId, data.choices[0].delta.content);
+                  }
+              } catch(e) {}
+          }
+      }
+    }
+    event.sender.send('stream-end', reqId);
+  } catch (e: any) {
+    event.sender.send('stream-end', reqId, `Error: ${e.message}`);
   }
 });
 

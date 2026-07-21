@@ -31,3 +31,14 @@ This log tracks the autonomous, self-directed improvement loop running against t
 - **Gap Found:** [CORRECTNESS] The routing logic had a silent fallback that overrode explicit user intent. If a user manually selected a specific provider via the dropdown (bossAiOverride), the app would still fall back to other providers (like Ollama) if the chosen one failed.
 - **Change:** Updated the routing logic in `TaskIntake.tsx` to skip the fallback tool accumulation if `bossAiOverride` is active, ensuring that explicit tool selections are strictly honored.
 - **Verified:** Yes, `npm run build` succeeds.
+
+## Cycle 6
+- **Date/Cycle:** Cycle 6 (2026-07-21)
+- **Gap Found:** [HOLISTIC GAPS] (1) Extensibility failed silently for non-hardcoded providers. (2) Local tools like Ollama suffered from conversational amnesia. (3) No retries for transient API errors. (4) No streaming support or timeouts for local execution, hurting UX and risking memory leaks. (5) Zero unit tests for complex routing/mapping logic.
+- **Change:** 
+  - (1) Extracted payload building to a generic OpenAI-compatible mapper in `src/utils/payload.ts`.
+  - (2) Updated `execute-tool` IPC to pass full `history` instead of a single prompt, and updated Ollama to use `/api/chat`.
+  - (3) Implemented `fetchWithRetry` in `main.ts` with exponential backoff (2 retries).
+  - (4) Added `stream-cloud-tool` IPC events and refactored `TaskIntake.tsx` to handle incremental chunk streaming. Added a 60-second timeout to `execFile`.
+  - (5) Installed `vitest`, extracted routing logic to `src/utils/routing.ts`, and wrote unit tests `routing.test.ts` and `payload.test.ts`.
+- **Verified:** Yes, `vitest run` passes 4/4 tests, and `npm run build` succeeds with zero TypeScript errors.

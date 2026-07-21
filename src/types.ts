@@ -24,8 +24,13 @@ export interface Thread {
 
 export interface IElectronAPI {
   checkTool: (command: string, isHttp: boolean) => Promise<boolean>;
-  executeTool: (command: string, isHttp: boolean, prompt: string) => Promise<string>;
+  executeTool: (command: string, isHttp: boolean, history: { role: string, content: string }[]) => Promise<string>;
   executeCloudTool: (tool: any, history: { role: string, content: string }[]) => Promise<string>;
+  streamCloudTool: (tool: any, history: { role: string, content: string }[], reqId: string) => void;
+  onStreamChunk: (callback: (reqId: string, chunk: string) => void) => void;
+  onStreamEnd: (callback: (reqId: string, error?: string) => void) => void;
+  offStreamChunk: () => void;
+  offStreamEnd: () => void;
   getConfig: () => Promise<Record<string, string>>;
   saveConfig: (config: Record<string, string>) => Promise<boolean>;
   getThreads: () => Promise<Thread[]>;

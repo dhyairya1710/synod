@@ -4,8 +4,13 @@ const { contextBridge, ipcRenderer } = electron;
 
 contextBridge.exposeInMainWorld('electronAPI', {
   checkTool: (command: string, isHttp: boolean) => ipcRenderer.invoke('check-tool', command, isHttp),
-  executeTool: (command: string, isHttp: boolean, prompt: string) => ipcRenderer.invoke('execute-tool', command, isHttp, prompt),
+  executeTool: (command: string, isHttp: boolean, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-tool', command, isHttp, history),
   executeCloudTool: (tool: any, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-cloud-tool', tool, history),
+  streamCloudTool: (tool: any, history: { role: string, content: string }[], reqId: string) => ipcRenderer.send('stream-cloud-tool', tool, history, reqId),
+  onStreamChunk: (callback: (reqId: string, chunk: string) => void) => ipcRenderer.on('stream-chunk', (_event, reqId, chunk) => callback(reqId, chunk)),
+  onStreamEnd: (callback: (reqId: string, error?: string) => void) => ipcRenderer.on('stream-end', (_event, reqId, error) => callback(reqId, error)),
+  offStreamChunk: () => ipcRenderer.removeAllListeners('stream-chunk'),
+  offStreamEnd: () => ipcRenderer.removeAllListeners('stream-end'),
   getConfig: () => ipcRenderer.invoke('get-config'),
   saveConfig: (config: any) => ipcRenderer.invoke('save-config', config),
   getThreads: () => ipcRenderer.invoke('get-threads'),
