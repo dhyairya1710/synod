@@ -42,3 +42,12 @@ This log tracks the autonomous, self-directed improvement loop running against t
   - (4) Added `stream-cloud-tool` IPC events and refactored `TaskIntake.tsx` to handle incremental chunk streaming. Added a 60-second timeout to `execFile`.
   - (5) Installed `vitest`, extracted routing logic to `src/utils/routing.ts`, and wrote unit tests `routing.test.ts` and `payload.test.ts`.
 - **Verified:** Yes, `vitest run` passes 4/4 tests, and `npm run build` succeeds with zero TypeScript errors.
+
+## Cycle 7
+- **Date/Cycle:** Cycle 7 (2026-07-21)
+- **Gap Found:** [UX & ARCHITECTURE] (1) The extensible `buildCloudPayload` from Cycle 6 was never actually wired into `main.ts`. (2) Ollama streaming and retries were forgotten; it still blocked the UI and crashed on transient errors. (3) The app lacked premium UX polish, feeling overly basic and cramped on large screens.
+- **Change:**
+  - (1) Replaced duplicate logic in `main.ts` by importing and executing `buildCloudPayload` inside a new unified `stream-tool` IPC route.
+  - (2) Migrated Ollama from the blocking `execute-tool` route into the `stream-tool` route, granting it native streaming and exponential backoff retries.
+  - (3) Implemented 5 high-impact premium UX updates: glowing hover interactions on buttons/dropdowns, distinct assistant bubble styling (green border, gradient background), embedded terminal code blocks (inset shadows, deep black backgrounds), a breathing animation for the empty state, a centered max-width reading layout, and a real-time blinking terminal cursor during active streaming.
+- **Verified:** Yes, `npm run build` succeeds. Manual UI verification requested from user.

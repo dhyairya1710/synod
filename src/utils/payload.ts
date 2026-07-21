@@ -12,6 +12,11 @@ export function buildCloudPayload(
     return { model, body: { contents } };
   }
 
+  if (toolId === 'ollama') {
+    const model = userModel || 'llama3';
+    return { model, body: { model, messages: history, stream: true } };
+  }
+
   let defaultModel = 'gpt-3.5-turbo';
   if (toolId === 'openrouter') {
     defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';

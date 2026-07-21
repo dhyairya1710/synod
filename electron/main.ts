@@ -5,6 +5,7 @@ import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import * as pty from 'node-pty';
 import os from 'os';
+import { buildCloudPayload } from '../src/utils/payload';
 
 async function fetchWithRetry(url: string, options: RequestInit, maxRetries = 2): Promise<Response> {
   let attempt = 0;
@@ -158,23 +159,6 @@ ipcMain.handle('check-tool', async (_, command: string, isHttp: boolean) => {
 });
 
 ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, history: { role: string, content: string }[]) => {
-  if (isHttp) {
-    try {
-      const endpoint = command.endsWith('/') ? command.slice(0, -1) : command;
-      // Assuming Ollama API for prototype
-      const res = await fetch(`${endpoint}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: 'llama3', messages: history, stream: false })
-      });
-      if (!res.ok) return `HTTP Error: ${res.statusText}`;
-      const data: any = await res.json();
-      return data.message?.content || JSON.stringify(data);
-    } catch (e: any) {
-      return `Error: ${e.message}`;
-    }
-  }
-
   const prompt = history[history.length - 1].content;
 
   return new Promise((resolve) => {
@@ -186,86 +170,6 @@ ipcMain.handle('execute-tool', async (_, command: string, isHttp: boolean, histo
       }
     });
   });
-});
-
-ipcMain.handle('execute-cloud-tool', async (_, tool: any, history: { role: string, content: string }[]) => {
-  const config = await readConfig();
-  const apiKey = config[`${tool.id}_key`];
-  if (!apiKey) return `Error: Missing API Key for ${tool.name}`;
-
-  const userModel = config[`${tool.id}_model`];
-  
-  try {
-    if (tool.id === 'gemini') {
-      const geminiModel = userModel || 'gemini-1.5-flash';
-      const url = `${tool.command}/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`;
-      const contents = history.map(m => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      }));
-      const res = await fetchWithRetry(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents })
-      });
-      if (!res.ok) {
-        let errorDetail = res.statusText;
-        try {
-          const errJson = await res.json();
-          errorDetail = JSON.stringify(errJson);
-        } catch (e) {
-          errorDetail = await res.text();
-        }
-        return `Error: Gemini API Error: ${errorDetail}`;
-      }
-      const data: any = await res.json();
-      return data.candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
-    } 
-    
-    let defaultModel = 'gpt-3.5-turbo';
-    let url = `${tool.command}/chat/completions`;
-    
-    if (tool.id === 'openrouter') {
-      defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';
-    } else if (tool.id === 'nim') {
-      defaultModel = 'meta/llama3-8b-instruct';
-    } else if (tool.id === 'openai') {
-      defaultModel = 'gpt-4o-mini';
-    } else if (tool.id === 'groq') {
-      defaultModel = 'llama3-8b-8192';
-    }
-
-    const finalModel = userModel || defaultModel;
-
-    const res = await fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'app://synod',
-        'X-Title': 'Synod App'
-      },
-      body: JSON.stringify({
-        model: finalModel,
-        messages: history
-      })
-    });
-    
-    if (!res.ok) {
-      let errorDetail = res.statusText;
-      try {
-        const errJson = await res.json();
-        errorDetail = JSON.stringify(errJson);
-      } catch (e) {
-        errorDetail = await res.text();
-      }
-      return `Error: ${tool.name} API Error: ${errorDetail}`;
-    }
-    const data: any = await res.json();
-    return data.choices?.[0]?.message?.content || "No response generated.";
-  } catch (e: any) {
-    return `Error: ${e.message}`;
-  }
 });
 
 const ptyProcesses: Record<string, pty.IPty> = {};
@@ -313,10 +217,10 @@ ipcMain.on('terminal-kill', (event, id: string) => {
   }
 });
 
-ipcMain.on('stream-cloud-tool', async (event, tool: any, history: { role: string, content: string }[], reqId: string) => {
+ipcMain.on('stream-tool', async (event, tool: any, history: { role: string, content: string }[], reqId: string) => {
   const config = await readConfig();
-  const apiKey = config[`${tool.id}_key`];
-  if (!apiKey) {
+  const apiKey = tool.requiresKey ? config[`${tool.id}_key`] : null;
+  if (tool.requiresKey && !apiKey) {
     event.sender.send('stream-end', reqId, `Error: Missing API Key for ${tool.name}`);
     return;
   }
@@ -324,30 +228,63 @@ ipcMain.on('stream-cloud-tool', async (event, tool: any, history: { role: string
   const userModel = config[`${tool.id}_model`];
   
   try {
+    const payloadInfo = buildCloudPayload(tool.id, userModel, history);
+    let url = tool.command;
+
     if (tool.id === 'gemini') {
-      const geminiModel = userModel || 'gemini-1.5-flash';
-      const url = `${tool.command}/v1beta/models/${geminiModel}:streamGenerateContent?alt=sse&key=${apiKey}`;
-      const contents = history.map(m => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      }));
-      const res = await fetchWithRetry(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents })
-      });
-      if (!res.ok) {
-        let errorDetail = res.statusText;
-        try {
-          const errJson = await res.json();
-          errorDetail = JSON.stringify(errJson);
-        } catch (e) {
-          errorDetail = await res.text();
-        }
-        event.sender.send('stream-end', reqId, `Error: Gemini API Error: ${errorDetail}`);
-        return;
+      url = `${url}/v1beta/models/${payloadInfo.model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+    } else if (tool.id === 'ollama') {
+      url = url.endsWith('/') ? url.slice(0, -1) : url;
+      url = `${url}/api/chat`;
+    } else {
+      url = `${url}/chat/completions`;
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (tool.requiresKey) {
+      headers['Authorization'] = `Bearer ${apiKey}`;
+      headers['HTTP-Referer'] = 'app://synod';
+      headers['X-Title'] = 'Synod App';
+    }
+
+    const res = await fetchWithRetry(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payloadInfo.body)
+    });
+    
+    if (!res.ok) {
+      let errorDetail = res.statusText;
+      try {
+        const errJson = await res.json();
+        errorDetail = JSON.stringify(errJson);
+      } catch (e) {
+        errorDetail = await res.text();
       }
-      
+      event.sender.send('stream-end', reqId, `Error: API Error: ${errorDetail}`);
+      return;
+    }
+
+    if (tool.id === 'ollama') {
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder("utf-8");
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            const lines = chunk.split('\n');
+            for (const line of lines) {
+                if (line.trim()) {
+                    try {
+                        const data = JSON.parse(line);
+                        if (data.message?.content) {
+                            event.sender.send('stream-chunk', reqId, data.message.content);
+                        }
+                    } catch(e) {}
+                }
+            }
+        }
+    } else if (tool.id === 'gemini') {
       const reader = res.body!.getReader();
       const decoder = new TextDecoder("utf-8");
       while (true) {
@@ -366,70 +303,27 @@ ipcMain.on('stream-cloud-tool', async (event, tool: any, history: { role: string
             }
         }
       }
-      event.sender.send('stream-end', reqId);
-      return;
-    } 
-    
-    let defaultModel = 'gpt-3.5-turbo';
-    let url = `${tool.command}/chat/completions`;
-    
-    if (tool.id === 'openrouter') {
-      defaultModel = 'meta-llama/llama-3.1-8b-instruct:free';
-    } else if (tool.id === 'nim') {
-      defaultModel = 'meta/llama3-8b-instruct';
-    } else if (tool.id === 'openai') {
-      defaultModel = 'gpt-4o-mini';
-    } else if (tool.id === 'groq') {
-      defaultModel = 'llama3-8b-8192';
-    }
-
-    const finalModel = userModel || defaultModel;
-
-    const res = await fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'app://synod',
-        'X-Title': 'Synod App'
-      },
-      body: JSON.stringify({
-        model: finalModel,
-        messages: history,
-        stream: true
-      })
-    });
-    
-    if (!res.ok) {
-      let errorDetail = res.statusText;
-      try {
-        const errJson = await res.json();
-        errorDetail = JSON.stringify(errJson);
-      } catch (e) {
-        errorDetail = await res.text();
-      }
-      event.sender.send('stream-end', reqId, `Error: API Error: ${errorDetail}`);
-      return;
-    }
-
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder("utf-8");
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunk = decoder.decode(value, { stream: true });
-      const lines = chunk.split('\n');
-      for (const line of lines) {
-          if (line.startsWith('data: ') && !line.includes('data: [DONE]')) {
-              try {
-                  const data = JSON.parse(line.slice(6));
-                  if (data.choices?.[0]?.delta?.content) {
-                      event.sender.send('stream-chunk', reqId, data.choices[0].delta.content);
-                  }
-              } catch(e) {}
-          }
+    } else {
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder("utf-8");
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n');
+        for (const line of lines) {
+            if (line.startsWith('data: ') && !line.includes('data: [DONE]')) {
+                try {
+                    const data = JSON.parse(line.slice(6));
+                    if (data.choices?.[0]?.delta?.content) {
+                        event.sender.send('stream-chunk', reqId, data.choices[0].delta.content);
+                    }
+                } catch(e) {}
+            }
+        }
       }
     }
+    
     event.sender.send('stream-end', reqId);
   } catch (e: any) {
     event.sender.send('stream-end', reqId, `Error: ${e.message}`);

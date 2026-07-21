@@ -740,7 +740,40 @@ var l = Object.create, u = Object.defineProperty, d = Object.getOwnPropertyDescr
 	}
 	e.open = o, e.native = process.platform === "win32" ? null : t.loadNativeModule("pty").module;
 })))(), 1);
-async function O(e, t, n = 2) {
+function O(e, t, n) {
+	if (e === "gemini") return {
+		model: t || "gemini-1.5-flash",
+		body: { contents: n.map((e) => ({
+			role: e.role === "assistant" ? "model" : "user",
+			parts: [{ text: e.content }]
+		})) }
+	};
+	if (e === "ollama") {
+		let e = t || "llama3";
+		return {
+			model: e,
+			body: {
+				model: e,
+				messages: n,
+				stream: !0
+			}
+		};
+	}
+	let r = "gpt-3.5-turbo";
+	e === "openrouter" ? r = "meta-llama/llama-3.1-8b-instruct:free" : e === "nim" ? r = "meta/llama3-8b-instruct" : e === "openai" ? r = "gpt-4o-mini" : e === "groq" && (r = "llama3-8b-8192");
+	let i = t || r;
+	return {
+		model: i,
+		body: {
+			model: i,
+			messages: n,
+			stream: !0
+		}
+	};
+}
+//#endregion
+//#region electron/main.ts
+async function k(e, t, n = 2) {
 	let r = 0;
 	for (; r <= n;) {
 		try {
@@ -754,22 +787,22 @@ async function O(e, t, n = 2) {
 	}
 	throw Error("fetchWithRetry failed");
 }
-var k = c(import.meta.url), A = a.dirname(k), j = null, M = () => a.join(n.getPath("userData"), "synod-config.json");
-async function N() {
+var A = c(import.meta.url), j = a.dirname(A), M = null, N = () => a.join(n.getPath("userData"), "synod-config.json");
+async function P() {
 	try {
-		let e = await o.readFile(M(), "utf-8"), t = JSON.parse(e);
+		let e = await o.readFile(N(), "utf-8"), t = JSON.parse(e);
 		return i.isEncryptionAvailable() && t.encrypted && t.data ? JSON.parse(i.decryptString(Buffer.from(t.data, "base64"))) : t;
 	} catch {
 		return {};
 	}
 }
 r.handle("get-config", async () => {
-	let e = { ...await N() };
+	let e = { ...await P() };
 	for (let t of Object.keys(e)) t.endsWith("_key") && e[t] && (e[t] = "***");
 	return e;
 }), r.handle("save-config", async (e, t) => {
 	try {
-		let e = await N();
+		let e = await P();
 		for (let n of Object.keys(t)) n.endsWith("_key") && t[n] === "***" && (t[n] = e[n]);
 		let n = JSON.stringify(t, null, 2);
 		if (i.isEncryptionAvailable()) {
@@ -779,15 +812,15 @@ r.handle("get-config", async () => {
 				data: e.toString("base64")
 			}, null, 2);
 		}
-		return await o.writeFile(M(), n, "utf-8"), !0;
+		return await o.writeFile(N(), n, "utf-8"), !0;
 	} catch {
 		return !1;
 	}
 });
-var P = () => a.join(n.getPath("userData"), "synod-threads.json");
+var F = () => a.join(n.getPath("userData"), "synod-threads.json");
 r.handle("get-threads", async () => {
 	try {
-		let e = await o.readFile(P(), "utf-8"), t = JSON.parse(e);
+		let e = await o.readFile(F(), "utf-8"), t = JSON.parse(e);
 		return i.isEncryptionAvailable() && t.encrypted && t.data ? JSON.parse(i.decryptString(Buffer.from(t.data, "base64"))) : t;
 	} catch {
 		return [];
@@ -802,7 +835,7 @@ r.handle("get-threads", async () => {
 				data: t.toString("base64")
 			}, null, 2);
 		}
-		return await o.writeFile(P(), e, "utf-8"), !0;
+		return await o.writeFile(F(), e, "utf-8"), !0;
 	} catch {
 		return !1;
 	}
@@ -846,85 +879,14 @@ r.handle("get-threads", async () => {
 		});
 	});
 }), r.handle("execute-tool", async (e, t, n, r) => {
-	if (n) try {
-		let e = t.endsWith("/") ? t.slice(0, -1) : t, n = await fetch(`${e}/api/chat`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				model: "llama3",
-				messages: r,
-				stream: !1
-			})
-		});
-		if (!n.ok) return `HTTP Error: ${n.statusText}`;
-		let i = await n.json();
-		return i.message?.content || JSON.stringify(i);
-	} catch (e) {
-		return `Error: ${e.message}`;
-	}
 	let i = r[r.length - 1].content;
 	return new Promise((e) => {
 		s(t, [i], { timeout: 6e4 }, (t, n, r) => {
 			e(t ? `Error: ${r || t.message}` : n || "Command executed successfully.");
 		});
 	});
-}), r.handle("execute-cloud-tool", async (e, t, n) => {
-	let r = await N(), i = r[`${t.id}_key`];
-	if (!i) return `Error: Missing API Key for ${t.name}`;
-	let a = r[`${t.id}_model`];
-	try {
-		if (t.id === "gemini") {
-			let e = a || "gemini-1.5-flash", r = `${t.command}/v1beta/models/${e}:generateContent?key=${i}`, o = n.map((e) => ({
-				role: e.role === "assistant" ? "model" : "user",
-				parts: [{ text: e.content }]
-			})), s = await O(r, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ contents: o })
-			});
-			if (!s.ok) {
-				let e = s.statusText;
-				try {
-					let t = await s.json();
-					e = JSON.stringify(t);
-				} catch {
-					e = await s.text();
-				}
-				return `Error: Gemini API Error: ${e}`;
-			}
-			return (await s.json()).candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
-		}
-		let e = "gpt-3.5-turbo", r = `${t.command}/chat/completions`;
-		t.id === "openrouter" ? e = "meta-llama/llama-3.1-8b-instruct:free" : t.id === "nim" ? e = "meta/llama3-8b-instruct" : t.id === "openai" ? e = "gpt-4o-mini" : t.id === "groq" && (e = "llama3-8b-8192");
-		let o = a || e, s = await O(r, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${i}`,
-				"Content-Type": "application/json",
-				"HTTP-Referer": "app://synod",
-				"X-Title": "Synod App"
-			},
-			body: JSON.stringify({
-				model: o,
-				messages: n
-			})
-		});
-		if (!s.ok) {
-			let e = s.statusText;
-			try {
-				let t = await s.json();
-				e = JSON.stringify(t);
-			} catch {
-				e = await s.text();
-			}
-			return `Error: ${t.name} API Error: ${e}`;
-		}
-		return (await s.json()).choices?.[0]?.message?.content || "No response generated.";
-	} catch (e) {
-		return `Error: ${e.message}`;
-	}
 });
-var F = {};
+var I = {};
 r.on("terminal-create", (e, t) => {
 	let n = process.env[process.platform === "win32" ? "COMSPEC" : "SHELL"] || (process.platform === "win32" ? "powershell.exe" : "bash"), r = D.spawn(n, [], {
 		name: "xterm-color",
@@ -935,74 +897,34 @@ r.on("terminal-create", (e, t) => {
 	});
 	r.onData((n) => {
 		e.sender.send("terminal-on-data", t, n);
-	}), F[t] = r;
+	}), I[t] = r;
 }), r.on("terminal-write", (e, t, n) => {
-	F[t] && F[t].write(n);
+	I[t] && I[t].write(n);
 }), r.on("terminal-resize", (e, t, n, r) => {
-	if (F[t]) try {
-		F[t].resize(n, r);
+	if (I[t]) try {
+		I[t].resize(n, r);
 	} catch (e) {
 		console.error("Failed to resize pty", e);
 	}
 }), r.on("terminal-kill", (e, t) => {
-	let n = F[t];
-	n && (n.kill(), delete F[t]);
-}), r.on("stream-cloud-tool", async (e, t, n, r) => {
-	let i = await N(), a = i[`${t.id}_key`];
-	if (!a) {
+	let n = I[t];
+	n && (n.kill(), delete I[t]);
+}), r.on("stream-tool", async (e, t, n, r) => {
+	let i = await P(), a = t.requiresKey ? i[`${t.id}_key`] : null;
+	if (t.requiresKey && !a) {
 		e.sender.send("stream-end", r, `Error: Missing API Key for ${t.name}`);
 		return;
 	}
 	let o = i[`${t.id}_model`];
 	try {
-		if (t.id === "gemini") {
-			let i = o || "gemini-1.5-flash", s = `${t.command}/v1beta/models/${i}:streamGenerateContent?alt=sse&key=${a}`, c = n.map((e) => ({
-				role: e.role === "assistant" ? "model" : "user",
-				parts: [{ text: e.content }]
-			})), l = await O(s, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ contents: c })
-			});
-			if (!l.ok) {
-				let t = l.statusText;
-				try {
-					let e = await l.json();
-					t = JSON.stringify(e);
-				} catch {
-					t = await l.text();
-				}
-				e.sender.send("stream-end", r, `Error: Gemini API Error: ${t}`);
-				return;
-			}
-			let u = l.body.getReader(), d = new TextDecoder("utf-8");
-			for (;;) {
-				let { done: t, value: n } = await u.read();
-				if (t) break;
-				let i = d.decode(n, { stream: !0 }).split("\n");
-				for (let t of i) if (t.startsWith("data: ") && !t.includes("data: [DONE]")) try {
-					let n = JSON.parse(t.slice(6));
-					n.candidates?.[0]?.content?.parts?.[0]?.text && e.sender.send("stream-chunk", r, n.candidates[0].content.parts[0].text);
-				} catch {}
-			}
-			e.sender.send("stream-end", r);
-			return;
-		}
-		let i = "gpt-3.5-turbo", s = `${t.command}/chat/completions`;
-		t.id === "openrouter" ? i = "meta-llama/llama-3.1-8b-instruct:free" : t.id === "nim" ? i = "meta/llama3-8b-instruct" : t.id === "openai" ? i = "gpt-4o-mini" : t.id === "groq" && (i = "llama3-8b-8192");
-		let c = o || i, l = await O(s, {
+		let i = O(t.id, o, n), s = t.command;
+		t.id === "gemini" ? s = `${s}/v1beta/models/${i.model}:streamGenerateContent?alt=sse&key=${a}` : t.id === "ollama" ? (s = s.endsWith("/") ? s.slice(0, -1) : s, s = `${s}/api/chat`) : s = `${s}/chat/completions`;
+		let c = { "Content-Type": "application/json" };
+		t.requiresKey && (c.Authorization = `Bearer ${a}`, c["HTTP-Referer"] = "app://synod", c["X-Title"] = "Synod App");
+		let l = await k(s, {
 			method: "POST",
-			headers: {
-				Authorization: `Bearer ${a}`,
-				"Content-Type": "application/json",
-				"HTTP-Referer": "app://synod",
-				"X-Title": "Synod App"
-			},
-			body: JSON.stringify({
-				model: c,
-				messages: n,
-				stream: !0
-			})
+			headers: c,
+			body: JSON.stringify(i.body)
 		});
 		if (!l.ok) {
 			let t = l.statusText;
@@ -1015,43 +937,67 @@ r.on("terminal-create", (e, t) => {
 			e.sender.send("stream-end", r, `Error: API Error: ${t}`);
 			return;
 		}
-		let u = l.body.getReader(), d = new TextDecoder("utf-8");
-		for (;;) {
-			let { done: t, value: n } = await u.read();
-			if (t) break;
-			let i = d.decode(n, { stream: !0 }).split("\n");
-			for (let t of i) if (t.startsWith("data: ") && !t.includes("data: [DONE]")) try {
-				let n = JSON.parse(t.slice(6));
-				n.choices?.[0]?.delta?.content && e.sender.send("stream-chunk", r, n.choices[0].delta.content);
-			} catch {}
+		if (t.id === "ollama") {
+			let t = l.body.getReader(), n = new TextDecoder("utf-8");
+			for (;;) {
+				let { done: i, value: a } = await t.read();
+				if (i) break;
+				let o = n.decode(a, { stream: !0 }).split("\n");
+				for (let t of o) if (t.trim()) try {
+					let n = JSON.parse(t);
+					n.message?.content && e.sender.send("stream-chunk", r, n.message.content);
+				} catch {}
+			}
+		} else if (t.id === "gemini") {
+			let t = l.body.getReader(), n = new TextDecoder("utf-8");
+			for (;;) {
+				let { done: i, value: a } = await t.read();
+				if (i) break;
+				let o = n.decode(a, { stream: !0 }).split("\n");
+				for (let t of o) if (t.startsWith("data: ") && !t.includes("data: [DONE]")) try {
+					let n = JSON.parse(t.slice(6));
+					n.candidates?.[0]?.content?.parts?.[0]?.text && e.sender.send("stream-chunk", r, n.candidates[0].content.parts[0].text);
+				} catch {}
+			}
+		} else {
+			let t = l.body.getReader(), n = new TextDecoder("utf-8");
+			for (;;) {
+				let { done: i, value: a } = await t.read();
+				if (i) break;
+				let o = n.decode(a, { stream: !0 }).split("\n");
+				for (let t of o) if (t.startsWith("data: ") && !t.includes("data: [DONE]")) try {
+					let n = JSON.parse(t.slice(6));
+					n.choices?.[0]?.delta?.content && e.sender.send("stream-chunk", r, n.choices[0].delta.content);
+				} catch {}
+			}
 		}
 		e.sender.send("stream-end", r);
 	} catch (t) {
 		e.sender.send("stream-end", r, `Error: ${t.message}`);
 	}
-}), r.handle("window-minimize", (e) => (o.writeFileSync("debug.log", "Minimize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), j ? (j.minimize(), o.writeFileSync("debug.log", "Window minimized successfully\n", { flag: "a" }), "Success: Minimized") : (o.writeFileSync("debug.log", "Window NOT FOUND\n", { flag: "a" }), "Error: Window not found"))), r.handle("window-maximize", (e) => (o.writeFileSync("debug.log", "Maximize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), j ? j.isMaximized() ? (j.unmaximize(), "Success: Unmaximized") : (j.maximize(), "Success: Maximized") : "Error: Window not found")), r.handle("window-close", (e) => (o.writeFileSync("debug.log", "Close called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), j && j.close(), n.quit(), "Success: Closed"));
-function I() {
-	j = new t({
+}), r.handle("window-minimize", (e) => (o.writeFileSync("debug.log", "Minimize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), M ? (M.minimize(), o.writeFileSync("debug.log", "Window minimized successfully\n", { flag: "a" }), "Success: Minimized") : (o.writeFileSync("debug.log", "Window NOT FOUND\n", { flag: "a" }), "Error: Window not found"))), r.handle("window-maximize", (e) => (o.writeFileSync("debug.log", "Maximize called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), M ? M.isMaximized() ? (M.unmaximize(), "Success: Unmaximized") : (M.maximize(), "Success: Maximized") : "Error: Window not found")), r.handle("window-close", (e) => (o.writeFileSync("debug.log", "Close called at " + (/* @__PURE__ */ new Date()).toISOString() + "\n", { flag: "a" }), M && M.close(), n.quit(), "Success: Closed"));
+function L() {
+	M = new t({
 		width: 1200,
 		height: 800,
 		frame: !1,
 		backgroundColor: "#0a0a0a",
 		autoHideMenuBar: !0,
 		webPreferences: {
-			preload: a.join(A, "preload.cjs"),
+			preload: a.join(j, "preload.cjs"),
 			nodeIntegration: !1,
 			contextIsolation: !0
 		}
-	}), process.env.VITE_DEV_SERVER_URL ? (j.loadURL(process.env.VITE_DEV_SERVER_URL), j.webContents.openDevTools()) : j.loadFile(a.join(A, "../dist/index.html")), j.on("maximize", () => {
-		j?.webContents.send("window-maximized", !0);
-	}), j.on("unmaximize", () => {
-		j?.webContents.send("window-maximized", !1);
+	}), process.env.VITE_DEV_SERVER_URL ? (M.loadURL(process.env.VITE_DEV_SERVER_URL), M.webContents.openDevTools()) : M.loadFile(a.join(j, "../dist/index.html")), M.on("maximize", () => {
+		M?.webContents.send("window-maximized", !0);
+	}), M.on("unmaximize", () => {
+		M?.webContents.send("window-maximized", !1);
 	});
 }
-n.whenReady().then(I), n.on("window-all-closed", () => {
+n.whenReady().then(L), n.on("window-all-closed", () => {
 	process.platform !== "darwin" && n.quit();
 }), n.on("activate", () => {
-	t.getAllWindows().length === 0 && I();
+	t.getAllWindows().length === 0 && L();
 });
 //#endregion
 export {};

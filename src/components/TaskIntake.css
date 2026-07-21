@@ -22,7 +22,21 @@
   margin: auto;
   color: var(--text-dim);
   opacity: 0.5;
-  font-size: 0.8rem;
+  font-size: 0.85rem;
+  animation: breathe 3s ease-in-out infinite;
+}
+.empty-chat-hint::after {
+  content: '█';
+  animation: blink 1s step-end infinite;
+  margin-left: 4px;
+}
+@keyframes breathe {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 0.7; }
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
 }
 
 .chat-message {
@@ -63,6 +77,15 @@
 
 .chat-message.assistant .message-content {
   border-color: var(--text-dim);
+  border-left: 3px solid var(--text-dim);
+  background: linear-gradient(90deg, rgba(0, 204, 0, 0.05), transparent);
+}
+
+.chat-message.is-streaming .markdown-body > *:last-child::after {
+  content: '█';
+  animation: blink 1s step-end infinite;
+  margin-left: 4px;
+  color: var(--text-dim);
 }
 
 .chat-message pre {
@@ -136,11 +159,12 @@
 }
 
 .markdown-body pre {
-  background: var(--bg-deep) !important;
+  background: #0a0a0a !important;
   padding: 1rem !important;
   border-radius: 8px !important;
   overflow-x: auto;
   border: 1px solid var(--text-dim) !important;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.5);
   margin-bottom: 1rem;
 }
 
@@ -166,7 +190,8 @@
 .intake-input-container { padding: 1rem; display: flex; flex-direction: column; gap: 0.5rem; border: 2px solid var(--text-main); border-radius: 12px; background: var(--bg-deep); flex-shrink: 0; }
 .intake-actions-top { display: flex; justify-content: flex-start; }
 
-.boss-ai-select { background: transparent; color: var(--text-dim); border: 1px dashed var(--text-dim); border-radius: 6px; padding: 0.25rem 0.5rem; font-family: var(--font-sans); font-size: 0.8rem; cursor: pointer; outline: none; }
+.boss-ai-select { background: transparent; color: var(--text-dim); border: 1px dashed var(--text-dim); border-radius: 6px; padding: 0.25rem 0.5rem; font-family: var(--font-sans); font-size: 0.8rem; cursor: pointer; outline: none; transition: all var(--transition-fast); }
+.boss-ai-select:hover { border-style: solid; box-shadow: 0 0 8px color-mix(in srgb, var(--text-dim) 50%, transparent); transform: scale(1.02); }
 .boss-ai-select:focus { border-style: solid; }
 
 .intake-main-row { display: flex; align-items: flex-end; gap: 0.75rem; }
@@ -220,7 +245,12 @@
   border-radius: 8px;
   cursor: pointer; 
 }
-.execute-btn:hover:not(:disabled) { background: var(--bg-deep); color: var(--text-main); }
+.execute-btn:hover:not(:disabled) { 
+  background: var(--text-dim); 
+  color: var(--bg-deep); 
+  box-shadow: 0 0 12px color-mix(in srgb, var(--text-dim) 60%, transparent); 
+  transform: scale(1.02); 
+}
 .execute-btn:disabled { opacity: 0.3; cursor: not-allowed; background: transparent; color: var(--text-dim); border-color: var(--text-dim); }
 
 .routing-badge { 

@@ -15,6 +15,7 @@ interface TaskIntakeProps {
 export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIntakeProps) {
   const [prompt, setPrompt] = useState('');
   const [isExecuting, setIsExecuting] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [bossAiOverride, setBossAiOverride] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -65,11 +66,12 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
             ];
 
             let result = '';
-            if (tool.requiresKey) {
+            if (tool.isHttp) {
                 if (!window.electronAPI) throw new Error('ELECTRON API NOT FOUND.');
                 
                 await new Promise<void>((resolve, reject) => {
                     const reqId = crypto.randomUUID();
+                    setStreamingMsgId(newAiMsgId);
                     window.electronAPI!.offStreamChunk();
                     window.electronAPI!.offStreamEnd();
 
@@ -91,6 +93,7 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
                         if (resReqId === reqId) {
                             window.electronAPI!.offStreamChunk();
                             window.electronAPI!.offStreamEnd();
+                            setStreamingMsgId(null);
                             if (error) {
                                 reject(new Error(error.startsWith('Error:') ? error.substring(7) : error));
                             } else {
@@ -99,7 +102,7 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
                         }
                     });
 
-                    window.electronAPI!.streamCloudTool(tool, historyForApi, reqId);
+                    window.electronAPI!.streamTool(tool, historyForApi, reqId);
                 });
             } else {
                 if (!window.electronAPI) throw new Error('ELECTRON API NOT FOUND.');
@@ -148,11 +151,12 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
   return (
     <div className="task-intake chat-layout">
       <div className="chat-history output-pane glass-panel">
+        <div className="chat-history-inner" style={{ maxWidth: '900px', width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%' }}>
         {messages.length === 0 && (
           <div className="empty-chat-hint">AWAITING INPUT...</div>
         )}
         {messages.map(msg => (
-          <div key={msg.id} className={`chat-message ${msg.role} animate-fade-in`}>
+          <div key={msg.id} className={`chat-message ${msg.role} animate-fade-in ${streamingMsgId === msg.id ? 'is-streaming' : ''}`}>
             {msg.role === 'assistant' && msg.tool && (
               <div className="routing-badge">
                 {getSpecialtyIcon(msg.tool.specialty)}
@@ -176,6 +180,7 @@ export function TaskIntake({ tools, config, messages, onUpdateMessages }: TaskIn
           </div>
         ))}
         <div ref={messagesEndRef} />
+        </div>
       </div>
 
       <div className="intake-input-container glass-panel">

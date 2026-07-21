@@ -4,7 +4,7 @@ e.exposeInMainWorld("electronAPI", {
 	checkTool: (e, n) => t.invoke("check-tool", e, n),
 	executeTool: (e, n, r) => t.invoke("execute-tool", e, n, r),
 	executeCloudTool: (e, n) => t.invoke("execute-cloud-tool", e, n),
-	streamCloudTool: (e, n, r) => t.send("stream-cloud-tool", e, n, r),
+	streamTool: (e, n, r) => t.send("stream-tool", e, n, r),
 	onStreamChunk: (e) => t.on("stream-chunk", (t, n, r) => e(n, r)),
 	onStreamEnd: (e) => t.on("stream-end", (t, n, r) => e(n, r)),
 	offStreamChunk: () => t.removeAllListeners("stream-chunk"),
