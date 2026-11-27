@@ -172,7 +172,7 @@ impl WorkflowEngine {
         self.run.steps.iter().any(|s| s.status.is_blocked())
     }
 
-    /// Returns currently `Ready` steps whose upstream dependencies are all `Approved`,
+    /// Returns currently `Ready` steps whose dependencies are satisfied under `can_schedule`,
     /// capped by remaining `max_concurrency` capacity.
     pub fn next_schedulable_steps(&self) -> Vec<&StepNode> {
         let running = self
@@ -189,7 +189,7 @@ impl WorkflowEngine {
         self.run
             .steps
             .iter()
-            .filter(|s| s.status == StepStatus::Ready && self.all_deps_approved(s))
+            .filter(|s| s.status == StepStatus::Ready && self.can_schedule(s))
             .take(available)
             .collect()
     }
@@ -222,7 +222,7 @@ impl WorkflowEngine {
             });
         }
 
-        let pending_deps = self.unapproved_deps(step);
+        let pending_deps = self.unmet_dependencies(step);
         if !pending_deps.is_empty() {
             return Err(SynodError::UnmetDependencies {
                 step_id: step_id.to_string(),
@@ -239,8 +239,9 @@ impl WorkflowEngine {
         Ok(())
     }
 
-    /// Records the output of a running step. Steps requiring verification enter
-    /// `AwaitingVerification`; others become `Approved` and unlock downstream steps.
+    /// Records the output of a running step.
+    /// Steps requiring verification enter `NeedsVerification`.
+    /// Others enter `NeedsApproval` (cannot auto-approve!).
     pub fn complete_worker_step(
         &mut self,
         step_id: &str,
@@ -270,17 +271,18 @@ impl WorkflowEngine {
         }
 
         if step.requires_verification {
-            step.status = StepStatus::AwaitingVerification;
+            step.status = StepStatus::NeedsVerification;
         } else {
-            step.status = StepStatus::Approved;
-            self.recompute_readiness();
+            step.status = StepStatus::NeedsApproval;
         }
+        self.recompute_readiness();
         self.run.updated_at = Utc::now();
         Ok(())
     }
 
-    /// Evaluates a `VerifierReport` against a step in `AwaitingVerification` or `Running`.
+    /// Evaluates a `VerifierReport` against a step in `NeedsVerification` or `Running`.
     /// Deterministic exit codes always override verbal LLM approvals.
+    /// When passed, moves target step(s) into `NeedsApproval`.
     pub fn submit_verification(&mut self, step_id: &str, report: VerifierReport) -> Result<bool> {
         let step = self
             .run
@@ -289,7 +291,7 @@ impl WorkflowEngine {
 
         if !matches!(
             step.status,
-            StepStatus::AwaitingVerification | StepStatus::Running
+            StepStatus::NeedsVerification | StepStatus::Running
         ) {
             return Err(SynodError::InvalidTransition {
                 step_id: step_id.to_string(),
@@ -309,15 +311,41 @@ impl WorkflowEngine {
         let failure_summary = report.failure_summary();
         let exit_code = report.exit_code;
 
+        let is_verifier_role = step.role == RoleKind::Verifier;
+        let target_ids: Vec<String> = if is_verifier_role {
+            step.depends_on.clone()
+        } else {
+            vec![step_id.to_string()]
+        };
+
         let step = self.run.step_mut(step_id).expect("checked above");
-        step.last_verifier_log = Some(formatted_log);
+        step.last_verifier_log = Some(formatted_log.clone());
         step.last_verifier_exit_code = exit_code;
 
         if passed {
-            step.status = StepStatus::Approved;
+            if is_verifier_role {
+                step.status = StepStatus::Approved;
+                for tid in &target_ids {
+                    if let Some(target) = self.run.step_mut(tid) {
+                        target.status = StepStatus::NeedsApproval;
+                        target.last_verifier_log = Some(formatted_log.clone());
+                        target.last_verifier_exit_code = exit_code;
+                    }
+                }
+            } else {
+                step.status = StepStatus::NeedsApproval;
+            }
             self.recompute_readiness();
         } else {
             step.status = StepStatus::Failed(failure_summary);
+            if is_verifier_role {
+                for tid in &target_ids {
+                    if let Some(target) = self.run.step_mut(tid) {
+                        target.last_verifier_log = Some(formatted_log.clone());
+                        target.last_verifier_exit_code = exit_code;
+                    }
+                }
+            }
             self.mark_downstream_stale(step_id);
         }
 
@@ -325,34 +353,25 @@ impl WorkflowEngine {
         Ok(passed)
     }
 
-    /// Explicitly approves a step when verification requirements have been satisfied.
+    /// Explicitly approves a step that is in `NeedsApproval`, transitioning it to `Approved`
+    /// and promoting downstream `Pending` steps to `Ready`.
     pub fn approve_step(&mut self, step_id: &str) -> Result<()> {
         let step = self
             .run
             .step(step_id)
             .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
 
-        if !matches!(
-            step.status,
-            StepStatus::AwaitingVerification | StepStatus::Ready | StepStatus::Running
-        ) {
+        if step.status != StepStatus::NeedsApproval {
+            if step.status == StepStatus::NeedsVerification {
+                return Err(SynodError::VerifierRequired {
+                    step_id: step_id.to_string(),
+                });
+            }
             return Err(SynodError::InvalidTransition {
                 step_id: step_id.to_string(),
                 from: step.status.to_string(),
                 action: "approve_step".to_string(),
             });
-        }
-
-        if step.requires_verification {
-            let has_passing_exit = match step.verify_command {
-                Some(_) => step.last_verifier_exit_code == Some(0),
-                None => step.last_verifier_log.is_some(),
-            };
-            if !has_passing_exit {
-                return Err(SynodError::VerifierRequired {
-                    step_id: step_id.to_string(),
-                });
-            }
         }
 
         let step = self.run.step_mut(step_id).expect("checked above");
@@ -602,6 +621,27 @@ impl WorkflowEngine {
         Ok(sections.join("\n\n"))
     }
 
+    fn can_schedule(&self, step: &StepNode) -> bool {
+        if step.depends_on.is_empty() {
+            return true;
+        }
+        if step.role == RoleKind::Verifier {
+            let all_deps_ready = step.depends_on.iter().all(|dep_id| {
+                self.run.step(dep_id).is_some_and(|dep| {
+                    dep.status == StepStatus::NeedsVerification || dep.status.is_approved()
+                })
+            });
+            let has_target_to_verify = step.depends_on.iter().any(|dep_id| {
+                self.run.step(dep_id).is_some_and(|dep| {
+                    dep.status == StepStatus::NeedsVerification
+                })
+            });
+            all_deps_ready && has_target_to_verify
+        } else {
+            self.all_deps_approved(step)
+        }
+    }
+
     fn all_deps_approved(&self, step: &StepNode) -> bool {
         step.depends_on.iter().all(|dep_id| {
             self.run
@@ -610,17 +650,33 @@ impl WorkflowEngine {
         })
     }
 
+    fn unmet_dependencies(&self, step: &StepNode) -> Vec<String> {
+        if step.role == RoleKind::Verifier {
+            step.depends_on
+                .iter()
+                .filter(|dep_id| {
+                    !self.run.step(dep_id).is_some_and(|dep| {
+                        dep.status == StepStatus::NeedsVerification || dep.status.is_approved()
+                    })
+                })
+                .cloned()
+                .collect()
+        } else {
+            step.depends_on
+                .iter()
+                .filter(|dep_id| {
+                    !self
+                        .run
+                        .step(dep_id)
+                        .is_some_and(|dep| dep.status.is_approved())
+                })
+                .cloned()
+                .collect()
+        }
+    }
+
     fn unapproved_deps(&self, step: &StepNode) -> Vec<String> {
-        step.depends_on
-            .iter()
-            .filter(|dep_id| {
-                !self
-                    .run
-                    .step(dep_id)
-                    .is_some_and(|dep| dep.status.is_approved())
-            })
-            .cloned()
-            .collect()
+        self.unmet_dependencies(step)
     }
 
     fn recompute_readiness(&mut self) {
@@ -628,7 +684,7 @@ impl WorkflowEngine {
             let mut promoted = Vec::new();
             for step in &self.run.steps {
                 if matches!(step.status, StepStatus::Pending | StepStatus::Stale)
-                    && self.all_deps_approved(step)
+                    && self.can_schedule(step)
                 {
                     promoted.push(step.id.clone());
                 }
@@ -684,7 +740,8 @@ mod tests {
             RoleKind::Planner,
             RunnerKind::CodexCli,
             "Write a concise plan.",
-        );
+        )
+        .with_requires_verification(false);
         let implement = StepNode::new(
             "implement",
             "Implement change",
@@ -693,7 +750,8 @@ mod tests {
             "Apply the plan.",
         )
         .with_depends_on(["plan"])
-        .with_max_retries(2);
+        .with_max_retries(2)
+        .with_requires_verification(true);
         let verify = StepNode::new(
             "verify",
             "Verify change",
@@ -702,7 +760,8 @@ mod tests {
             "Verify against cargo test.",
         )
         .with_depends_on(["implement"])
-        .with_verify_command("cargo test");
+        .with_verify_command("cargo test")
+        .with_requires_verification(false);
 
         WorkflowRun::new(
             "Fix solar zenith angle",
@@ -712,6 +771,60 @@ mod tests {
             1,
             vec![plan, implement, verify],
         )
+    }
+
+    #[test]
+    fn implement_stays_pending_until_plan_approved() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+
+        // 0. Initial DAG state: root 'plan' is Ready, dependents are Pending
+        assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Ready);
+        assert_eq!(engine.run().step("implement").unwrap().status, StepStatus::Pending);
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Pending);
+
+        // 1. Run plan to completion
+        engine.start_step("plan", None).unwrap();
+        assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Running);
+        engine
+            .complete_worker_step("plan", "Plan contents v1".into(), None, None)
+            .unwrap();
+
+        // Plan MUST finish in NeedsApproval (cannot auto-approve!)
+        assert_eq!(
+            engine.run().step("plan").unwrap().status,
+            StepStatus::NeedsApproval
+        );
+
+        // 2. Implement MUST stay Pending and cannot be scheduled or started
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Pending
+        );
+        let schedulable = engine.next_schedulable_steps();
+        assert!(schedulable.is_empty(), "No steps should be schedulable while plan is in NeedsApproval");
+
+        let err = engine.start_step("implement", None).unwrap_err();
+        assert!(matches!(err, SynodError::InvalidTransition { .. }));
+
+        // Premature approval on unverified implement must fail
+        let premature_err = engine.approve_step("implement").unwrap_err();
+        assert!(matches!(premature_err, SynodError::InvalidTransition { .. }));
+
+        // 3. Explicitly approve plan
+        engine.approve_step("plan").unwrap();
+        assert_eq!(
+            engine.run().step("plan").unwrap().status,
+            StepStatus::Approved
+        );
+
+        // 4. Implement is now unlocked and promoted to Ready
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Ready
+        );
+        let next = engine.next_schedulable_steps();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].id, "implement");
     }
 
     #[test]
@@ -754,15 +867,25 @@ mod tests {
     fn bug_fix_rerun_keeps_plan_approved_and_marks_verify_stale() {
         let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
 
-        // 1. Plan runs and approves
+        // 1. Plan runs and finishes in NeedsApproval, then is explicitly approved
         engine.start_step("plan", None).unwrap();
         engine
             .complete_worker_step("plan", "VERBATIM_PLAN_V1".into(), None, Some("s1".into()))
             .unwrap();
+        assert_eq!(
+            engine.run().step("plan").unwrap().status,
+            StepStatus::NeedsApproval
+        );
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Pending
+        );
+
+        engine.approve_step("plan").unwrap();
         assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Approved);
         assert_eq!(engine.run().step("implement").unwrap().status, StepStatus::Ready);
 
-        // 2. Implement runs
+        // 2. Implement runs and finishes in NeedsVerification
         engine.start_step("implement", Some("snap-1".into())).unwrap();
         engine
             .complete_worker_step(
@@ -774,9 +897,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             engine.run().step("implement").unwrap().status,
-            StepStatus::Approved
+            StepStatus::NeedsVerification
         );
         assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Ready);
+
+        // Implement cannot unlock approval while in NeedsVerification
+        let approve_err = engine.approve_step("implement").unwrap_err();
+        assert!(matches!(approve_err, SynodError::VerifierRequired { .. }));
 
         // 3. Verify runs and catches a deterministic test failure
         engine.start_step("verify", None).unwrap();
@@ -797,6 +924,10 @@ mod tests {
             engine.run().step("verify").unwrap().status,
             StepStatus::Failed(_)
         ));
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::NeedsVerification
+        );
 
         // 4. Boss triggers in-place bug fix on implement
         let retry = engine
@@ -819,6 +950,46 @@ mod tests {
         assert!(ctx.contains("+buggy"));
         assert!(ctx.contains("test zenith_noon ... FAILED"));
         assert!(ctx.contains("Fix only the sign error"));
+
+        // 6. Implement fixes the bug, finishes in NeedsVerification
+        engine.start_step("implement", None).unwrap();
+        engine
+            .complete_worker_step("implement", "Fixed zenith".into(), None, None)
+            .unwrap();
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::NeedsVerification
+        );
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Ready);
+
+        // 7. Verify passes with exit code 0, moving implement to NeedsApproval
+        engine.start_step("verify", None).unwrap();
+        let passed = engine
+            .submit_verification(
+                "verify",
+                VerifierReport {
+                    command: Some("cargo test".into()),
+                    exit_code: Some(0),
+                    log: "test zenith_noon ... ok".into(),
+                    llm_verdict_passed: true,
+                    notes: "All checks passed".into(),
+                },
+            )
+            .unwrap();
+        assert!(passed);
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Approved);
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::NeedsApproval
+        );
+
+        // 8. Explicitly approve implement
+        engine.approve_step("implement").unwrap();
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Approved
+        );
+        assert!(engine.is_complete());
     }
 
     #[test]
@@ -828,6 +999,7 @@ mod tests {
         engine
             .complete_worker_step("plan", "plan".into(), None, None)
             .unwrap();
+        engine.approve_step("plan").unwrap();
 
         assert_eq!(engine.request_bug_fix("implement", "fix 1").unwrap(), 1);
         assert_eq!(engine.request_bug_fix("implement", "fix 2").unwrap(), 2);
@@ -855,10 +1027,18 @@ mod tests {
         engine
             .complete_worker_step("plan", "plan".into(), None, None)
             .unwrap();
+        engine.approve_step("plan").unwrap();
+
         engine.start_step("implement", None).unwrap();
         engine
             .complete_worker_step("implement", "done".into(), None, None)
             .unwrap();
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::NeedsVerification
+        );
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Ready);
+
         engine.start_step("verify", None).unwrap();
 
         let err = engine

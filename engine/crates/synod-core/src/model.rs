@@ -69,7 +69,9 @@ pub enum StepStatus {
     Pending,
     Ready,
     Running,
-    AwaitingVerification,
+    #[serde(alias = "awaiting_verification")]
+    NeedsVerification,
+    NeedsApproval,
     Approved,
     Stale,
     Blocked(String),
@@ -92,6 +94,14 @@ impl StepStatus {
     pub fn is_stale(&self) -> bool {
         matches!(self, Self::Stale)
     }
+
+    pub fn needs_approval(&self) -> bool {
+        matches!(self, Self::NeedsApproval)
+    }
+
+    pub fn needs_verification(&self) -> bool {
+        matches!(self, Self::NeedsVerification)
+    }
 }
 
 impl fmt::Display for StepStatus {
@@ -100,7 +110,8 @@ impl fmt::Display for StepStatus {
             Self::Pending => f.write_str("pending"),
             Self::Ready => f.write_str("ready"),
             Self::Running => f.write_str("running"),
-            Self::AwaitingVerification => f.write_str("awaiting_verification"),
+            Self::NeedsVerification => f.write_str("needs_verification"),
+            Self::NeedsApproval => f.write_str("needs_approval"),
             Self::Approved => f.write_str("approved"),
             Self::Stale => f.write_str("stale"),
             Self::Blocked(reason) => write!(f, "blocked({reason})"),
@@ -195,7 +206,7 @@ impl StepNode {
         runner: RunnerKind,
         instructions: impl Into<String>,
     ) -> Self {
-        let requires_verification = matches!(role, RoleKind::Verifier);
+        let requires_verification = role.is_write_capable();
         Self {
             id: id.into(),
             title: title.into(),

@@ -636,6 +636,7 @@ mod tests {
         engine
             .complete_worker_step("plan", "Approved plan".into(), None, Some("thr-1".into()))
             .unwrap();
+        engine.approve_step("plan").unwrap();
         let turn = BotTurn::new(
             engine.run().id.clone(),
             "plan",

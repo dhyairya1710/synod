@@ -124,6 +124,16 @@ enum Commands {
         json: bool,
     },
 
+    /// Explicitly approve a step in NeedsApproval, promoting downstream Pending steps to Ready.
+    Approve {
+        #[arg(long, visible_alias = "run-id")]
+        run: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: String,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Trigger the In-Place Bug Fix Protocol on a step, marking downstream steps Stale.
     Fix {
         step_id: String,
@@ -203,7 +213,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             )
             .with_depends_on(["plan"])
             .with_max_retries(max_retries)
-            .with_requires_verification(false);
+            .with_requires_verification(true);
 
             let mut verify = StepNode::new(
                 "verify",
@@ -213,7 +223,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 verify_instructions,
             )
             .with_depends_on(["implement"])
-            .with_requires_verification(true);
+            .with_requires_verification(false);
 
             if let Some(cmd) = verify_cmd {
                 verify = verify.with_verify_command(cmd);
@@ -346,6 +356,21 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&final_run)?);
             } else {
                 print_status(&final_run);
+            }
+        }
+
+        Commands::Approve { run, step, json } => {
+            let target_run = load_target_run(&store, run.as_deref())?;
+            let mut engine = WorkflowEngine::from_existing(target_run)?;
+            engine.approve_step(&step)?;
+            let updated = engine.into_run();
+            store.save_run(&updated)?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&updated)?);
+            } else {
+                println!("Approved step `{step}`; downstream steps promoted if ready.");
+                print_status(&updated);
             }
         }
 
