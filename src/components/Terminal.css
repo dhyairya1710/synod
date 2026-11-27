@@ -1,26 +1,32 @@
 .terminal-panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  width: 50vw;
-  min-width: 400px;
-  max-width: 800px;
-  height: 100vh;
+  position: relative;
+  width: 100%;
+  height: 100%;
   background: var(--bg-deep);
-  border-left: 1px solid color-mix(in srgb, var(--accent-color) 30%, transparent);
-  border-radius: 0;
-  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
-  z-index: 1000;
-  transform: translateX(100%);
-  animation: slide-in 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  z-index: 5;
   margin-bottom: 0;
+  overflow: hidden;
 }
 
-@keyframes slide-in {
-  from { transform: translateX(100%); }
-  to { transform: translateX(0); }
+.terminal-resizer {
+  width: 8px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s;
+  z-index: 10;
+  align-self: stretch;
+  margin: 0 4px;
+  border-left: 1px dashed var(--border-glass);
+}
+
+.terminal-resizer:hover,
+.terminal-resizer:active {
+  background: var(--accent-glow);
+  border-left-style: solid;
 }
 
 .terminal-header {
@@ -47,9 +53,19 @@
 
 .terminal-container {
   flex: 1;
-  padding: 0; /* Removing padding so xterm can take full width */
+  padding: 0;
   background: transparent;
   position: relative;
+  overflow: hidden;
+}
+
+.terminal-instance {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.5rem;
 }
 
 .terminal-container .xterm-viewport {
@@ -126,6 +142,5 @@
 
 /* Xterm specific overrides */
 .xterm {
-  padding: 0.5rem;
   height: 100%;
 }

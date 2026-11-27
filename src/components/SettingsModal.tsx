@@ -1,26 +1,11 @@
 import { useState } from 'react';
-import './SettingsModal.css';
+import { motion } from 'framer-motion';
 import type { Tool } from '../types';
 import { WorkerPool } from './WorkerPool';
+import './SettingsModal.css';
 
-export function applyTheme(themeName: string) {
-  if (themeName === 'cyberpunk') {
-    document.documentElement.style.setProperty('--text-dim', '#00FFFF');
-    document.documentElement.style.setProperty('--accent-color', '#FF00FF');
-    document.documentElement.style.setProperty('--success-color', '#00FFFF');
-  } else if (themeName === 'mono') {
-    document.documentElement.style.setProperty('--text-dim', '#AAAAAA');
-    document.documentElement.style.setProperty('--accent-color', '#FFFFFF');
-    document.documentElement.style.setProperty('--success-color', '#AAAAAA');
-  } else if (themeName === 'warm') {
-    document.documentElement.style.setProperty('--text-dim', '#FFAA00');
-    document.documentElement.style.setProperty('--accent-color', '#FF5500');
-    document.documentElement.style.setProperty('--success-color', '#FFAA00');
-  } else {
-    document.documentElement.style.setProperty('--text-dim', '#00CC00');
-    document.documentElement.style.setProperty('--accent-color', '#00CC00');
-    document.documentElement.style.setProperty('--success-color', '#00CC00');
-  }
+export function applyTheme(_themeName: string) {
+  // Hardcoded to dark papery per instructions (theme list is just UI placeholder)
 }
 
 interface SettingsModalProps {
@@ -32,193 +17,186 @@ interface SettingsModalProps {
   checkTools: (tools: Tool[]) => Promise<void>;
 }
 
-export function SettingsModal({ config, updateConfig, onClose, tools, setTools, checkTools }: SettingsModalProps) {
-  const [localConfig, setLocalConfig] = useState<Record<string, string>>({ ...config });
-  const [dirtyKeys, setDirtyKeys] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<'account' | 'providers' | 'theme'>('account');
+type SettingsTab = 'ACCOUNT' | 'PROVIDERS' | 'THEME';
 
+const THEME_LIST = [
+  { name: 'Dark Papery',   active: true },
+  { name: 'Midnight Ink',  active: false },
+  { name: 'Aged Parchment',active: false },
+  { name: 'Slate Canvas',  active: false },
+  { name: 'Violet Dusk',   active: false },
+  { name: 'Sage Forest',   active: false },
+];
+
+export function SettingsModal({ config, updateConfig, onClose, tools, setTools, checkTools }: SettingsModalProps) {
+  const [tab, setTab] = useState<SettingsTab>('ACCOUNT');
+  const [zoom, setZoom] = useState(100);
+  const [name, setName] = useState(config['display_name'] || 'Iona Castellan');
 
   const handleSave = () => {
-    // Only save keys that were actually modified in this form!
-    const updates: Record<string, string> = {};
-    dirtyKeys.forEach(key => {
-      if (config[key] !== localConfig[key]) {
-        updates[key] = localConfig[key];
-      }
-    });
-    
-    if (Object.keys(updates).length > 0) {
-      updateConfig(updates);
-    }
+    updateConfig({ display_name: name });
     onClose();
   };
 
-  const handleThemeChange = (themeName: string) => {
-    setLocalConfig(prev => ({ ...prev, theme: themeName }));
-    setDirtyKeys(prev => new Set(prev).add('theme'));
-    applyTheme(themeName);
-  };
-
   return (
-    <div className="settings-overlay animate-fade-in">
-      <div className="settings-modal">
-        <div className="settings-header">
-          <h2>SETTINGS</h2>
-          <button className="close-btn" onClick={onClose} title="Close">[X]</button>
-        </div>
-        
-        <div className="settings-body">
-          <div className="settings-sidebar">
-            <button 
-              className={`settings-tab-btn ${activeTab === 'account' ? 'active' : ''}`}
-              onClick={() => setActiveTab('account')}
-            >
-              ACCOUNT
-            </button>
-            <button 
-              className={`settings-tab-btn ${activeTab === 'providers' ? 'active' : ''}`}
-              onClick={() => setActiveTab('providers')}
-            >
-              PROVIDERS
-            </button>
-            <button 
-              className={`settings-tab-btn ${activeTab === 'theme' ? 'active' : ''}`}
-              onClick={() => setActiveTab('theme')}
-            >
-              THEME
-            </button>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center"
+      style={{ background: 'rgba(8,6,4,0.75)', backdropFilter: 'blur(10px)' }}
+      onClick={e => { if (e.target === e.currentTarget) onClose() }}
+    >
+      <motion.div
+        className="relative flex flex-col overflow-hidden"
+        initial={{ opacity: 0, y: 10, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 10, scale: 0.98 }}
+        transition={{ duration: 0.15 }}
+        style={{
+          width: 540,
+          maxHeight: '82vh',
+          background: 'var(--bg-elevated)',
+          borderRadius: 26,
+          border: `1px solid var(--border-glass-hover)`,
+          boxShadow: '0 32px 80px rgba(0,0,0,0.55)',
+        }}
+      >
+        {/* Header */}
+        <div
+          className="flex items-center justify-between px-6 py-5 shrink-0"
+          style={{ borderBottom: `1px solid var(--border-glass)` }}
+        >
+          <div className="flex items-center gap-3">
+            <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 22, color: 'var(--text-main)', letterSpacing: '-0.01em' }}>
+              Settings
+            </h2>
           </div>
+          <button onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-full transition-all hover:bg-white/[0.06] text-base" style={{ color: 'var(--text-dim)' }}>×</button>
+        </div>
 
-          <div className="settings-content">
-            {activeTab === 'account' && (
-              <>
-                <div className="settings-intro">
-                  Manage your profile and view system status.
-                </div>
-                
-                <div className="settings-form">
-                  <fieldset className="setting-fieldset">
-                    <legend>[ PROFILE ]</legend>
-                    <div className="setting-item">
-                      <label>&gt; USER_NAME:</label>
-                      <input 
-                        type="text" 
-                        className="setting-input"
-                        placeholder="Operator"
-                        value={localConfig['user_name'] || ''}
-                        onChange={(e) => {
-                          setLocalConfig(prev => ({ ...prev, user_name: e.target.value }));
-                          setDirtyKeys(prev => new Set(prev).add('user_name'));
-                        }}
-                      />
-                    </div>
-                  </fieldset>
+        {/* Tabs */}
+        <div className="flex gap-0.5 px-6 pt-4 shrink-0">
+          {(['ACCOUNT', 'PROVIDERS', 'THEME'] as SettingsTab[]).map(t => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className="px-4 py-2 rounded-xl text-[9px] font-semibold tracking-[0.09em] transition-all"
+              style={{
+                background: tab === t ? 'rgba(216,171,100,0.10)' : 'transparent',
+                color: tab === t ? 'var(--accent-color)' : 'var(--text-dim)',
+                border: `1px solid ${tab === t ? 'rgba(216,171,100,0.20)' : 'transparent'}`,
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
 
-                  <fieldset className="setting-fieldset">
-                    <legend>[ USAGE & CONTEXT ]</legend>
-                    <div className="setting-item" style={{ color: 'var(--text-dim)', paddingTop: '0.5rem' }}>
-                      &gt; Connected Providers: {tools.filter(t => t.status === 'connected').length}
-                    </div>
-                    <div className="setting-item" style={{ color: 'var(--text-dim)' }}>
-                      &gt; Configured Tools: {tools.length}
-                    </div>
-                  </fieldset>
-                </div>
-              </>
-            )}
-
-            {activeTab === 'providers' && (
-              <div>
-                <div className="settings-intro" style={{ marginBottom: '2rem' }}>
-                  Manage your local and remote providers. Add custom HTTP endpoints or local processes like Ollama.
-                </div>
-                <WorkerPool 
-                  tools={tools} 
-                  setTools={setTools} 
-                  checkTools={checkTools} 
-                  config={config} 
-                  updateConfig={updateConfig} 
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          {tab === 'ACCOUNT' && (
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[8px] font-semibold tracking-[0.12em]" style={{ color: 'var(--text-dim)' }}>DISPLAY NAME</label>
+                <input
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-xl text-[12px] outline-none"
+                  style={{
+                    background: 'rgba(255,255,255,0.04)',
+                    border: `1px solid var(--border-glass-hover)`,
+                    color: 'var(--text-main)',
+                    fontFamily: 'var(--font-sans)',
+                  }}
                 />
               </div>
-            )}
-
-            {activeTab === 'theme' && (
-              <div className="settings-form">
-                <div className="settings-intro">
-                  Select a theme preset for the UI.
-                </div>
-                <div className="theme-grid">
-                  {[
-                    { id: 'terminal', name: 'Terminal Green', bg: '#000000', main: '#FFFFFF', dim: '#00CC00', accent: '#00CC00' },
-                    { id: 'cyberpunk', name: 'Cyberpunk', bg: '#000000', main: '#FFFFFF', dim: '#00FFFF', accent: '#FF00FF' },
-                    { id: 'mono', name: 'Monochrome', bg: '#000000', main: '#FFFFFF', dim: '#AAAAAA', accent: '#FFFFFF' },
-                    { id: 'warm', name: 'Warm Amber', bg: '#000000', main: '#FFFFFF', dim: '#FFAA00', accent: '#FF5500' }
-                  ].map(t => {
-                    const isActive = localConfig.theme === t.id || (!localConfig.theme && t.id === 'terminal');
-                    return (
-                      <div 
-                        key={t.id} 
-                        className={`theme-preview-card ${isActive ? 'active' : ''}`}
-                        onClick={() => handleThemeChange(t.id)}
-                        style={{ 
-                          backgroundColor: t.bg,
-                          borderColor: isActive ? t.accent : '#333',
-                          boxShadow: isActive ? `0 0 10px ${t.accent}40` : 'none'
-                        }}
-                      >
-                        <div className="theme-preview-header" style={{ color: t.main }}>
-                          {t.name}
-                        </div>
-                        <div className="theme-preview-body">
-                          <div className="fake-line" style={{ background: t.dim, width: '80%' }}></div>
-                          <div className="fake-line" style={{ background: t.dim, width: '60%' }}></div>
-                          <div className="fake-button" style={{ 
-                            border: `1px solid ${t.accent}`,
-                            color: t.accent,
-                            background: `${t.accent}10`
-                          }}>
-                            Sample Button
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <fieldset className="setting-fieldset" style={{ marginTop: '1rem' }}>
-                  <legend>[ DISPLAY SCALING ]</legend>
-                  <div className="setting-item">
-                    <label style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      &gt; UI ZOOM LEVEL:
-                      <span style={{ color: 'var(--text-main)' }}>{localConfig.zoom || '100'}%</span>
-                    </label>
-                    <input 
-                      type="range" 
-                      min="80" 
-                      max="140" 
-                      step="10" 
-                      value={localConfig.zoom || '100'} 
-                      onChange={(e) => {
-                        setLocalConfig(prev => ({ ...prev, zoom: e.target.value }));
-                        setDirtyKeys(prev => new Set(prev).add('zoom'));
-                        document.documentElement.style.fontSize = `${16 * (parseInt(e.target.value) / 100)}px`;
-                      }}
-                      style={{ accentColor: 'var(--accent-color)', width: '100%', cursor: 'pointer' }}
-                    />
-                    <div className="setting-hint">/* SCALES ALL UI TEXT PROPORTIONALLY */</div>
+              <div className="grid grid-cols-3 gap-2.5 mt-1">
+                {[
+                  { label: 'TASKS',        value: '1,284' },
+                  { label: 'AGENTS USED',  value: '3' },
+                  { label: 'COMMANDS RUN', value: '347' },
+                ].map(m => (
+                  <div
+                    key={m.label}
+                    className="flex flex-col items-center gap-1 py-4 rounded-2xl"
+                    style={{ background: 'rgba(255,255,255,0.03)', border: `1px solid var(--border-glass)` }}
+                  >
+                    <span style={{ fontFamily: 'var(--font-serif)', fontSize: 24, color: 'var(--accent-color)' }}>{m.value}</span>
+                    <span className="text-[8px] font-semibold tracking-[0.10em]" style={{ color: 'var(--text-dim)' }}>{m.label}</span>
                   </div>
-                </fieldset>
+                ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
+
+          {tab === 'PROVIDERS' && (
+            <div className="flex flex-col gap-2">
+              <WorkerPool
+                tools={tools}
+                setTools={setTools}
+                checkTools={checkTools}
+                config={config}
+                updateConfig={updateConfig}
+              />
+            </div>
+          )}
+
+          {tab === 'THEME' && (
+            <div className="flex flex-col gap-5">
+              <div>
+                <div className="text-[8px] font-semibold tracking-[0.12em] mb-3" style={{ color: 'var(--text-dim)' }}>THEME</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {THEME_LIST.map(t => (
+                    <button
+                      key={t.name}
+                      className="px-3 py-3 rounded-2xl text-left text-[11px] font-medium transition-all hover:scale-[1.02] active:scale-95"
+                      style={{
+                        background: t.active ? 'rgba(216,171,100,0.08)' : 'rgba(255,255,255,0.03)',
+                        border: `1px solid ${t.active ? 'rgba(216,171,100,0.22)' : 'var(--border-glass)'}`,
+                        color: t.active ? 'var(--accent-color)' : 'var(--text-dim)',
+                      }}
+                    >
+                      {t.name}
+                      {t.active && <span className="ml-2 text-[7px] tracking-[0.09em]" style={{ color: 'var(--accent-color)', opacity: 0.7 }}>ACTIVE</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="text-[8px] font-semibold tracking-[0.12em]" style={{ color: 'var(--text-dim)' }}>UI ZOOM LEVEL</div>
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-main)' }}>{zoom}%</span>
+                </div>
+                <input
+                  type="range" min={80} max={140} value={zoom}
+                  onChange={e => setZoom(+e.target.value)}
+                  className="w-full h-1.5 rounded-full appearance-none outline-none cursor-pointer"
+                  style={{
+                    background: `linear-gradient(to right, var(--accent-color) 0%, var(--accent-color) ${((zoom - 80) / 60) * 100}%, rgba(255,255,255,0.08) ${((zoom - 80) / 60) * 100}%, rgba(255,255,255,0.08) 100%)`,
+                  }}
+                />
+                <div className="flex justify-between mt-1.5">
+                  {['80%','100%','120%','140%'].map(v => (
+                    <span key={v} className="text-[8px]" style={{ color: 'var(--text-dim)' }}>{v}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="settings-footer">
-          <button className="save-config-btn" onClick={handleSave}>
-            <span className="blink-cursor">&gt;</span> SAVE CHANGES
+        {/* Footer */}
+        <div className="px-6 py-4 shrink-0" style={{ borderTop: `1px solid var(--border-glass)` }}>
+          <button
+            onClick={handleSave}
+            className="w-full py-3 rounded-2xl text-[10px] font-semibold tracking-[0.09em] transition-all hover:scale-[1.01] active:scale-[0.99]"
+            style={{
+              background: 'var(--accent-color)',
+              color: 'var(--bg-deep)',
+            }}
+          >
+            SAVE CHANGES
           </button>
         </div>
-      </div>
+      </motion.div>
     </div>
-  );
+  )
 }

@@ -1,43 +1,50 @@
+import { createRequire as e } from "node:module";
+//#endregion
 //#region electron/preload.ts
-var { contextBridge, ipcRenderer } = globalThis.require("electron");
-contextBridge.exposeInMainWorld("electronAPI", {
-	checkTool: (command, isHttp) => ipcRenderer.invoke("check-tool", command, isHttp),
-	executeTool: (command, isHttp, prompt) => ipcRenderer.invoke("execute-tool", command, isHttp, prompt),
-	getConfig: () => ipcRenderer.invoke("get-config"),
-	saveConfig: (config) => ipcRenderer.invoke("save-config", config),
-	getThreads: () => ipcRenderer.invoke("get-threads"),
-	saveThreads: (threads) => ipcRenderer.invoke("save-threads", threads),
-	scanTools: () => ipcRenderer.invoke("scan-tools"),
-	createTerminal: (id) => ipcRenderer.send("terminal-create", id),
-	writeTerminal: (id, data) => ipcRenderer.send("terminal-write", id, data),
-	resizeTerminal: (id, cols, rows) => ipcRenderer.send("terminal-resize", id, cols, rows),
-	killTerminal: (id) => ipcRenderer.send("terminal-kill", id),
-	onTerminalData: (callback) => {
-		ipcRenderer.on("terminal-on-data", (_, id, data) => callback(id, data));
+var { contextBridge: t, ipcRenderer: n } = (/* @__PURE__ */ e(import.meta.url))("electron");
+t.exposeInMainWorld("electronAPI", {
+	checkTool: (e, t) => n.invoke("check-tool", e, t),
+	executeTool: (e, t, r) => n.invoke("execute-tool", e, t, r),
+	executeCloudTool: (e, t) => n.invoke("execute-cloud-tool", e, t),
+	streamTool: (e, t, r) => n.send("stream-tool", e, t, r),
+	onStreamChunk: (e) => n.on("stream-chunk", (t, n, r) => e(n, r)),
+	onStreamEnd: (e) => n.on("stream-end", (t, n, r) => e(n, r)),
+	offStreamChunk: () => n.removeAllListeners("stream-chunk"),
+	offStreamEnd: () => n.removeAllListeners("stream-end"),
+	getConfig: () => n.invoke("get-config"),
+	saveConfig: (e) => n.invoke("save-config", e),
+	getThreads: () => n.invoke("get-threads"),
+	saveThreads: (e) => n.invoke("save-threads", e),
+	scanTools: () => n.invoke("scan-tools"),
+	createTerminal: (e) => n.send("terminal-create", e),
+	writeTerminal: (e, t) => n.send("terminal-write", e, t),
+	resizeTerminal: (e, t, r) => n.send("terminal-resize", e, t, r),
+	killTerminal: (e) => n.send("terminal-kill", e),
+	onTerminalData: (e) => {
+		n.on("terminal-on-data", (t, n, r) => e(n, r));
 	},
 	offTerminalData: () => {
-		ipcRenderer.removeAllListeners("terminal-on-data");
+		n.removeAllListeners("terminal-on-data");
 	},
-	windowMinimize: () => ipcRenderer.invoke("window-minimize"),
-	windowMaximize: () => ipcRenderer.invoke("window-maximize"),
-	windowClose: () => ipcRenderer.invoke("window-close"),
-	onWindowMaximizeChange: (callback) => {
-		ipcRenderer.on("window-maximized", (_, isMaximized) => callback(isMaximized));
+	windowMinimize: () => n.invoke("window-minimize"),
+	windowMaximize: () => n.invoke("window-maximize"),
+	windowClose: () => n.invoke("window-close"),
+	onWindowMaximizeChange: (e) => {
+		n.on("window-maximized", (t, n) => e(n));
 	},
 	offWindowMaximizeChange: () => {
-		ipcRenderer.removeAllListeners("window-maximized");
+		n.removeAllListeners("window-maximized");
 	}
-});
-window.addEventListener("DOMContentLoaded", () => {
-	const replaceText = (selector, text) => {
-		const element = document.getElementById(selector);
-		if (element) element.innerText = text;
+}), window.addEventListener("DOMContentLoaded", () => {
+	let e = (e, t) => {
+		let n = document.getElementById(e);
+		n && (n.innerText = t);
 	};
-	for (const type of [
+	for (let t of [
 		"chrome",
 		"node",
 		"electron"
-	]) replaceText(`${type}-version`, process.versions[type]);
+	]) e(`${t}-version`, process.versions[t]);
 });
 //#endregion
 export {};

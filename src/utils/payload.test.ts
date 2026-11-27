@@ -14,7 +14,10 @@ describe('payload builder', () => {
   it('should fallback to OpenAI compatible for custom provider', () => {
     const res = buildCloudPayload('my-custom-provider', '', history);
     expect(res.model).toBe('gpt-3.5-turbo');
-    expect(res.body.messages).toEqual(history);
+    expect(res.body.messages).toEqual([
+      { role: 'system', content: expect.any(String) },
+      ...history
+    ]);
     expect(res.body.stream).toBe(true);
   });
 

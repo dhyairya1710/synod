@@ -1,0 +1,656 @@
+mod runner;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use synod_core::{
+    BotTurn, RoleKind, RunnerKind, SqliteStore, StepNode, StepStatus, VerifierReport,
+    WorkflowEngine, WorkflowRun,
+};
+
+use crate::runner::{
+    CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot, parse_verifier_verdict,
+    rollback_git_snapshot, run_codex_turn, run_manual_handoff, run_shell_verify,
+};
+
+#[derive(Debug, Parser)]
+#[command(name = "synod", version, about = "SYNOD local-first AI workflow runner")]
+struct Cli {
+    /// Path to the SQLite state database.
+    #[arg(long, global = true, default_value = ".synod/synod.db")]
+    db: PathBuf,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliRunner {
+    Codex,
+    Manual,
+}
+
+impl From<CliRunner> for RunnerKind {
+    fn from(value: CliRunner) -> Self {
+        match value {
+            CliRunner::Codex => RunnerKind::CodexCli,
+            CliRunner::Manual => RunnerKind::ManualHandoff,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Initialize a new Plan -> Implement -> Verify workflow run.
+    Init {
+        #[arg(long)]
+        goal: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, value_enum, default_value_t = CliRunner::Codex)]
+        runner: CliRunner,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        max_concurrency: usize,
+        #[arg(long, default_value_t = 2)]
+        max_retries: u32,
+        #[arg(long)]
+        verify_cmd: Option<String>,
+        #[arg(
+            long,
+            default_value = "Analyze the goal and repository, and produce a concise, concrete implementation plan."
+        )]
+        plan_instructions: String,
+        #[arg(
+            long,
+            default_value = "Implement the approved plan cleanly in the workspace. Keep changes focused and minimal."
+        )]
+        implement_instructions: String,
+        #[arg(
+            long,
+            default_value = "Review the git diff and deterministic verification output against the approved plan and goal."
+        )]
+        verify_instructions: String,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show current workflow DAG status.
+    Status {
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List all persisted workflow runs.
+    Runs {
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show next schedulable steps under max_concurrency.
+    Next {
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Print the verbatim context prompt for a step without executing it.
+    Prompt {
+        step_id: String,
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        directive: Option<String>,
+    },
+
+    /// Execute the next Ready step (or a specified step) in the workflow.
+    Run {
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        step: Option<String>,
+        #[arg(long)]
+        directive: Option<String>,
+        #[arg(long)]
+        handoff_file: Option<PathBuf>,
+        #[arg(long)]
+        auto: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Trigger the In-Place Bug Fix Protocol on a step, marking downstream steps Stale.
+    Fix {
+        step_id: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Direct user steering: increment step revision and mark downstream steps Stale.
+    Steer {
+        step_id: String,
+        #[arg(long)]
+        directive: String,
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Roll back workspace files to the git snapshot captured before a step ran.
+    Rollback {
+        step_id: String,
+        #[arg(long)]
+        run_id: Option<String>,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = SqliteStore::open(&cli.db)?;
+
+    match cli.command {
+        Commands::Init {
+            goal,
+            repo,
+            runner,
+            model,
+            max_concurrency,
+            max_retries,
+            verify_cmd,
+            plan_instructions,
+            implement_instructions,
+            verify_instructions,
+            json,
+        } => {
+            let abs_repo = fs_canonical_or_raw(&repo);
+            let runner_kind: RunnerKind = runner.into();
+
+            let plan = StepNode::new(
+                "plan",
+                "Plan",
+                RoleKind::Planner,
+                runner_kind,
+                plan_instructions,
+            )
+            .with_requires_verification(false);
+
+            let implement = StepNode::new(
+                "implement",
+                "Implement",
+                RoleKind::Implementer,
+                runner_kind,
+                implement_instructions,
+            )
+            .with_depends_on(["plan"])
+            .with_max_retries(max_retries)
+            .with_requires_verification(false);
+
+            let mut verify = StepNode::new(
+                "verify",
+                "Verify",
+                RoleKind::Verifier,
+                runner_kind,
+                verify_instructions,
+            )
+            .with_depends_on(["implement"])
+            .with_requires_verification(true);
+
+            if let Some(cmd) = verify_cmd {
+                verify = verify.with_verify_command(cmd);
+            }
+
+            let run = WorkflowRun::new(
+                goal,
+                abs_repo.to_string_lossy().into_owned(),
+                runner_kind,
+                model,
+                max_concurrency,
+                vec![plan, implement, verify],
+            );
+            let engine = WorkflowEngine::new(run)?;
+            let run = engine.into_run();
+            store.save_run(&run)?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                println!("Initialized workflow run {}", run.id);
+                print_status(&run);
+            }
+        }
+
+        Commands::Status { run_id, json } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                print_status(&run);
+            }
+        }
+
+        Commands::Runs { json } => {
+            let runs = store.list_runs()?;
+            if json {
+                let items: Vec<_> = runs
+                    .iter()
+                    .map(|r| {
+                        serde_json::json!({
+                            "id": r.id,
+                            "goal": r.goal,
+                            "repo_path": r.repo_path,
+                            "max_concurrency": r.max_concurrency,
+                            "created_at": r.created_at,
+                            "updated_at": r.updated_at,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else if runs.is_empty() {
+                println!("No workflow runs found.");
+            } else {
+                for r in runs {
+                    println!(
+                        "{} | {} | {} | updated {}",
+                        r.id,
+                        r.goal,
+                        r.repo_path,
+                        r.updated_at.to_rfc3339()
+                    );
+                }
+            }
+        }
+
+        Commands::Next { run_id, json } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let engine = WorkflowEngine::from_existing(run)?;
+            let next = engine.next_schedulable_steps();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&next)?);
+            } else if next.is_empty() {
+                println!("No schedulable steps right now.");
+            } else {
+                for step in next {
+                    println!("{} ({}, {})", step.id, step.role, step.runner);
+                }
+            }
+        }
+
+        Commands::Prompt {
+            step_id,
+            run_id,
+            directive,
+        } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let engine = WorkflowEngine::from_existing(run)?;
+            let prompt = engine.build_verbatim_context(&step_id, directive.as_deref())?;
+            println!("{prompt}");
+        }
+
+        Commands::Run {
+            run_id,
+            step,
+            directive,
+            handoff_file,
+            auto,
+            json,
+        } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let mut engine = WorkflowEngine::from_existing(run)?;
+
+            loop {
+                let target_id = if let Some(ref specific) = step {
+                    specific.clone()
+                } else {
+                    let schedulable = engine.next_schedulable_steps();
+                    match schedulable.first() {
+                        Some(s) => s.id.clone(),
+                        None => break,
+                    }
+                };
+
+                execute_single_step(
+                    &mut store,
+                    &mut engine,
+                    &target_id,
+                    directive.as_deref(),
+                    handoff_file.as_deref(),
+                )?;
+
+                if !auto || step.is_some() || engine.is_complete() || engine.has_blocked() {
+                    break;
+                }
+            }
+
+            let final_run = engine.into_run();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&final_run)?);
+            } else {
+                print_status(&final_run);
+            }
+        }
+
+        Commands::Fix {
+            step_id,
+            reason,
+            run_id,
+            json,
+        } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let mut engine = WorkflowEngine::from_existing(run)?;
+            let res = engine.request_bug_fix(&step_id, &reason);
+            let updated = engine.into_run();
+            store.save_run(&updated)?;
+
+            match res {
+                Ok(attempt) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!(
+                            "Queued in-place bug fix for `{step_id}` (retry {attempt}); downstream steps marked stale."
+                        );
+                        print_status(&updated);
+                    }
+                }
+                Err(err) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    }
+                    return Err(Box::new(err));
+                }
+            }
+        }
+
+        Commands::Steer {
+            step_id,
+            directive,
+            run_id,
+            json,
+        } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let mut engine = WorkflowEngine::from_existing(run)?;
+            let rev = engine.steer_step(&step_id, &directive)?;
+            let updated = engine.into_run();
+            store.save_run(&updated)?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&updated)?);
+            } else {
+                println!(
+                    "Steered `{step_id}` to revision {rev}; downstream steps marked stale. Run `synod run --step {step_id} --directive ...` next."
+                );
+                print_status(&updated);
+            }
+        }
+
+        Commands::Rollback { step_id, run_id } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let step = run
+                .step(&step_id)
+                .ok_or_else(|| format!("step '{step_id}' not found"))?;
+            let snap_json = step
+                .last_snapshot
+                .as_deref()
+                .ok_or_else(|| format!("step '{step_id}' has no recorded git snapshot"))?;
+            let snapshot: GitSnapshot = serde_json::from_str(snap_json)?;
+            rollback_git_snapshot(Path::new(&run.repo_path), &snapshot)?;
+            println!(
+                "Rolled back '{}' to snapshot captured before step `{}`.",
+                run.repo_path, step_id
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn execute_single_step(
+    store: &mut SqliteStore,
+    engine: &mut WorkflowEngine,
+    step_id: &str,
+    directive: Option<&str>,
+    handoff_file: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo_path = PathBuf::from(&engine.run().repo_path);
+    let step_snapshot_needed = engine
+        .run()
+        .step(step_id)
+        .is_some_and(|s| s.role.is_write_capable());
+
+    let snapshot = if step_snapshot_needed {
+        Some(create_git_snapshot(&repo_path, &format!("synod-{step_id}"))?)
+    } else {
+        None
+    };
+    let snapshot_json = snapshot.as_ref().map(serde_json::to_string).transpose()?;
+
+    let mut prompt = engine.build_verbatim_context(step_id, directive)?;
+
+    engine.start_step(step_id, snapshot_json.clone())?;
+    store.save_run(engine.run())?;
+
+    let step = engine
+        .run()
+        .step(step_id)
+        .expect("step exists after start_step")
+        .clone();
+    let effective_model = engine
+        .run()
+        .effective_model(&step)
+        .map(str::to_string);
+    let run_id = engine.run().id.clone();
+    let turn_index = engine.next_turn_index();
+
+    if step.role == RoleKind::Verifier {
+        let shell_check = if let Some(cmd) = &step.verify_command {
+            Some(run_shell_verify(&repo_path, cmd)?)
+        } else {
+            None
+        };
+
+        let live_diff = capture_git_diff(&repo_path, None)?;
+        if !live_diff.trim().is_empty() && !prompt.contains("## Verbatim Git Diff") {
+            prompt.push_str(&format!(
+                "\n\n## Verbatim Live Working Tree Diff\n```diff\n{}\n```",
+                live_diff.trim_end()
+            ));
+        }
+
+        if let Some(ref check) = shell_check {
+            prompt.push_str(&format!(
+                "\n\n## Deterministic Shell Check\n- Command: `{}`\n- Exit Code: {}\n- Duration: {} ms\n```\n{}\n```",
+                check.command,
+                check.exit_code,
+                check.duration_ms,
+                check.combined_log().trim_end()
+            ));
+        }
+
+        prompt.push_str(
+            "\n\n## Verifier Output Format\nInspect the diff and shell output above. End your response with `VERDICT: PASS` or `VERDICT: FAIL`.",
+        );
+
+        let runner_out = invoke_runner(
+            &step,
+            &repo_path,
+            effective_model.as_deref(),
+            &prompt,
+            handoff_file,
+        )?;
+
+        let report = VerifierReport {
+            command: step.verify_command.clone(),
+            exit_code: shell_check.as_ref().map(|c| c.exit_code),
+            log: shell_check
+                .as_ref()
+                .map(ShellCheckResult::combined_log)
+                .unwrap_or_default(),
+            llm_verdict_passed: parse_verifier_verdict(&runner_out.text),
+            notes: runner_out.text.clone(),
+        };
+
+        let passed = engine.submit_verification(step_id, report.clone())?;
+        let mut turn = BotTurn::new(
+            run_id,
+            step_id,
+            turn_index,
+            step.revision,
+            step.role,
+            step.runner,
+            prompt,
+            runner_out.text,
+        );
+        turn.model = effective_model;
+        turn.session_id = runner_out.session_id;
+        turn.boss_directive = directive.map(str::to_string);
+        turn.git_snapshot = snapshot_json;
+        turn.git_diff = if live_diff.trim().is_empty() {
+            None
+        } else {
+            Some(live_diff)
+        };
+        turn.verifier_exit_code = report.exit_code;
+        turn.verifier_log = Some(report.formatted_log());
+        turn.passed = Some(passed);
+        engine.record_turn(turn)?;
+    } else {
+        let runner_out = invoke_runner(
+            &step,
+            &repo_path,
+            effective_model.as_deref(),
+            &prompt,
+            handoff_file,
+        )?;
+
+        let diff = if step.role.is_write_capable() {
+            let captured = capture_git_diff(&repo_path, snapshot.as_ref())?;
+            if captured.trim().is_empty() {
+                None
+            } else {
+                Some(captured)
+            }
+        } else {
+            None
+        };
+
+        engine.complete_worker_step(
+            step_id,
+            runner_out.text.clone(),
+            diff.clone(),
+            runner_out.session_id.clone(),
+        )?;
+
+        let mut turn = BotTurn::new(
+            run_id,
+            step_id,
+            turn_index,
+            step.revision,
+            step.role,
+            step.runner,
+            prompt,
+            runner_out.text,
+        );
+        turn.model = effective_model;
+        turn.session_id = runner_out.session_id;
+        turn.boss_directive = directive.map(str::to_string);
+        turn.git_snapshot = snapshot_json;
+        turn.git_diff = diff;
+        turn.passed = Some(true);
+        engine.record_turn(turn)?;
+    }
+
+    store.save_run(engine.run())?;
+    Ok(())
+}
+
+fn invoke_runner(
+    step: &StepNode,
+    repo_path: &Path,
+    model: Option<&str>,
+    prompt: &str,
+    handoff_file: Option<&Path>,
+) -> Result<runner::RunnerOutput, runner::RunnerError> {
+    match step.runner {
+        RunnerKind::CodexCli => {
+            let cfg = CodexConfig::default();
+            run_codex_turn(
+                &cfg,
+                repo_path,
+                &step.role,
+                model,
+                step.session_id.as_deref(),
+                prompt,
+            )
+        }
+        RunnerKind::ManualHandoff => run_manual_handoff(step, prompt, handoff_file, None),
+    }
+}
+
+fn load_target_run(
+    store: &SqliteStore,
+    run_id: Option<&str>,
+) -> Result<WorkflowRun, Box<dyn std::error::Error>> {
+    match run_id {
+        Some(id) => Ok(store.load_run(id)?),
+        None => store
+            .latest_run()?
+            .ok_or_else(|| "no workflow runs found in database; run `synod init` first".into()),
+    }
+}
+
+fn fs_canonical_or_raw(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn print_status(run: &WorkflowRun) {
+    println!("Run: {} | Goal: {}", run.id, run.goal);
+    println!(
+        "Repo: {} | Default: {} | Max Concurrency: {}",
+        run.repo_path, run.default_runner, run.max_concurrency
+    );
+    println!("Steps:");
+    for step in &run.steps {
+        let deps = if step.depends_on.is_empty() {
+            "-".to_string()
+        } else {
+            step.depends_on.join(",")
+        };
+        let status_label = match &step.status {
+            StepStatus::Blocked(r) => format!("blocked: {r}"),
+            StepStatus::Failed(r) => format!("failed: {r}"),
+            other => other.to_string(),
+        };
+        println!(
+            "  - {:<12} [{}] role={:<11} rev={} retries={}/{} deps=[{}]",
+            step.id,
+            status_label,
+            step.role,
+            step.revision,
+            step.retry_count,
+            step.max_retries,
+            deps
+        );
+    }
+}
+
+use crate::runner::ShellCheckResult;

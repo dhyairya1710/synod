@@ -1,0 +1,878 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use chrono::Utc;
+
+use crate::error::{Result, SynodError};
+use crate::model::{BotTurn, RoleKind, StepNode, StepStatus, VerifierReport, WorkflowRun};
+
+/// Validates a set of DAG steps and returns a deterministic topological ordering of step IDs.
+pub fn validate_dag(steps: &[StepNode]) -> Result<Vec<String>> {
+    if steps.is_empty() {
+        return Err(SynodError::EmptyWorkflow);
+    }
+
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        if by_id.insert(step.id.as_str(), idx).is_some() {
+            return Err(SynodError::DuplicateStepId(step.id.clone()));
+        }
+    }
+
+    let mut in_degree = vec![0usize; steps.len()];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
+
+    for (idx, step) in steps.iter().enumerate() {
+        let mut seen_deps = HashSet::new();
+        for dep in &step.depends_on {
+            if dep == &step.id {
+                return Err(SynodError::SelfDependency(step.id.clone()));
+            }
+            let Some(&dep_idx) = by_id.get(dep.as_str()) else {
+                return Err(SynodError::MissingDependency {
+                    step_id: step.id.clone(),
+                    dep_id: dep.clone(),
+                });
+            };
+            if seen_deps.insert(dep_idx) {
+                dependents[dep_idx].push(idx);
+                in_degree[idx] += 1;
+            }
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for (idx, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
+            queue.push_back(idx);
+        }
+    }
+
+    let mut order = Vec::with_capacity(steps.len());
+    while let Some(idx) = queue.pop_front() {
+        order.push(steps[idx].id.clone());
+        for &next in &dependents[idx] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    if order.len() != steps.len() {
+        let cycle = find_cycle(steps, &by_id);
+        return Err(SynodError::CycleDetected(cycle));
+    }
+
+    Ok(order)
+}
+
+fn find_cycle(steps: &[StepNode], by_id: &HashMap<&str, usize>) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        Unvisited,
+        Visiting,
+        Visited,
+    }
+
+    fn dfs(
+        idx: usize,
+        steps: &[StepNode],
+        by_id: &HashMap<&str, usize>,
+        colors: &mut [Color],
+        stack: &mut Vec<usize>,
+    ) -> Option<Vec<String>> {
+        colors[idx] = Color::Visiting;
+        stack.push(idx);
+
+        for dep in &steps[idx].depends_on {
+            if let Some(&dep_idx) = by_id.get(dep.as_str()) {
+                match colors[dep_idx] {
+                    Color::Visiting => {
+                        let start = stack.iter().position(|&s| s == dep_idx).unwrap_or(0);
+                        let mut cycle: Vec<String> =
+                            stack[start..].iter().map(|&i| steps[i].id.clone()).collect();
+                        cycle.push(steps[dep_idx].id.clone());
+                        return Some(cycle);
+                    }
+                    Color::Unvisited => {
+                        if let Some(found) = dfs(dep_idx, steps, by_id, colors, stack) {
+                            return Some(found);
+                        }
+                    }
+                    Color::Visited => {}
+                }
+            }
+        }
+
+        stack.pop();
+        colors[idx] = Color::Visited;
+        None
+    }
+
+    let mut colors = vec![Color::Unvisited; steps.len()];
+    let mut stack = Vec::new();
+    for idx in 0..steps.len() {
+        if colors[idx] == Color::Unvisited
+            && let Some(cycle) = dfs(idx, steps, by_id, &mut colors, &mut stack)
+        {
+            return cycle;
+        }
+    }
+    Vec::new()
+}
+
+/// Deterministic Rust state machine governing a `WorkflowRun`.
+#[derive(Debug, Clone)]
+pub struct WorkflowEngine {
+    run: WorkflowRun,
+}
+
+impl WorkflowEngine {
+    /// Creates a new engine from a workflow definition, validating the DAG
+    /// and initializing root steps to `Ready` and dependent steps to `Pending`.
+    pub fn new(mut run: WorkflowRun) -> Result<Self> {
+        if run.max_concurrency == 0 {
+            return Err(SynodError::InvalidConcurrency(run.max_concurrency));
+        }
+        validate_dag(&run.steps)?;
+
+        for step in &mut run.steps {
+            step.status = if step.depends_on.is_empty() {
+                StepStatus::Ready
+            } else {
+                StepStatus::Pending
+            };
+        }
+        run.updated_at = Utc::now();
+        Ok(Self { run })
+    }
+
+    /// Loads an existing persisted `WorkflowRun` while re-validating invariants.
+    pub fn from_existing(run: WorkflowRun) -> Result<Self> {
+        if run.max_concurrency == 0 {
+            return Err(SynodError::InvalidConcurrency(run.max_concurrency));
+        }
+        validate_dag(&run.steps)?;
+        Ok(Self { run })
+    }
+
+    pub fn run(&self) -> &WorkflowRun {
+        &self.run
+    }
+
+    pub fn into_run(self) -> WorkflowRun {
+        self.run
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.run.steps.iter().all(|s| s.status.is_approved())
+    }
+
+    pub fn has_blocked(&self) -> bool {
+        self.run.steps.iter().any(|s| s.status.is_blocked())
+    }
+
+    /// Returns currently `Ready` steps whose upstream dependencies are all `Approved`,
+    /// capped by remaining `max_concurrency` capacity.
+    pub fn next_schedulable_steps(&self) -> Vec<&StepNode> {
+        let running = self
+            .run
+            .steps
+            .iter()
+            .filter(|s| s.status.is_running())
+            .count();
+        let available = self.run.max_concurrency.saturating_sub(running);
+        if available == 0 {
+            return Vec::new();
+        }
+
+        self.run
+            .steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Ready && self.all_deps_approved(s))
+            .take(available)
+            .collect()
+    }
+
+    /// Transitions a `Ready` step to `Running`, enforcing `max_concurrency` and dependency approval.
+    pub fn start_step(&mut self, step_id: &str, snapshot_ref: Option<String>) -> Result<()> {
+        let running = self
+            .run
+            .steps
+            .iter()
+            .filter(|s| s.status.is_running())
+            .count();
+        if running >= self.run.max_concurrency {
+            return Err(SynodError::ConcurrencyLimitReached {
+                running,
+                max: self.run.max_concurrency,
+            });
+        }
+
+        let step = self
+            .run
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        if step.status != StepStatus::Ready {
+            return Err(SynodError::InvalidTransition {
+                step_id: step_id.to_string(),
+                from: step.status.to_string(),
+                action: "start_step".to_string(),
+            });
+        }
+
+        let pending_deps = self.unapproved_deps(step);
+        if !pending_deps.is_empty() {
+            return Err(SynodError::UnmetDependencies {
+                step_id: step_id.to_string(),
+                pending_deps,
+            });
+        }
+
+        let step = self.run.step_mut(step_id).expect("checked above");
+        step.status = StepStatus::Running;
+        if snapshot_ref.is_some() {
+            step.last_snapshot = snapshot_ref;
+        }
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Records the output of a running step. Steps requiring verification enter
+    /// `AwaitingVerification`; others become `Approved` and unlock downstream steps.
+    pub fn complete_worker_step(
+        &mut self,
+        step_id: &str,
+        output: String,
+        diff: Option<String>,
+        session_id: Option<String>,
+    ) -> Result<()> {
+        let step = self
+            .run
+            .step_mut(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        if step.status != StepStatus::Running {
+            return Err(SynodError::InvalidTransition {
+                step_id: step_id.to_string(),
+                from: step.status.to_string(),
+                action: "complete_worker_step".to_string(),
+            });
+        }
+
+        step.last_output = Some(output);
+        if diff.is_some() {
+            step.last_diff = diff;
+        }
+        if session_id.is_some() {
+            step.session_id = session_id;
+        }
+
+        if step.requires_verification {
+            step.status = StepStatus::AwaitingVerification;
+        } else {
+            step.status = StepStatus::Approved;
+            self.recompute_readiness();
+        }
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Evaluates a `VerifierReport` against a step in `AwaitingVerification` or `Running`.
+    /// Deterministic exit codes always override verbal LLM approvals.
+    pub fn submit_verification(&mut self, step_id: &str, report: VerifierReport) -> Result<bool> {
+        let step = self
+            .run
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        if !matches!(
+            step.status,
+            StepStatus::AwaitingVerification | StepStatus::Running
+        ) {
+            return Err(SynodError::InvalidTransition {
+                step_id: step_id.to_string(),
+                from: step.status.to_string(),
+                action: "submit_verification".to_string(),
+            });
+        }
+
+        if step.verify_command.is_some() && report.exit_code.is_none() {
+            return Err(SynodError::VerifierRequired {
+                step_id: step_id.to_string(),
+            });
+        }
+
+        let passed = report.passed();
+        let formatted_log = report.formatted_log();
+        let failure_summary = report.failure_summary();
+        let exit_code = report.exit_code;
+
+        let step = self.run.step_mut(step_id).expect("checked above");
+        step.last_verifier_log = Some(formatted_log);
+        step.last_verifier_exit_code = exit_code;
+
+        if passed {
+            step.status = StepStatus::Approved;
+            self.recompute_readiness();
+        } else {
+            step.status = StepStatus::Failed(failure_summary);
+            self.mark_downstream_stale(step_id);
+        }
+
+        self.run.updated_at = Utc::now();
+        Ok(passed)
+    }
+
+    /// Explicitly approves a step when verification requirements have been satisfied.
+    pub fn approve_step(&mut self, step_id: &str) -> Result<()> {
+        let step = self
+            .run
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        if !matches!(
+            step.status,
+            StepStatus::AwaitingVerification | StepStatus::Ready | StepStatus::Running
+        ) {
+            return Err(SynodError::InvalidTransition {
+                step_id: step_id.to_string(),
+                from: step.status.to_string(),
+                action: "approve_step".to_string(),
+            });
+        }
+
+        if step.requires_verification {
+            let has_passing_exit = match step.verify_command {
+                Some(_) => step.last_verifier_exit_code == Some(0),
+                None => step.last_verifier_log.is_some(),
+            };
+            if !has_passing_exit {
+                return Err(SynodError::VerifierRequired {
+                    step_id: step_id.to_string(),
+                });
+            }
+        }
+
+        let step = self.run.step_mut(step_id).expect("checked above");
+        step.status = StepStatus::Approved;
+        self.recompute_readiness();
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// In-Place Bug Fix Protocol + Loop Circuit Breaker.
+    /// Re-queues only the offending step in place while leaving upstream steps `Approved`
+    /// and flipping downstream dependent steps to `Stale`.
+    pub fn request_bug_fix(&mut self, target_step_id: &str, _reason: &str) -> Result<u32> {
+        let active: Vec<String> = self
+            .run
+            .steps
+            .iter()
+            .filter(|s| s.status.is_running())
+            .map(|s| s.id.clone())
+            .collect();
+        if !active.is_empty() {
+            return Err(SynodError::ActiveStepsRunning(active));
+        }
+
+        let step = self
+            .run
+            .step(target_step_id)
+            .ok_or_else(|| SynodError::StepNotFound(target_step_id.to_string()))?;
+
+        let pending_deps = self.unapproved_deps(step);
+        if !pending_deps.is_empty() {
+            return Err(SynodError::UnmetDependencies {
+                step_id: target_step_id.to_string(),
+                pending_deps,
+            });
+        }
+
+        if step.retry_count >= step.max_retries {
+            let attempts = step.retry_count;
+            let max_retries = step.max_retries;
+            let step = self.run.step_mut(target_step_id).expect("checked above");
+            step.status = StepStatus::Blocked("Max retries reached".to_string());
+            self.mark_downstream_stale(target_step_id);
+            self.run.updated_at = Utc::now();
+            return Err(SynodError::MaxRetriesReached {
+                step_id: target_step_id.to_string(),
+                attempts,
+                max_retries,
+            });
+        }
+
+        let step = self.run.step_mut(target_step_id).expect("checked above");
+        step.retry_count += 1;
+        step.revision += 1;
+        step.status = StepStatus::Ready;
+        let retries = step.retry_count;
+
+        self.mark_downstream_stale(target_step_id);
+        self.run.updated_at = Utc::now();
+        Ok(retries)
+    }
+
+    /// Direct User Steering: increments a step's revision, marks it `Ready`,
+    /// and invalidates downstream steps as `Stale`.
+    pub fn steer_step(&mut self, step_id: &str, _directive: &str) -> Result<u32> {
+        let active: Vec<String> = self
+            .run
+            .steps
+            .iter()
+            .filter(|s| s.status.is_running())
+            .map(|s| s.id.clone())
+            .collect();
+        if !active.is_empty() {
+            return Err(SynodError::ActiveStepsRunning(active));
+        }
+
+        let step = self
+            .run
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        let pending_deps = self.unapproved_deps(step);
+        if !pending_deps.is_empty() {
+            return Err(SynodError::UnmetDependencies {
+                step_id: step_id.to_string(),
+                pending_deps,
+            });
+        }
+
+        let step = self.run.step_mut(step_id).expect("checked above");
+        step.revision += 1;
+        step.status = StepStatus::Ready;
+        let revision = step.revision;
+
+        self.mark_downstream_stale(step_id);
+        self.run.updated_at = Utc::now();
+        Ok(revision)
+    }
+
+    /// Appends a completed turn record to the workflow history.
+    pub fn record_turn(&mut self, turn: BotTurn) -> Result<()> {
+        if self.run.step(&turn.step_id).is_none() {
+            return Err(SynodError::StepNotFound(turn.step_id));
+        }
+        self.run.turns.push(turn);
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
+    pub fn next_turn_index(&self) -> u32 {
+        self.run.turns.len() as u32 + 1
+    }
+
+    /// Builds a prompt with verbatim injection of approved plans, upstream outputs,
+    /// real git diffs, and verifier error logs. Only appends the Boss/User directive on top.
+    pub fn build_verbatim_context(
+        &self,
+        step_id: &str,
+        boss_directive: Option<&str>,
+    ) -> Result<String> {
+        let step = self
+            .run
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        let mut sections = Vec::new();
+        sections.push(format!("## Workflow Goal\n{}", self.run.goal));
+        sections.push(format!(
+            "## Step Contract\n- Step ID: {}\n- Title: {}\n- Role: {}\n- Revision: {}\n- Attempt: {} (retries used: {}/{})\n\n### Instructions\n{}",
+            step.id,
+            step.title,
+            step.role,
+            step.revision,
+            step.retry_count + 1,
+            step.retry_count,
+            step.max_retries,
+            step.instructions
+        ));
+
+        // 1. Verbatim approved plan(s)
+        let mut plan_blocks = Vec::new();
+        for s in &self.run.steps {
+            if s.id != step.id
+                && s.role == RoleKind::Planner
+                && s.status == StepStatus::Approved
+                && let Some(output) = &s.last_output
+            {
+                plan_blocks.push(format!(
+                    "### Approved Plan (`{}` rev {})\n{}",
+                    s.id, s.revision, output
+                ));
+            }
+        }
+        if !plan_blocks.is_empty() {
+            sections.push(format!(
+                "## Verbatim Approved Plan\n{}",
+                plan_blocks.join("\n\n")
+            ));
+        }
+
+        // 2. Other verbatim approved upstream outputs
+        let mut upstream_blocks = Vec::new();
+        for dep_id in &step.depends_on {
+            if let Some(dep) = self.run.step(dep_id)
+                && dep.role != RoleKind::Planner
+                && dep.status == StepStatus::Approved
+                && let Some(output) = &dep.last_output
+            {
+                upstream_blocks.push(format!(
+                    "### Upstream Step `{}` ({}, rev {})\n{}",
+                    dep.id, dep.role, dep.revision, output
+                ));
+            }
+        }
+        if !upstream_blocks.is_empty() {
+            sections.push(format!(
+                "## Verbatim Upstream Outputs\n{}",
+                upstream_blocks.join("\n\n")
+            ));
+        }
+
+        // 3. Verbatim git diff (from current step or upstream implementer/UI steps)
+        let mut diff_blocks = Vec::new();
+        if let Some(diff) = &step.last_diff
+            && !diff.trim().is_empty()
+        {
+            diff_blocks.push(format!(
+                "### Current Step `{}` Diff\n```diff\n{}\n```",
+                step.id,
+                diff.trim_end()
+            ));
+        }
+        for dep_id in &step.depends_on {
+            if let Some(dep) = self.run.step(dep_id)
+                && let Some(diff) = &dep.last_diff
+                && !diff.trim().is_empty()
+            {
+                diff_blocks.push(format!(
+                    "### Upstream Step `{}` Diff\n```diff\n{}\n```",
+                    dep.id,
+                    diff.trim_end()
+                ));
+            }
+        }
+        if !diff_blocks.is_empty() {
+            sections.push(format!(
+                "## Verbatim Git Diff\n{}",
+                diff_blocks.join("\n\n")
+            ));
+        }
+
+        // 4. Verbatim verifier error logs (own log or downstream verifier logs)
+        let mut verifier_blocks = Vec::new();
+        if let Some(log) = &step.last_verifier_log {
+            verifier_blocks.push(format!(
+                "### Step `{}` Verifier Log (exit {:?})\n```\n{}\n```",
+                step.id,
+                step.last_verifier_exit_code,
+                log.trim_end()
+            ));
+        }
+        for candidate in &self.run.steps {
+            if candidate.id != step.id
+                && candidate.depends_on.iter().any(|d| d == &step.id)
+                && candidate.role == RoleKind::Verifier
+                && let Some(log) = &candidate.last_verifier_log
+            {
+                verifier_blocks.push(format!(
+                    "### Downstream Verifier `{}` Log (exit {:?})\n```\n{}\n```",
+                    candidate.id,
+                    candidate.last_verifier_exit_code,
+                    log.trim_end()
+                ));
+            }
+        }
+        if !verifier_blocks.is_empty() {
+            sections.push(format!(
+                "## Verbatim Verifier Error Log\n{}",
+                verifier_blocks.join("\n\n")
+            ));
+        }
+
+        if let Some(directive) = boss_directive.map(str::trim).filter(|d| !d.is_empty()) {
+            sections.push(format!("## Boss / User Directive\n{directive}"));
+        }
+
+        Ok(sections.join("\n\n"))
+    }
+
+    fn all_deps_approved(&self, step: &StepNode) -> bool {
+        step.depends_on.iter().all(|dep_id| {
+            self.run
+                .step(dep_id)
+                .is_some_and(|dep| dep.status.is_approved())
+        })
+    }
+
+    fn unapproved_deps(&self, step: &StepNode) -> Vec<String> {
+        step.depends_on
+            .iter()
+            .filter(|dep_id| {
+                !self
+                    .run
+                    .step(dep_id)
+                    .is_some_and(|dep| dep.status.is_approved())
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn recompute_readiness(&mut self) {
+        loop {
+            let mut promoted = Vec::new();
+            for step in &self.run.steps {
+                if matches!(step.status, StepStatus::Pending | StepStatus::Stale)
+                    && self.all_deps_approved(step)
+                {
+                    promoted.push(step.id.clone());
+                }
+            }
+            if promoted.is_empty() {
+                break;
+            }
+            for id in promoted {
+                if let Some(step) = self.run.step_mut(&id) {
+                    step.status = StepStatus::Ready;
+                }
+            }
+        }
+    }
+
+    fn mark_downstream_stale(&mut self, root_step_id: &str) {
+        let mut queue = VecDeque::new();
+        let mut visited = HashSet::new();
+        queue.push_back(root_step_id.to_string());
+        visited.insert(root_step_id.to_string());
+
+        let mut to_mark = Vec::new();
+        while let Some(current) = queue.pop_front() {
+            for step in &self.run.steps {
+                if step.depends_on.iter().any(|d| d == &current)
+                    && visited.insert(step.id.clone())
+                {
+                    to_mark.push(step.id.clone());
+                    queue.push_back(step.id.clone());
+                }
+            }
+        }
+
+        for id in to_mark {
+            if let Some(step) = self.run.step_mut(&id)
+                && !matches!(step.status, StepStatus::Pending | StepStatus::Blocked(_))
+            {
+                step.status = StepStatus::Stale;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::RunnerKind;
+
+    fn sample_plan_impl_verify() -> WorkflowRun {
+        let plan = StepNode::new(
+            "plan",
+            "Plan change",
+            RoleKind::Planner,
+            RunnerKind::CodexCli,
+            "Write a concise plan.",
+        );
+        let implement = StepNode::new(
+            "implement",
+            "Implement change",
+            RoleKind::Implementer,
+            RunnerKind::CodexCli,
+            "Apply the plan.",
+        )
+        .with_depends_on(["plan"])
+        .with_max_retries(2);
+        let verify = StepNode::new(
+            "verify",
+            "Verify change",
+            RoleKind::Verifier,
+            RunnerKind::CodexCli,
+            "Verify against cargo test.",
+        )
+        .with_depends_on(["implement"])
+        .with_verify_command("cargo test");
+
+        WorkflowRun::new(
+            "Fix solar zenith angle",
+            "/tmp/albedo",
+            RunnerKind::CodexCli,
+            Some("gpt-5.4".to_string()),
+            1,
+            vec![plan, implement, verify],
+        )
+    }
+
+    #[test]
+    fn dag_rejects_cycles_and_missing_deps() {
+        let a = StepNode::new("a", "A", RoleKind::Planner, RunnerKind::CodexCli, "a")
+            .with_depends_on(["b"]);
+        let b = StepNode::new("b", "B", RoleKind::Implementer, RunnerKind::CodexCli, "b")
+            .with_depends_on(["a"]);
+        let err = validate_dag(&[a, b]).unwrap_err();
+        assert!(matches!(err, SynodError::CycleDetected(_)));
+
+        let bad = StepNode::new("a", "A", RoleKind::Planner, RunnerKind::CodexCli, "a")
+            .with_depends_on(["missing"]);
+        let err = validate_dag(&[bad]).unwrap_err();
+        assert!(matches!(err, SynodError::MissingDependency { .. }));
+    }
+
+    #[test]
+    fn concurrency_cap_enforced_for_parallel_branches() {
+        let branch_a = StepNode::new("a", "A", RoleKind::Implementer, RunnerKind::CodexCli, "a");
+        let branch_b = StepNode::new("b", "B", RoleKind::UiBot, RunnerKind::CodexCli, "b");
+        let run = WorkflowRun::new(
+            "Parallel test",
+            "/tmp/repo",
+            RunnerKind::CodexCli,
+            None,
+            1,
+            vec![branch_a, branch_b],
+        );
+        let mut engine = WorkflowEngine::new(run).unwrap();
+        assert_eq!(engine.next_schedulable_steps().len(), 1);
+
+        engine.start_step("a", None).unwrap();
+        assert!(engine.next_schedulable_steps().is_empty());
+        let err = engine.start_step("b", None).unwrap_err();
+        assert!(matches!(err, SynodError::ConcurrencyLimitReached { .. }));
+    }
+
+    #[test]
+    fn bug_fix_rerun_keeps_plan_approved_and_marks_verify_stale() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+
+        // 1. Plan runs and approves
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "VERBATIM_PLAN_V1".into(), None, Some("s1".into()))
+            .unwrap();
+        assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Approved);
+        assert_eq!(engine.run().step("implement").unwrap().status, StepStatus::Ready);
+
+        // 2. Implement runs
+        engine.start_step("implement", Some("snap-1".into())).unwrap();
+        engine
+            .complete_worker_step(
+                "implement",
+                "Applied edit".into(),
+                Some("diff --git a/x b/x\n+buggy".into()),
+                Some("s2".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Approved
+        );
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Ready);
+
+        // 3. Verify runs and catches a deterministic test failure
+        engine.start_step("verify", None).unwrap();
+        let passed = engine
+            .submit_verification(
+                "verify",
+                VerifierReport {
+                    command: Some("cargo test".into()),
+                    exit_code: Some(101),
+                    log: "test zenith_noon ... FAILED".into(),
+                    llm_verdict_passed: true, // LLM hallucinated pass, exit code must win!
+                    notes: "Looks fine to me".into(),
+                },
+            )
+            .unwrap();
+        assert!(!passed);
+        assert!(matches!(
+            engine.run().step("verify").unwrap().status,
+            StepStatus::Failed(_)
+        ));
+
+        // 4. Boss triggers in-place bug fix on implement
+        let retry = engine
+            .request_bug_fix("implement", "Fix zenith_noon assertion")
+            .unwrap();
+        assert_eq!(retry, 1);
+        assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Approved);
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Ready
+        );
+        assert_eq!(engine.run().step("implement").unwrap().revision, 2);
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Stale);
+
+        // 5. Verbatim context contains exact plan, diff, and verifier error log
+        let ctx = engine
+            .build_verbatim_context("implement", Some("Fix only the sign error"))
+            .unwrap();
+        assert!(ctx.contains("VERBATIM_PLAN_V1"));
+        assert!(ctx.contains("+buggy"));
+        assert!(ctx.contains("test zenith_noon ... FAILED"));
+        assert!(ctx.contains("Fix only the sign error"));
+    }
+
+    #[test]
+    fn circuit_breaker_blocks_after_max_retries() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "plan".into(), None, None)
+            .unwrap();
+
+        assert_eq!(engine.request_bug_fix("implement", "fix 1").unwrap(), 1);
+        assert_eq!(engine.request_bug_fix("implement", "fix 2").unwrap(), 2);
+
+        let err = engine.request_bug_fix("implement", "fix 3").unwrap_err();
+        assert!(matches!(
+            err,
+            SynodError::MaxRetriesReached {
+                attempts: 2,
+                max_retries: 2,
+                ..
+            }
+        ));
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Blocked("Max retries reached".to_string())
+        );
+        assert!(engine.has_blocked());
+    }
+
+    #[test]
+    fn verifier_requires_shell_check_when_configured() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "plan".into(), None, None)
+            .unwrap();
+        engine.start_step("implement", None).unwrap();
+        engine
+            .complete_worker_step("implement", "done".into(), None, None)
+            .unwrap();
+        engine.start_step("verify", None).unwrap();
+
+        let err = engine
+            .submit_verification(
+                "verify",
+                VerifierReport {
+                    command: Some("cargo test".into()),
+                    exit_code: None,
+                    log: String::new(),
+                    llm_verdict_passed: true,
+                    notes: "Skipped tests".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, SynodError::VerifierRequired { .. }));
+    }
+}
