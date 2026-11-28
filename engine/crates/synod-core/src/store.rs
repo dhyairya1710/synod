@@ -120,6 +120,7 @@ impl SqliteStore {
                 last_diff TEXT,
                 last_verifier_log TEXT,
                 last_verifier_exit_code INTEGER,
+                pending_directive TEXT,
                 PRIMARY KEY (run_id, id),
                 FOREIGN KEY (run_id) REFERENCES workflow_runs(id) ON DELETE CASCADE
             );
@@ -152,6 +153,12 @@ impl SqliteStore {
                 ON bot_turns (run_id, turn_index);
             "#,
         )?;
+
+        // Migrate pending_directive column if opening an existing database
+        let _ = self
+            .conn
+            .execute("ALTER TABLE workflow_steps ADD COLUMN pending_directive TEXT;", []);
+
         Ok(())
     }
 
@@ -196,13 +203,13 @@ impl SqliteStore {
                     model_override, instructions, depends_on_json, status_json,
                     revision, retry_count, max_retries, verify_command,
                     requires_verification, session_id, last_snapshot, last_output,
-                    last_diff, last_verifier_log, last_verifier_exit_code
+                    last_diff, last_verifier_log, last_verifier_exit_code, pending_directive
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6,
                     ?7, ?8, ?9, ?10,
                     ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17, ?18,
-                    ?19, ?20, ?21
+                    ?19, ?20, ?21, ?22
                 )
                 "#,
             )?;
@@ -230,6 +237,7 @@ impl SqliteStore {
                     step.last_diff,
                     step.last_verifier_log,
                     step.last_verifier_exit_code,
+                    step.pending_directive,
                 ])?;
             }
         }
@@ -404,7 +412,8 @@ impl SqliteStore {
             SELECT id, title, role_json, runner_json, model_override, instructions,
                    depends_on_json, status_json, revision, retry_count, max_retries,
                    verify_command, requires_verification, session_id, last_snapshot,
-                   last_output, last_diff, last_verifier_log, last_verifier_exit_code
+                   last_output, last_diff, last_verifier_log, last_verifier_exit_code,
+                   pending_directive
             FROM workflow_steps
             WHERE run_id = ?1
             ORDER BY step_index ASC
@@ -432,6 +441,7 @@ impl SqliteStore {
                 row.get::<_, Option<String>>(16)?,
                 row.get::<_, Option<String>>(17)?,
                 row.get::<_, Option<i32>>(18)?,
+                row.get::<_, Option<String>>(19)?,
             ))
         })?;
 
@@ -457,6 +467,7 @@ impl SqliteStore {
                 last_diff,
                 last_verifier_log,
                 last_verifier_exit_code,
+                pending_directive,
             ) = item?;
 
             let role: RoleKind = serde_json::from_str(&role_json)?;
@@ -487,6 +498,7 @@ impl SqliteStore {
                 last_diff,
                 last_verifier_log,
                 last_verifier_exit_code,
+                pending_directive,
             });
         }
         Ok(steps)

@@ -269,6 +269,7 @@ impl WorkflowEngine {
         if session_id.is_some() {
             step.session_id = session_id;
         }
+        step.pending_directive = None;
 
         if step.requires_verification {
             step.status = StepStatus::NeedsVerification;
@@ -331,6 +332,7 @@ impl WorkflowEngine {
         }
         step.last_verifier_log = Some(formatted_log.clone());
         step.last_verifier_exit_code = exit_code;
+        step.pending_directive = None;
 
         if passed {
             if is_verifier_role {
@@ -445,8 +447,8 @@ impl WorkflowEngine {
     }
 
     /// Direct User Steering: increments a step's revision, marks it `Ready`,
-    /// and invalidates downstream steps as `Stale`.
-    pub fn steer_step(&mut self, step_id: &str, _directive: &str) -> Result<u32> {
+    /// persists `pending_directive`, and invalidates downstream steps as `Stale`.
+    pub fn steer_step(&mut self, step_id: &str, directive: &str) -> Result<u32> {
         let active: Vec<String> = self
             .run
             .steps
@@ -474,6 +476,12 @@ impl WorkflowEngine {
         let step = self.run.step_mut(step_id).expect("checked above");
         step.revision += 1;
         step.status = StepStatus::Ready;
+        let trimmed = directive.trim();
+        step.pending_directive = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
         let revision = step.revision;
 
         self.mark_downstream_stale(step_id);
@@ -624,7 +632,17 @@ impl WorkflowEngine {
             ));
         }
 
-        if let Some(directive) = boss_directive.map(str::trim).filter(|d| !d.is_empty()) {
+        let effective_directive = boss_directive
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                step.pending_directive
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+            });
+
+        if let Some(directive) = effective_directive {
             sections.push(format!("## Boss / User Directive\n{directive}"));
         }
 
@@ -1117,5 +1135,42 @@ mod tests {
 
         let implement_step = engine.run().step("implement").unwrap();
         assert_eq!(implement_step.status, StepStatus::NeedsApproval);
+    }
+
+    #[test]
+    fn steer_step_bumps_revision_by_one_and_handles_pending_directive() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        let initial_rev = engine.run().step("plan").unwrap().revision;
+        assert_eq!(initial_rev, 1);
+        assert_eq!(engine.run().step("plan").unwrap().pending_directive, None);
+
+        // Steer plan step with a directive
+        let new_rev = engine
+            .steer_step("plan", "Redo plan with focus on telemetry")
+            .unwrap();
+        assert_eq!(new_rev, 2);
+        assert_eq!(engine.run().step("plan").unwrap().revision, 2);
+        assert_eq!(
+            engine.run().step("plan").unwrap().pending_directive.as_deref(),
+            Some("Redo plan with focus on telemetry")
+        );
+
+        // Context without explicit directive consumes pending_directive
+        let ctx = engine.build_verbatim_context("plan", None).unwrap();
+        assert!(ctx.contains("## Boss / User Directive\nRedo plan with focus on telemetry"));
+
+        // Context with explicit directive override takes precedence
+        let ctx_override = engine
+            .build_verbatim_context("plan", Some("Explicit override directive"))
+            .unwrap();
+        assert!(ctx_override.contains("## Boss / User Directive\nExplicit override directive"));
+        assert!(!ctx_override.contains("Redo plan with focus on telemetry"));
+
+        // Complete the step and ensure pending_directive is cleared
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "Telemetry plan v2".into(), None, None)
+            .unwrap();
+        assert_eq!(engine.run().step("plan").unwrap().pending_directive, None);
     }
 }

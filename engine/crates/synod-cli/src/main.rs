@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use synod_core::{
-    BotTurn, RoleKind, RunnerKind, SqliteStore, StepNode, StepStatus, VerifierReport,
+    BotTurn, RoleKind, RunnerKind, SqliteStore, StepNode, StepStatus, SynodError, VerifierReport,
     WorkflowEngine, WorkflowRun,
 };
 
@@ -119,8 +119,10 @@ enum Commands {
 
     /// Show detailed step output, diff, and verification logs.
     Show {
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
         #[arg(long, visible_alias = "step-id")]
-        step: String,
+        step: Option<String>,
         #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
         #[arg(long)]
@@ -143,8 +145,11 @@ enum Commands {
 
     /// Print the verbatim context prompt for a step without executing it.
     Prompt {
-        step_id: String,
-        #[arg(long)]
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: Option<String>,
+        #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
         #[arg(long)]
         directive: Option<String>,
@@ -168,20 +173,25 @@ enum Commands {
 
     /// Explicitly approve a step in NeedsApproval, promoting downstream Pending steps to Ready.
     Approve {
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: Option<String>,
         #[arg(long, visible_alias = "run-id")]
         run: Option<String>,
-        #[arg(long, visible_alias = "step-id")]
-        step: String,
         #[arg(long)]
         json: bool,
     },
 
     /// Trigger the In-Place Bug Fix Protocol on a step, marking downstream steps Stale.
     Fix {
-        step_id: String,
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: Option<String>,
         #[arg(long)]
         reason: String,
-        #[arg(long)]
+        #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
         #[arg(long)]
         json: bool,
@@ -189,10 +199,13 @@ enum Commands {
 
     /// Direct user steering: increment step revision and mark downstream steps Stale.
     Steer {
-        step_id: String,
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: Option<String>,
         #[arg(long)]
         directive: String,
-        #[arg(long)]
+        #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
         #[arg(long)]
         json: bool,
@@ -200,8 +213,11 @@ enum Commands {
 
     /// Roll back workspace files to the git snapshot captured before a step ran.
     Rollback {
-        step_id: String,
-        #[arg(long)]
+        #[arg(value_name = "STEP_ID")]
+        step_id: Option<String>,
+        #[arg(long, visible_alias = "step-id")]
+        step: Option<String>,
+        #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
     },
 }
@@ -301,11 +317,19 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Show { step, run_id, json } => {
+        Commands::Show {
+            step_id,
+            step,
+            run_id,
+            json,
+        } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let run = load_target_run(&store, run_id.as_deref())?;
             let node = run
-                .step(&step)
-                .ok_or_else(|| format!("step '{step}' not found in run {}", run.id))?;
+                .step(&target_step_id)
+                .ok_or_else(|| format!("step '{target_step_id}' not found in run {}", run.id))?;
 
             if json {
                 println!("{}", serde_json::to_string_pretty(node)?);
@@ -380,12 +404,16 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
         Commands::Prompt {
             step_id,
+            step,
             run_id,
             directive,
         } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let run = load_target_run(&store, run_id.as_deref())?;
             let engine = WorkflowEngine::from_existing(run)?;
-            let prompt = engine.build_verbatim_context(&step_id, directive.as_deref())?;
+            let prompt = engine.build_verbatim_context(&target_step_id, directive.as_deref())?;
             println!("{prompt}");
         }
 
@@ -440,30 +468,42 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Approve { run, step, json } => {
+        Commands::Approve {
+            step_id,
+            step,
+            run,
+            json,
+        } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let target_run = load_target_run(&store, run.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(target_run)?;
-            engine.approve_step(&step)?;
+            engine.approve_step(&target_step_id)?;
             let updated = engine.into_run();
             store.save_run(&updated)?;
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&updated)?);
             } else {
-                println!("Approved step `{step}`; downstream steps promoted if ready.");
+                println!("Approved step `{target_step_id}`; downstream steps promoted if ready.");
                 print_status(&updated);
             }
         }
 
         Commands::Fix {
             step_id,
+            step,
             reason,
             run_id,
             json,
         } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let run = load_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
-            let res = engine.request_bug_fix(&step_id, &reason);
+            let res = engine.request_bug_fix(&target_step_id, &reason);
             let updated = engine.into_run();
             store.save_run(&updated)?;
 
@@ -473,7 +513,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&updated)?);
                     } else {
                         println!(
-                            "Queued in-place bug fix for `{step_id}` (retry {attempt}); downstream steps marked stale."
+                            "Queued in-place bug fix for `{target_step_id}` (retry {attempt}); downstream steps marked stale."
                         );
                         print_status(&updated);
                     }
@@ -489,13 +529,17 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
         Commands::Steer {
             step_id,
+            step,
             directive,
             run_id,
             json,
         } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let run = load_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
-            let rev = engine.steer_step(&step_id, &directive)?;
+            let rev = engine.steer_step(&target_step_id, &directive)?;
             let updated = engine.into_run();
             store.save_run(&updated)?;
 
@@ -503,26 +547,33 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&updated)?);
             } else {
                 println!(
-                    "Steered `{step_id}` to revision {rev}; downstream steps marked stale. Run `synod run --step {step_id} --directive ...` next."
+                    "Steered `{target_step_id}` to revision {rev}; downstream steps marked stale. Run `synod run --step {target_step_id}` next."
                 );
                 print_status(&updated);
             }
         }
 
-        Commands::Rollback { step_id, run_id } => {
+        Commands::Rollback {
+            step_id,
+            step,
+            run_id,
+        } => {
+            let target_step_id = step
+                .or(step_id)
+                .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
             let run = load_target_run(&store, run_id.as_deref())?;
-            let step = run
-                .step(&step_id)
-                .ok_or_else(|| format!("step '{step_id}' not found"))?;
-            let snap_json = step
+            let step_node = run
+                .step(&target_step_id)
+                .ok_or_else(|| format!("step '{target_step_id}' not found"))?;
+            let snap_json = step_node
                 .last_snapshot
                 .as_deref()
-                .ok_or_else(|| format!("step '{step_id}' has no recorded git snapshot"))?;
+                .ok_or_else(|| format!("step '{target_step_id}' has no recorded git snapshot"))?;
             let snapshot: GitSnapshot = serde_json::from_str(snap_json)?;
             rollback_git_snapshot(Path::new(&run.repo_path), &snapshot)?;
             println!(
                 "Rolled back '{}' to snapshot captured before step `{}`.",
-                run.repo_path, step_id
+                run.repo_path, target_step_id
             );
         }
     }
@@ -538,10 +589,25 @@ fn execute_single_step(
     handoff_file: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let repo_path = PathBuf::from(&engine.run().repo_path);
-    let step_snapshot_needed = engine
-        .run()
-        .step(step_id)
-        .is_some_and(|s| s.role.is_write_capable());
+    let (step_snapshot_needed, effective_directive) = {
+        let target_step = engine
+            .run()
+            .step(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+        let eff = directive
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                target_step
+                    .pending_directive
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string)
+            });
+        (target_step.role.is_write_capable(), eff)
+    };
 
     let snapshot = if step_snapshot_needed {
         Some(create_git_snapshot(&repo_path, &format!("synod-{step_id}"))?)
@@ -550,7 +616,7 @@ fn execute_single_step(
     };
     let snapshot_json = snapshot.as_ref().map(serde_json::to_string).transpose()?;
 
-    let mut prompt = engine.build_verbatim_context(step_id, directive)?;
+    let mut prompt = engine.build_verbatim_context(step_id, effective_directive.as_deref())?;
 
     engine.start_step(step_id, snapshot_json.clone())?;
     store.save_run(engine.run())?;
@@ -628,7 +694,7 @@ fn execute_single_step(
         );
         turn.model = effective_model;
         turn.session_id = runner_out.session_id;
-        turn.boss_directive = directive.map(str::to_string);
+        turn.boss_directive = effective_directive.clone();
         turn.git_snapshot = snapshot_json;
         turn.git_diff = if live_diff.trim().is_empty() {
             None
@@ -678,7 +744,7 @@ fn execute_single_step(
         );
         turn.model = effective_model;
         turn.session_id = runner_out.session_id;
-        turn.boss_directive = directive.map(str::to_string);
+        turn.boss_directive = effective_directive.clone();
         turn.git_snapshot = snapshot_json;
         turn.git_diff = diff;
         turn.passed = Some(true);

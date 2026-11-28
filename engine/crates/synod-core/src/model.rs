@@ -195,6 +195,7 @@ pub struct StepNode {
     pub last_diff: Option<String>,
     pub last_verifier_log: Option<String>,
     pub last_verifier_exit_code: Option<i32>,
+    pub pending_directive: Option<String>,
 }
 
 impl StepNode {
@@ -227,6 +228,7 @@ impl StepNode {
             last_diff: None,
             last_verifier_log: None,
             last_verifier_exit_code: None,
+            pending_directive: None,
         }
     }
 
