@@ -265,6 +265,8 @@ pub fn run_shell_verify(repo_path: &Path, command: &str) -> Result<ShellCheckRes
         .arg("-c")
         .arg(command)
         .current_dir(repo_path)
+        .env("NO_COLOR", "1")
+        .env("CI", "1")
         .output()?;
     let duration_ms = start.elapsed().as_millis();
 
@@ -588,6 +590,15 @@ mod tests {
         let fail = run_shell_verify(dir.path(), "echo boom >&2 && exit 42").unwrap();
         assert_eq!(fail.exit_code, 42);
         assert!(fail.stderr.contains("boom"));
+    }
+
+    #[test]
+    fn shell_verify_sets_no_color_and_ci() {
+        let dir = tempdir().unwrap();
+        let res = run_shell_verify(dir.path(), "echo NO_COLOR=$NO_COLOR CI=$CI").unwrap();
+        assert_eq!(res.exit_code, 0);
+        assert!(res.stdout.contains("NO_COLOR=1"));
+        assert!(res.stdout.contains("CI=1"));
     }
 
     #[test]

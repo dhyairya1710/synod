@@ -283,7 +283,13 @@ impl WorkflowEngine {
     /// Evaluates a `VerifierReport` against a step in `NeedsVerification` or `Running`.
     /// Deterministic exit codes always override verbal LLM approvals.
     /// When passed, moves target step(s) into `NeedsApproval`.
-    pub fn submit_verification(&mut self, step_id: &str, report: VerifierReport) -> Result<bool> {
+    /// Also persists the verifier turn's session_id and output onto the verify StepNode.
+    pub fn submit_verification(
+        &mut self,
+        step_id: &str,
+        report: VerifierReport,
+        session_id: Option<String>,
+    ) -> Result<bool> {
         let step = self
             .run
             .step(step_id)
@@ -319,6 +325,10 @@ impl WorkflowEngine {
         };
 
         let step = self.run.step_mut(step_id).expect("checked above");
+        step.last_output = Some(report.notes.clone());
+        if session_id.is_some() {
+            step.session_id = session_id;
+        }
         step.last_verifier_log = Some(formatted_log.clone());
         step.last_verifier_exit_code = exit_code;
 
@@ -917,6 +927,7 @@ mod tests {
                     llm_verdict_passed: true, // LLM hallucinated pass, exit code must win!
                     notes: "Looks fine to me".into(),
                 },
+                None,
             )
             .unwrap();
         assert!(!passed);
@@ -974,10 +985,19 @@ mod tests {
                     llm_verdict_passed: true,
                     notes: "All checks passed".into(),
                 },
+                Some("sess-v1".into()),
             )
             .unwrap();
         assert!(passed);
         assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Approved);
+        assert_eq!(
+            engine.run().step("verify").unwrap().last_output.as_deref(),
+            Some("All checks passed")
+        );
+        assert_eq!(
+            engine.run().step("verify").unwrap().session_id.as_deref(),
+            Some("sess-v1")
+        );
         assert_eq!(
             engine.run().step("implement").unwrap().status,
             StepStatus::NeedsApproval
@@ -1051,8 +1071,51 @@ mod tests {
                     llm_verdict_passed: true,
                     notes: "Skipped tests".into(),
                 },
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, SynodError::VerifierRequired { .. }));
+    }
+
+    #[test]
+    fn submit_verification_persists_session_id_and_output_on_verify_step() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "plan".into(), None, None)
+            .unwrap();
+        engine.approve_step("plan").unwrap();
+
+        engine.start_step("implement", None).unwrap();
+        engine
+            .complete_worker_step("implement", "code".into(), None, Some("sess-impl".into()))
+            .unwrap();
+
+        engine.start_step("verify", None).unwrap();
+        let report = VerifierReport {
+            command: Some("cargo test".into()),
+            exit_code: Some(0),
+            log: "test ok".into(),
+            llm_verdict_passed: true,
+            notes: "Verifier notes and review output".into(),
+        };
+        let passed = engine
+            .submit_verification("verify", report, Some("sess-verify-123".into()))
+            .unwrap();
+        assert!(passed);
+
+        let verify_step = engine.run().step("verify").unwrap();
+        assert_eq!(
+            verify_step.last_output.as_deref(),
+            Some("Verifier notes and review output")
+        );
+        assert_eq!(
+            verify_step.session_id.as_deref(),
+            Some("sess-verify-123")
+        );
+        assert_eq!(verify_step.status, StepStatus::Approved);
+
+        let implement_step = engine.run().step("implement").unwrap();
+        assert_eq!(implement_step.status, StepStatus::NeedsApproval);
     }
 }

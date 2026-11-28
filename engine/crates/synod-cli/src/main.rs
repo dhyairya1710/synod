@@ -14,11 +14,43 @@ use crate::runner::{
     rollback_git_snapshot, run_codex_turn, run_manual_handoff, run_shell_verify,
 };
 
+fn default_db_path() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return PathBuf::from(xdg).join("synod").join("synod.db");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("synod")
+            .join("synod.db");
+    }
+    PathBuf::from(".synod").join("synod.db")
+}
+
+fn ensure_db_parent_dir(db_path: &Path) -> Result<(), std::io::Error> {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "synod", version, about = "SYNOD local-first AI workflow runner")]
 struct Cli {
     /// Path to the SQLite state database.
-    #[arg(long, global = true, default_value = ".synod/synod.db")]
+    #[arg(long, global = true, default_value_os_t = default_db_path())]
     db: PathBuf,
 
     #[command(subcommand)]
@@ -80,6 +112,16 @@ enum Commands {
     /// Show current workflow DAG status.
     Status {
         #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show detailed step output, diff, and verification logs.
+    Show {
+        #[arg(long, visible_alias = "step-id")]
+        step: String,
+        #[arg(long, visible_alias = "run")]
         run_id: Option<String>,
         #[arg(long)]
         json: bool,
@@ -176,6 +218,7 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    ensure_db_parent_dir(&cli.db)?;
     let mut store = SqliteStore::open(&cli.db)?;
 
     match cli.command {
@@ -258,6 +301,36 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        Commands::Show { step, run_id, json } => {
+            let run = load_target_run(&store, run_id.as_deref())?;
+            let node = run
+                .step(&step)
+                .ok_or_else(|| format!("step '{step}' not found in run {}", run.id))?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(node)?);
+            } else {
+                println!("Step: {}", node.id);
+                println!("Status: {}", node.status);
+                println!("Revision: {}", node.revision);
+                if let Some(ref out) = node.last_output {
+                    println!("\n--- Output ---\n{}", out.trim_end());
+                } else {
+                    println!("\n--- Output ---\n(no output recorded)");
+                }
+                if let Some(ref diff) = node.last_diff
+                    && !diff.trim().is_empty()
+                {
+                    println!("\n--- Git Diff ---\n{}", diff.trim_end());
+                }
+                if let Some(ref log) = node.last_verifier_log
+                    && !log.trim().is_empty()
+                {
+                    println!("\n--- Verifier Log ---\n{}", log.trim_end());
+                }
+            }
+        }
+
         Commands::Runs { json } => {
             let runs = store.list_runs()?;
             if json {
@@ -326,6 +399,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let run = load_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
+            let mut executed_step_ids = Vec::new();
 
             loop {
                 let target_id = if let Some(ref specific) = step {
@@ -346,6 +420,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     handoff_file.as_deref(),
                 )?;
 
+                executed_step_ids.push(target_id);
+
                 if !auto || step.is_some() || engine.is_complete() || engine.has_blocked() {
                     break;
                 }
@@ -355,6 +431,11 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&final_run)?);
             } else {
+                for id in &executed_step_ids {
+                    if let Some(s) = final_run.step(id) {
+                        print_step_output(s);
+                    }
+                }
                 print_status(&final_run);
             }
         }
@@ -534,7 +615,7 @@ fn execute_single_step(
             notes: runner_out.text.clone(),
         };
 
-        let passed = engine.submit_verification(step_id, report.clone())?;
+        let passed = engine.submit_verification(step_id, report.clone(), runner_out.session_id.clone())?;
         let mut turn = BotTurn::new(
             run_id,
             step_id,
@@ -645,6 +726,30 @@ fn load_target_run(
 
 fn fs_canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn print_step_output(step: &StepNode) {
+    println!("\n=== Step `{}` Output (rev {}) ===", step.id, step.revision);
+    if step.role == RoleKind::Verifier {
+        if let Some(code) = step.last_verifier_exit_code {
+            let verdict = if code == 0 { "PASS" } else { "FAIL" };
+            println!("Shell Exit Code: {code} | Verdict: {verdict}");
+        }
+        if let Some(ref log) = step.last_verifier_log
+            && !log.trim().is_empty()
+        {
+            println!("--- Verification Log ---\n{}", log.trim_end());
+        }
+    }
+    if let Some(ref out) = step.last_output {
+        if step.role == RoleKind::Verifier {
+            println!("--- Verifier Notes ---");
+        }
+        println!("{}", out.trim_end());
+    } else {
+        println!("(no output recorded)");
+    }
+    println!("==================================================\n");
 }
 
 fn print_status(run: &WorkflowRun) {
