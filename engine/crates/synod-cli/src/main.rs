@@ -570,11 +570,17 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .as_deref()
                 .ok_or_else(|| format!("step '{target_step_id}' has no recorded git snapshot"))?;
             let snapshot: GitSnapshot = serde_json::from_str(snap_json)?;
-            rollback_git_snapshot(Path::new(&run.repo_path), &snapshot)?;
+            let repo_path = run.repo_path.clone();
+            let mut engine = WorkflowEngine::from_existing(run)?;
+            rollback_git_snapshot(Path::new(&repo_path), &snapshot)?;
+            engine.rollback_step(&target_step_id)?;
+            let updated = engine.into_run();
+            store.save_run(&updated)?;
             println!(
-                "Rolled back '{}' to snapshot captured before step `{}`.",
-                run.repo_path, target_step_id
+                "Rolled back '{}' to snapshot captured before step `{}`; reset `{}` to Ready.",
+                repo_path, target_step_id, target_step_id
             );
+            print_status(&updated);
         }
     }
 
@@ -794,37 +800,74 @@ fn fs_canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn print_step_output(step: &StepNode) {
-    println!("\n=== Step `{}` Output (rev {}) ===", step.id, step.revision);
+fn verifier_verdict_label(status: &StepStatus) -> &'static str {
+    match status {
+        StepStatus::Approved | StepStatus::NeedsApproval => "PASS",
+        StepStatus::Failed(_) | StepStatus::Blocked(_) => "FAIL",
+        _ => "UNKNOWN",
+    }
+}
+
+fn format_step_output(step: &StepNode) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "\n=== Step `{}` Output (rev {}) ===\n",
+        step.id, step.revision
+    ));
     if step.role == RoleKind::Verifier {
+        let verdict = verifier_verdict_label(&step.status);
         if let Some(code) = step.last_verifier_exit_code {
-            let verdict = if code == 0 { "PASS" } else { "FAIL" };
-            println!("Shell Exit Code: {code} | Verdict: {verdict}");
+            out.push_str(&format!("Shell Exit Code: {code} | Verdict: {verdict}\n"));
+        } else {
+            out.push_str(&format!("Verdict: {verdict}\n"));
         }
         if let Some(ref log) = step.last_verifier_log
             && !log.trim().is_empty()
         {
-            println!("--- Verification Log ---\n{}", log.trim_end());
+            out.push_str(&format!("--- Verification Log ---\n{}\n", log.trim_end()));
         }
     }
-    if let Some(ref out) = step.last_output {
+    if let Some(ref text) = step.last_output {
         if step.role == RoleKind::Verifier {
-            println!("--- Verifier Notes ---");
+            out.push_str("--- Verifier Notes ---\n");
         }
-        println!("{}", out.trim_end());
+        out.push_str(&format!("{}\n", text.trim_end()));
     } else {
-        println!("(no output recorded)");
+        out.push_str("(no output recorded)\n");
     }
-    println!("==================================================\n");
+    out.push_str("==================================================\n");
+    out
 }
 
-fn print_status(run: &WorkflowRun) {
-    println!("Run: {} | Goal: {}", run.id, run.goal);
-    println!(
-        "Repo: {} | Default: {} | Max Concurrency: {}",
+fn print_step_output(step: &StepNode) {
+    print!("{}", format_step_output(step));
+}
+
+fn format_failed_status_label(step_id: &str, reason: &str) -> String {
+    let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_LEN: usize = 80;
+    let prefix = "failed: ";
+    if prefix.len() + collapsed.chars().count() <= MAX_LEN {
+        return format!("{prefix}{collapsed}");
+    }
+
+    let suffix = format!("... (run 'synod show --step {step_id}')");
+    let budget = MAX_LEN
+        .saturating_sub(prefix.len() + suffix.chars().count())
+        .max(12);
+    let snippet: String = collapsed.chars().take(budget).collect();
+    let snippet = snippet.trim_end();
+    format!("{prefix}{snippet}{suffix}")
+}
+
+fn format_status(run: &WorkflowRun) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Run: {} | Goal: {}\n", run.id, run.goal));
+    out.push_str(&format!(
+        "Repo: {} | Default: {} | Max Concurrency: {}\n",
         run.repo_path, run.default_runner, run.max_concurrency
-    );
-    println!("Steps:");
+    ));
+    out.push_str("Steps:\n");
     for step in &run.steps {
         let deps = if step.depends_on.is_empty() {
             "-".to_string()
@@ -832,12 +875,15 @@ fn print_status(run: &WorkflowRun) {
             step.depends_on.join(",")
         };
         let status_label = match &step.status {
-            StepStatus::Blocked(r) => format!("blocked: {r}"),
-            StepStatus::Failed(r) => format!("failed: {r}"),
+            StepStatus::Blocked(r) => {
+                let collapsed = r.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("blocked: {collapsed}")
+            }
+            StepStatus::Failed(r) => format_failed_status_label(&step.id, r),
             other => other.to_string(),
         };
-        println!(
-            "  - {:<12} [{}] role={:<11} rev={} retries={}/{} deps=[{}]",
+        out.push_str(&format!(
+            "  - {:<12} [{}] role={:<11} rev={} retries={}/{} deps=[{}]\n",
             step.id,
             status_label,
             step.role,
@@ -845,8 +891,82 @@ fn print_status(run: &WorkflowRun) {
             step.retry_count,
             step.max_retries,
             deps
-        );
+        ));
     }
+    out
+}
+
+fn print_status(run: &WorkflowRun) {
+    print!("{}", format_status(run));
 }
 
 use crate::runner::ShellCheckResult;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_step_output_derives_verdict_from_step_status_not_exit_code() {
+        let mut step = StepNode::new(
+            "verify",
+            "Verify",
+            RoleKind::Verifier,
+            RunnerKind::CodexCli,
+            "Verify changes",
+        );
+        step.last_verifier_exit_code = Some(0);
+        step.last_output = Some("LLM rejected diff".into());
+        step.status = StepStatus::Failed("LLM rejected diff".into());
+
+        let failed_banner = format_step_output(&step);
+        assert!(failed_banner.contains("Shell Exit Code: 0 | Verdict: FAIL"));
+        assert!(!failed_banner.contains("Verdict: PASS"));
+
+        step.status = StepStatus::Approved;
+        let passed_banner = format_step_output(&step);
+        assert!(passed_banner.contains("Shell Exit Code: 0 | Verdict: PASS"));
+        assert!(!passed_banner.contains("Verdict: FAIL"));
+    }
+
+    #[test]
+    fn status_table_collapses_newlines_and_truncates_failed_summary() {
+        let mut verify = StepNode::new(
+            "verify",
+            "Verify",
+            RoleKind::Verifier,
+            RunnerKind::CodexCli,
+            "Verify",
+        );
+        verify.status = StepStatus::Failed(
+            "Verifier rejected changes:\nLine 1: something failed\nLine 2: many more details explaining what went wrong across multiple lines"
+                .into(),
+        );
+
+        let run = WorkflowRun::new(
+            "Goal",
+            "/tmp/repo",
+            RunnerKind::CodexCli,
+            None,
+            1,
+            vec![verify],
+        );
+
+        let table = format_status(&run);
+        let verify_line = table
+            .lines()
+            .find(|line| line.contains("verify"))
+            .expect("verify line present");
+
+        assert!(verify_line.contains("[failed: "));
+        assert!(verify_line.contains("... (run 'synod show --step verify')"));
+        assert!(!verify_line.contains('\n'));
+        assert!(verify_line.contains("role=verifier"));
+
+        // Ensure the bracketed status label stays compact (~80 chars)
+        let start = verify_line.find('[').unwrap() + 1;
+        let end = verify_line.find(']').unwrap();
+        let label_len = verify_line[start..end].chars().count();
+        assert!(label_len <= 80, "label_len was {label_len}: {}", &verify_line[start..end]);
+    }
+}

@@ -489,6 +489,33 @@ impl WorkflowEngine {
         Ok(revision)
     }
 
+    /// Synchronizes state after restoring a git snapshot for `step_id`.
+    /// Resets the step to `Ready`, clears `last_diff`, and invalidates downstream steps.
+    pub fn rollback_step(&mut self, step_id: &str) -> Result<()> {
+        let active: Vec<String> = self
+            .run
+            .steps
+            .iter()
+            .filter(|s| s.status.is_running())
+            .map(|s| s.id.clone())
+            .collect();
+        if !active.is_empty() {
+            return Err(SynodError::ActiveStepsRunning(active));
+        }
+
+        let step = self
+            .run
+            .step_mut(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        step.status = StepStatus::Ready;
+        step.last_diff = None;
+
+        self.mark_downstream_stale(step_id);
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
     /// Appends a completed turn record to the workflow history.
     pub fn record_turn(&mut self, turn: BotTurn) -> Result<()> {
         if self.run.step(&turn.step_id).is_none() {
@@ -630,6 +657,16 @@ impl WorkflowEngine {
                 "## Verbatim Verifier Error Log\n{}",
                 verifier_blocks.join("\n\n")
             ));
+        }
+
+        if step.role == RoleKind::Verifier {
+            sections.push(
+                "## Verification Rules\n\
+                 - The `Deterministic Shell Check` supplied by Synod is the authoritative test/verification run.\n\
+                 - Do NOT fail a valid diff over minor command-invocation aliases (e.g. `npx vitest run` vs `./node_modules/.bin/vitest run`) or extra optional manual checks mentioned in the plan.\n\
+                 - Base your verdict on code correctness against the workflow goal/approved plan and the authoritative `Deterministic Shell Check` output."
+                    .to_string(),
+            );
         }
 
         let effective_directive = boss_directive
@@ -1172,5 +1209,89 @@ mod tests {
             .complete_worker_step("plan", "Telemetry plan v2".into(), None, None)
             .unwrap();
         assert_eq!(engine.run().step("plan").unwrap().pending_directive, None);
+    }
+
+    #[test]
+    fn rollback_step_resets_to_ready_clears_diff_and_propagates_staleness() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+
+        // 1. Run plan (without running implement yet) and roll back plan:
+        //    downstream Pending steps stay Pending.
+        engine.start_step("plan", Some("snap-plan".into())).unwrap();
+        engine
+            .complete_worker_step("plan", "Plan v1".into(), Some("diff-plan".into()), None)
+            .unwrap();
+        assert_eq!(
+            engine.run().step("plan").unwrap().status,
+            StepStatus::NeedsApproval
+        );
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Pending
+        );
+
+        engine.rollback_step("plan").unwrap();
+        let plan_after = engine.run().step("plan").unwrap();
+        assert_eq!(plan_after.status, StepStatus::Ready);
+        assert_eq!(plan_after.last_diff, None);
+        assert_eq!(
+            engine.run().step("implement").unwrap().status,
+            StepStatus::Pending
+        );
+        assert_eq!(
+            engine.run().step("verify").unwrap().status,
+            StepStatus::Pending
+        );
+
+        // 2. Approve plan, complete implement (with diff), fail verify, then rollback implement:
+        //    implement resets to Ready, last_diff cleared, verify becomes Stale.
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "Plan v1".into(), None, None)
+            .unwrap();
+        engine.approve_step("plan").unwrap();
+
+        engine.start_step("implement", Some("snap-impl".into())).unwrap();
+        engine
+            .complete_worker_step(
+                "implement",
+                "Applied edit".into(),
+                Some("diff --git a/x b/x\n+bad".into()),
+                None,
+            )
+            .unwrap();
+        engine.start_step("verify", None).unwrap();
+        engine
+            .submit_verification(
+                "verify",
+                VerifierReport {
+                    command: Some("cargo test".into()),
+                    exit_code: Some(1),
+                    log: "FAILED".into(),
+                    llm_verdict_passed: false,
+                    notes: "Failed".into(),
+                },
+                None,
+            )
+            .unwrap();
+
+        engine.rollback_step("implement").unwrap();
+        let impl_after = engine.run().step("implement").unwrap();
+        assert_eq!(impl_after.status, StepStatus::Ready);
+        assert_eq!(impl_after.last_diff, None);
+        assert_eq!(engine.run().step("plan").unwrap().status, StepStatus::Approved);
+        assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Stale);
+    }
+
+    #[test]
+    fn verifier_prompt_marks_deterministic_shell_check_authoritative() {
+        let engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        let verify_prompt = engine.build_verbatim_context("verify", None).unwrap();
+        assert!(verify_prompt.contains("Deterministic Shell Check"));
+        assert!(verify_prompt.contains("authoritative"));
+        assert!(verify_prompt.contains("command-invocation aliases"));
+
+        let impl_prompt = engine.build_verbatim_context("implement", None).unwrap();
+        assert!(!impl_prompt.contains("## Verification Rules"));
     }
 }
