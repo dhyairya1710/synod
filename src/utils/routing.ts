@@ -1,11 +1,34 @@
 import type { Tool } from '../types';
 
+// The first matching specialty wins.
+const SPECIALTY_RULES = [
+  {
+    keywords: ['image', 'draw', 'generate a picture', 'photo', 'illustration'],
+    specialtyId: 'images'
+  },
+  {
+    keywords: ['code', 'script', 'debug', 'program', 'software', 'function'],
+    specialtyId: 'code'
+  },
+  {
+    keywords: ['write', 'essay', 'blog', 'article', 'document', 'draft'],
+    specialtyId: 'writing'
+  },
+  {
+    keywords: ['plan', 'think', 'reason', 'analyze', 'strategize'],
+    specialtyId: 'reasoning'
+  }
+];
+
 export function detectSpecialty(text: string): string {
   const lower = text.toLowerCase();
-  if (lower.includes('image') || lower.includes('draw') || lower.includes('generate a picture')) return 'images';
-  if (lower.includes('code') || lower.includes('script') || lower.includes('debug')) return 'code';
-  if (lower.includes('write') || lower.includes('essay') || lower.includes('blog')) return 'writing';
-  if (lower.includes('plan') || lower.includes('think') || lower.includes('reason')) return 'reasoning';
+
+  for (const rule of SPECIALTY_RULES) {
+    if (rule.keywords.some(keyword => lower.includes(keyword))) {
+      return rule.specialtyId;
+    }
+  }
+
   return 'write';
 }
 
