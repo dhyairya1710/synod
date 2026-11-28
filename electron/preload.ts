@@ -4,7 +4,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   checkTool: (command: string, isHttp: boolean) => ipcRenderer.invoke('check-tool', command, isHttp),
   executeTool: (command: string, isHttp: boolean, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-tool', command, isHttp, history),
-  executeCloudTool: (tool: any, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-cloud-tool', tool, history),
   executeAgentCommand: (command: string) => ipcRenderer.invoke('execute-agent-command', command),
   listWorkspaceFiles: (projectRoot?: string) => ipcRenderer.invoke('list-workspace-files', projectRoot),
   readWorkspaceFile: (filePath: string, projectRoot?: string) => ipcRenderer.invoke('read-workspace-file', filePath, projectRoot),

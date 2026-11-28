@@ -28,7 +28,6 @@ export interface IElectronAPI {
   platform: string;
   checkTool: (command: string, isHttp: boolean) => Promise<boolean>;
   executeTool: (command: string, isHttp: boolean, history: { role: string, content: string }[]) => Promise<string>;
-  executeCloudTool: (tool: any, history: { role: string, content: string }[]) => Promise<string>;
   streamTool: (tool: any, history: { role: string, content: string }[], reqId: string) => void;
   cancelStream: (reqId: string) => void;
   onStreamChunk: (callback: (reqId: string, chunk: string) => void) => void;
