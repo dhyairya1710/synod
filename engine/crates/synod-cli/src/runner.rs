@@ -279,6 +279,62 @@ pub fn run_shell_verify(repo_path: &Path, command: &str) -> Result<ShellCheckRes
     })
 }
 
+fn codex_sandbox_mode(role: &RoleKind) -> &'static str {
+    if role.is_read_only() {
+        "read-only"
+    } else {
+        "workspace-write"
+    }
+}
+
+/// Builds CLI arguments for `codex exec` / `codex exec resume`, ensuring
+/// resumed sessions preserve the role's sandbox permissions.
+pub fn build_codex_args(
+    repo_path: &Path,
+    role: &RoleKind,
+    model: Option<&str>,
+    session_id: Option<&str>,
+    last_msg_path: &Path,
+) -> Vec<std::ffi::OsString> {
+    let sandbox = codex_sandbox_mode(role);
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "exec".into(),
+        "-C".into(),
+        repo_path.as_os_str().to_os_string(),
+        "--sandbox".into(),
+        sandbox.into(),
+    ];
+
+    if let Some(sid) = session_id {
+        args.extend([
+            "resume".into(),
+            "--json".into(),
+            "-o".into(),
+            last_msg_path.as_os_str().to_os_string(),
+            "--skip-git-repo-check".into(),
+            "-c".into(),
+            format!("sandbox_mode=\"{sandbox}\"").into(),
+        ]);
+        if let Some(m) = model {
+            args.extend(["-m".into(), m.into()]);
+        }
+        args.extend([sid.into(), "-".into()]);
+    } else {
+        args.extend([
+            "--json".into(),
+            "-o".into(),
+            last_msg_path.as_os_str().to_os_string(),
+            "--skip-git-repo-check".into(),
+        ]);
+        if let Some(m) = model {
+            args.extend(["-m".into(), m.into()]);
+        }
+        args.push("-".into());
+    }
+
+    args
+}
+
 /// Executes a turn via `codex exec` or `codex exec resume` with role-appropriate sandboxing.
 pub fn run_codex_turn(
     config: &CodexConfig,
@@ -291,41 +347,11 @@ pub fn run_codex_turn(
     let last_msg_file = NamedTempFile::new()?;
     let last_msg_path = last_msg_file.path().to_path_buf();
 
+    let args = build_codex_args(repo_path, role, model, session_id, &last_msg_path);
     let mut cmd = Command::new(&config.binary);
-    if let Some(sid) = session_id {
-        cmd.current_dir(repo_path)
-            .arg("exec")
-            .arg("resume")
-            .arg("--json")
-            .arg("-o")
-            .arg(&last_msg_path)
-            .arg("--skip-git-repo-check");
-        if let Some(m) = model {
-            cmd.arg("-m").arg(m);
-        }
-        cmd.arg(sid).arg("-");
-    } else {
-        let sandbox = if role.is_read_only() {
-            "read-only"
-        } else {
-            "workspace-write"
-        };
-        cmd.arg("exec")
-            .arg("-C")
-            .arg(repo_path)
-            .arg("--sandbox")
-            .arg(sandbox)
-            .arg("--json")
-            .arg("-o")
-            .arg(&last_msg_path)
-            .arg("--skip-git-repo-check");
-        if let Some(m) = model {
-            cmd.arg("-m").arg(m);
-        }
-        cmd.arg("-");
-    }
-
-    cmd.stdin(Stdio::piped())
+    cmd.current_dir(repo_path)
+        .args(args)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -658,8 +684,48 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         let lines: Vec<&str> = logged.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("--sandbox read-only"));
-        assert!(lines[1].starts_with("exec resume "));
+        assert!(lines[1].contains("--sandbox workspace-write"));
+        assert!(lines[1].contains(" resume "));
         assert!(lines[1].contains("thread-abc-123"));
+    }
+
+    #[test]
+    fn codex_args_builder_keeps_writable_sandbox_on_resumed_implementer() {
+        let repo = Path::new("/tmp/repo");
+        let out = Path::new("/tmp/out.txt");
+
+        let impl_resumed: Vec<String> = build_codex_args(
+            repo,
+            &RoleKind::Implementer,
+            Some("gpt-5.4"),
+            Some("sess-123"),
+            out,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+
+        let resume_pos = impl_resumed.iter().position(|a| a == "resume").unwrap();
+        let sandbox_pos = impl_resumed.iter().position(|a| a == "--sandbox").unwrap();
+        assert!(sandbox_pos < resume_pos);
+        assert_eq!(impl_resumed[sandbox_pos + 1], "workspace-write");
+        assert!(impl_resumed.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
+        assert!(impl_resumed.contains(&"sess-123".to_string()));
+
+        let verifier_resumed: Vec<String> = build_codex_args(
+            repo,
+            &RoleKind::Verifier,
+            Some("gpt-5.4"),
+            Some("sess-456"),
+            out,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+
+        let v_sandbox_pos = verifier_resumed.iter().position(|a| a == "--sandbox").unwrap();
+        assert_eq!(verifier_resumed[v_sandbox_pos + 1], "read-only");
+        assert!(verifier_resumed.contains(&"sandbox_mode=\"read-only\"".to_string()));
     }
 
     #[test]

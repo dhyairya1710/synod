@@ -263,9 +263,7 @@ impl WorkflowEngine {
         }
 
         step.last_output = Some(output);
-        if diff.is_some() {
-            step.last_diff = diff;
-        }
+        step.last_diff = diff.filter(|d| !d.trim().is_empty());
         if session_id.is_some() {
             step.session_id = session_id;
         }
@@ -476,6 +474,8 @@ impl WorkflowEngine {
         let step = self.run.step_mut(step_id).expect("checked above");
         step.revision += 1;
         step.status = StepStatus::Ready;
+        step.last_diff = None;
+        step.last_snapshot = None;
         let trimmed = directive.trim();
         step.pending_directive = if trimmed.is_empty() {
             None
@@ -610,15 +610,21 @@ impl WorkflowEngine {
             ));
         }
         for dep_id in &step.depends_on {
-            if let Some(dep) = self.run.step(dep_id)
-                && let Some(diff) = &dep.last_diff
-                && !diff.trim().is_empty()
-            {
-                diff_blocks.push(format!(
-                    "### Upstream Step `{}` Diff\n```diff\n{}\n```",
-                    dep.id,
-                    diff.trim_end()
-                ));
+            if let Some(dep) = self.run.step(dep_id) {
+                if let Some(diff) = &dep.last_diff
+                    && !diff.trim().is_empty()
+                {
+                    diff_blocks.push(format!(
+                        "### Upstream Step `{}` Diff\n```diff\n{}\n```",
+                        dep.id,
+                        diff.trim_end()
+                    ));
+                } else if step.role == RoleKind::Verifier && dep.role.is_write_capable() {
+                    diff_blocks.push(format!(
+                        "### Upstream Step `{}` Diff\n(empty diff — no files were modified in the workspace)",
+                        dep.id
+                    ));
+                }
             }
         }
         if !diff_blocks.is_empty() {
@@ -1293,5 +1299,66 @@ mod tests {
 
         let impl_prompt = engine.build_verbatim_context("implement", None).unwrap();
         assert!(!impl_prompt.contains("## Verification Rules"));
+    }
+
+    #[test]
+    fn steer_and_complete_prevent_stale_ghost_diffs() {
+        let mut engine = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        engine.start_step("plan", None).unwrap();
+        engine
+            .complete_worker_step("plan", "Plan v1".into(), None, None)
+            .unwrap();
+        engine.approve_step("plan").unwrap();
+
+        // 1. First implement run captures a diff and snapshot
+        engine.start_step("implement", Some("snap-v1".into())).unwrap();
+        engine
+            .complete_worker_step(
+                "implement",
+                "Applied edit v1".into(),
+                Some("diff --git a/x b/x\n+v1".into()),
+                None,
+            )
+            .unwrap();
+        assert!(engine.run().step("implement").unwrap().last_diff.is_some());
+        assert!(
+            engine
+                .run()
+                .step("implement")
+                .unwrap()
+                .last_snapshot
+                .is_some()
+        );
+
+        // 2. Steer implement clears last_diff and last_snapshot
+        engine.steer_step("implement", "Revert and try clean approach").unwrap();
+        assert_eq!(engine.run().step("implement").unwrap().last_diff, None);
+        assert_eq!(engine.run().step("implement").unwrap().last_snapshot, None);
+
+        // 3. Also test complete_worker_step overwriting a pre-existing Some(diff) with None
+        engine.start_step("implement", Some("snap-v2".into())).unwrap();
+        engine
+            .complete_worker_step(
+                "implement",
+                "Applied edit v2".into(),
+                Some("diff --git a/x b/x\n+v2".into()),
+                None,
+            )
+            .unwrap();
+        assert!(engine.run().step("implement").unwrap().last_diff.is_some());
+
+        // Trigger bug fix (which does not clear last_diff on its own), then complete with None diff
+        engine.request_bug_fix("implement", "retry").unwrap();
+        engine.start_step("implement", None).unwrap();
+        engine
+            .complete_worker_step("implement", "No edits made".into(), None, None)
+            .unwrap();
+        assert_eq!(engine.run().step("implement").unwrap().last_diff, None);
+
+        // 4. Verifier prompt explicitly states empty diff when upstream implementer modified no files
+        let verify_prompt = engine.build_verbatim_context("verify", None).unwrap();
+        assert!(verify_prompt.contains("### Upstream Step `implement` Diff"));
+        assert!(verify_prompt.contains("(empty diff — no files were modified in the workspace)"));
+        assert!(!verify_prompt.contains("+v2"));
     }
 }

@@ -647,7 +647,7 @@ fn execute_single_step(
         };
 
         let live_diff = capture_git_diff(&repo_path, None)?;
-        if !live_diff.trim().is_empty() && !prompt.contains("## Verbatim Git Diff") {
+        if !live_diff.trim().is_empty() && !prompt.contains("```diff") {
             prompt.push_str(&format!(
                 "\n\n## Verbatim Live Working Tree Diff\n```diff\n{}\n```",
                 live_diff.trim_end()
