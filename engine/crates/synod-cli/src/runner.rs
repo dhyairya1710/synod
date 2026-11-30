@@ -6,12 +6,13 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use synod_core::{RoleKind, StepNode};
+use synod_core::{RoleKind, StepNode, StreamKind};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, RunnerError>;
+pub type ChunkCallback<'a> = &'a mut dyn FnMut(StreamKind, &str);
 
 #[derive(Debug, Error)]
 pub enum RunnerError {
@@ -279,23 +280,99 @@ pub fn rollback_git_snapshot(repo_path: &Path, snapshot: &GitSnapshot) -> Result
     Ok(())
 }
 
+fn read_stream_lines<R: io::Read>(
+    reader: R,
+    stream: StreamKind,
+    tx: std::sync::mpsc::Sender<(StreamKind, String)>,
+) {
+    let mut buf_reader = io::BufReader::new(reader);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match buf_reader.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&raw).into_owned();
+                let _ = tx.send((stream, line));
+            }
+        }
+    }
+}
+
+fn spawn_and_stream(
+    mut cmd: Command,
+    stdin_bytes: Option<&[u8]>,
+    mut on_chunk: Option<ChunkCallback<'_>>,
+) -> Result<(std::process::ExitStatus, String, String)> {
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(bytes)?;
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel::<(StreamKind, String)>();
+
+    std::thread::scope(|scope| {
+        if let Some(out) = stdout {
+            let tx_out = tx.clone();
+            scope.spawn(move || read_stream_lines(out, StreamKind::Stdout, tx_out));
+        }
+        if let Some(err) = stderr {
+            let tx_err = tx.clone();
+            scope.spawn(move || read_stream_lines(err, StreamKind::Stderr, tx_err));
+        }
+        drop(tx);
+
+        let mut stdout_buf = String::new();
+        let mut stderr_buf = String::new();
+        while let Ok((stream, line)) = rx.recv() {
+            match stream {
+                StreamKind::Stdout => stdout_buf.push_str(&line),
+                StreamKind::Stderr => stderr_buf.push_str(&line),
+            }
+            if let Some(cb) = on_chunk.as_deref_mut() {
+                cb(stream, line.trim_end_matches(['\r', '\n']));
+            }
+        }
+
+        let status = child.wait()?;
+        Ok((status, stdout_buf, stderr_buf))
+    })
+}
+
 /// Runs a deterministic shell verification command inside `repo_path`.
-pub fn run_shell_verify(repo_path: &Path, command: &str) -> Result<ShellCheckResult> {
+pub fn run_shell_verify(
+    repo_path: &Path,
+    command: &str,
+    on_chunk: Option<ChunkCallback<'_>>,
+) -> Result<ShellCheckResult> {
     let start = Instant::now();
-    let output = Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(command)
         .current_dir(repo_path)
         .env("NO_COLOR", "1")
-        .env("CI", "1")
-        .output()?;
+        .env("CI", "1");
+
+    let (status, stdout, stderr) = spawn_and_stream(cmd, None, on_chunk)?;
     let duration_ms = start.elapsed().as_millis();
 
     Ok(ShellCheckResult {
         command: command.to_string(),
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
         duration_ms,
     })
 }
@@ -364,30 +441,21 @@ pub fn run_codex_turn(
     model: Option<&str>,
     session_id: Option<&str>,
     prompt: &str,
+    on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
     let last_msg_file = NamedTempFile::new()?;
     let last_msg_path = last_msg_file.path().to_path_buf();
 
     let args = build_codex_args(repo_path, role, model, session_id, &last_msg_path);
     let mut cmd = Command::new(&config.binary);
-    cmd.current_dir(repo_path)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.current_dir(repo_path).args(args);
 
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(prompt.as_bytes())?;
-    }
+    let (status, stdout_str, stderr_str) =
+        spawn_and_stream(cmd, Some(prompt.as_bytes()), on_chunk)?;
 
-    let output = child.wait_with_output()?;
-    let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
-
-    if !output.status.success() {
+    if !status.success() {
         return Err(RunnerError::CodexFailed {
-            exit_code: output.status.code(),
+            exit_code: status.code(),
             stderr: if stderr_str.trim().is_empty() {
                 stdout_str
             } else {
@@ -411,21 +479,23 @@ pub fn run_codex_turn(
     })
 }
 
-/// Builds non-interactive CLI arguments for `claude -p --output-format json`,
-/// enforcing role-appropriate read-only vs. workspace-write permissions across
-/// both fresh and resumed sessions without ever hanging on interactive prompts.
+/// Builds non-interactive CLI arguments for `claude -p`, enforcing role-appropriate
+/// read-only vs. workspace-write permissions across both fresh and resumed sessions
+/// without ever hanging on interactive prompts.
 pub fn build_claude_args(
     role: &RoleKind,
     model: Option<&str>,
     session_id: Option<&str>,
+    streaming: bool,
 ) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = vec![
-        "-p".into(),
-        "--output-format".into(),
-        "json".into(),
-        "--permission-prompts".into(),
-        "none".into(),
-    ];
+    let mut args: Vec<std::ffi::OsString> = vec!["-p".into(), "--output-format".into()];
+    if streaming {
+        args.push("stream-json".into());
+        args.push("--verbose".into());
+    } else {
+        args.push("json".into());
+    }
+    args.extend(["--permission-prompts".into(), "none".into()]);
 
     if role.is_read_only() {
         args.extend([
@@ -456,7 +526,7 @@ pub fn build_claude_args(
     args
 }
 
-/// Executes a turn via `claude -p --output-format json` with role-appropriate permission modes.
+/// Executes a turn via `claude -p` (`json` or `stream-json --verbose`) with role-appropriate permission modes.
 pub fn run_claude_turn(
     config: &ClaudeConfig,
     repo_path: &Path,
@@ -464,27 +534,19 @@ pub fn run_claude_turn(
     model: Option<&str>,
     session_id: Option<&str>,
     prompt: &str,
+    on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
-    let args = build_claude_args(role, model, session_id);
+    let streaming = on_chunk.is_some();
+    let args = build_claude_args(role, model, session_id, streaming);
     let mut cmd = Command::new(&config.binary);
-    cmd.current_dir(repo_path)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.current_dir(repo_path).args(args);
 
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(prompt.as_bytes())?;
-    }
-
-    let output = child.wait_with_output()?;
-    let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (status, stdout_str, stderr_str) =
+        spawn_and_stream(cmd, Some(prompt.as_bytes()), on_chunk)?;
 
     let (parsed_sid, parsed_text, raw_events, is_error) = parse_claude_json(&stdout_str);
 
-    if !output.status.success() || is_error {
+    if !status.success() || is_error {
         let err_detail = if !stderr_str.trim().is_empty() {
             stderr_str
         } else if let Some(t) = parsed_text {
@@ -493,7 +555,7 @@ pub fn run_claude_turn(
             stdout_str
         };
         return Err(RunnerError::ClaudeFailed {
-            exit_code: output.status.code(),
+            exit_code: status.code(),
             stderr: err_detail,
         });
     }
@@ -664,6 +726,7 @@ fn extract_claude_fields(
     val: &serde_json::Value,
     session_id: &mut Option<String>,
     result_text: &mut Option<String>,
+    saw_final_result: &mut bool,
     is_error: &mut bool,
 ) {
     if session_id.is_none()
@@ -676,7 +739,8 @@ fn extract_claude_fields(
     }
     if let Some(res) = val.get("result").and_then(|v| v.as_str()) {
         *result_text = Some(res.to_string());
-    } else if result_text.is_none()
+        *saw_final_result = true;
+    } else if !*saw_final_result
         && let Some(content) = val
             .get("message")
             .and_then(|m| m.get("content"))
@@ -693,8 +757,9 @@ fn extract_claude_fields(
     }
 }
 
-/// Parses Claude Code `--output-format json` stdout into `(session_id, text, raw_events, is_error)`,
-/// falling back cleanly to plain stdout when output is not structured JSON.
+/// Parses Claude Code `--output-format json` or `stream-json` stdout into
+/// `(session_id, text, raw_events, is_error)`, falling back cleanly to plain stdout
+/// when output is not structured JSON.
 pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<String>, bool) {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -703,6 +768,7 @@ pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<S
 
     let mut session_id = None;
     let mut result_text = None;
+    let mut saw_final_result = false;
     let mut is_error = false;
     let mut events = Vec::new();
 
@@ -710,12 +776,24 @@ pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<S
         match &val {
             serde_json::Value::Object(_) => {
                 events.push(trimmed.to_string());
-                extract_claude_fields(&val, &mut session_id, &mut result_text, &mut is_error);
+                extract_claude_fields(
+                    &val,
+                    &mut session_id,
+                    &mut result_text,
+                    &mut saw_final_result,
+                    &mut is_error,
+                );
             }
             serde_json::Value::Array(items) => {
                 for item in items {
                     events.push(item.to_string());
-                    extract_claude_fields(item, &mut session_id, &mut result_text, &mut is_error);
+                    extract_claude_fields(
+                        item,
+                        &mut session_id,
+                        &mut result_text,
+                        &mut saw_final_result,
+                        &mut is_error,
+                    );
                 }
             }
             _ => {}
@@ -726,7 +804,13 @@ pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<S
     for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
         events.push(line.to_string());
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
-            extract_claude_fields(&val, &mut session_id, &mut result_text, &mut is_error);
+            extract_claude_fields(
+                &val,
+                &mut session_id,
+                &mut result_text,
+                &mut saw_final_result,
+                &mut is_error,
+            );
         }
     }
 
@@ -802,11 +886,11 @@ mod tests {
     #[test]
     fn shell_verify_captures_real_exit_code() {
         let dir = tempdir().unwrap();
-        let ok = run_shell_verify(dir.path(), "echo hello && true").unwrap();
+        let ok = run_shell_verify(dir.path(), "echo hello && true", None).unwrap();
         assert_eq!(ok.exit_code, 0);
         assert!(ok.stdout.contains("hello"));
 
-        let fail = run_shell_verify(dir.path(), "echo boom >&2 && exit 42").unwrap();
+        let fail = run_shell_verify(dir.path(), "echo boom >&2 && exit 42", None).unwrap();
         assert_eq!(fail.exit_code, 42);
         assert!(fail.stderr.contains("boom"));
     }
@@ -814,7 +898,7 @@ mod tests {
     #[test]
     fn shell_verify_sets_no_color_and_ci() {
         let dir = tempdir().unwrap();
-        let res = run_shell_verify(dir.path(), "echo NO_COLOR=$NO_COLOR CI=$CI").unwrap();
+        let res = run_shell_verify(dir.path(), "echo NO_COLOR=$NO_COLOR CI=$CI", None).unwrap();
         assert_eq!(res.exit_code, 0);
         assert!(res.stdout.contains("NO_COLOR=1"));
         assert!(res.stdout.contains("CI=1"));
@@ -857,6 +941,7 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
             Some("gpt-5.4"),
             None,
             "Plan it",
+            None,
         )
         .unwrap();
         assert_eq!(res1.session_id.as_deref(), Some("thread-abc-123"));
@@ -869,6 +954,7 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
             Some("gpt-5.4"),
             res1.session_id.as_deref(),
             "Resume it",
+            None,
         )
         .unwrap();
         assert_eq!(res2.session_id.as_deref(), Some("thread-abc-123"));
@@ -947,7 +1033,8 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         };
 
         // 1. Fresh Planner (read-only)
-        let plan_fresh = to_strings(build_claude_args(&RoleKind::Planner, Some("sonnet"), None));
+        let plan_fresh =
+            to_strings(build_claude_args(&RoleKind::Planner, Some("sonnet"), None, false));
         assert!(plan_fresh.contains(&"-p".to_string()));
         assert!(plan_fresh.windows(2).any(|w| w == ["--output-format", "json"]));
         assert!(plan_fresh.windows(2).any(|w| w == ["--permission-prompts", "none"]));
@@ -956,18 +1043,30 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         assert!(plan_fresh.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(!plan_fresh.contains(&"--resume".to_string()));
 
-        // 2. Resumed Verifier (still read-only)
+        // 2. Resumed Verifier (still read-only) with streaming enabled
         let verify_resumed = to_strings(build_claude_args(
             &RoleKind::Verifier,
             None,
             Some("claude-sess-1"),
+            true,
         ));
+        assert!(
+            verify_resumed
+                .windows(2)
+                .any(|w| w == ["--output-format", "stream-json"])
+        );
+        assert!(verify_resumed.contains(&"--verbose".to_string()));
         assert!(verify_resumed.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
         assert!(verify_resumed.windows(2).any(|w| w == ["--tools", "Read,Glob,Grep"]));
         assert!(verify_resumed.windows(2).any(|w| w == ["--resume", "claude-sess-1"]));
 
         // 3. Fresh Implementer (workspace-write)
-        let impl_fresh = to_strings(build_claude_args(&RoleKind::Implementer, Some("opus"), None));
+        let impl_fresh = to_strings(build_claude_args(
+            &RoleKind::Implementer,
+            Some("opus"),
+            None,
+            false,
+        ));
         assert!(impl_fresh.windows(2).any(|w| w == ["--permission-prompts", "none"]));
         assert!(impl_fresh.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
         assert!(
@@ -982,6 +1081,7 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
             &RoleKind::Implementer,
             None,
             Some("claude-sess-impl"),
+            false,
         ));
         assert!(impl_resumed.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
         assert!(
@@ -1000,6 +1100,19 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         assert_eq!(text.as_deref(), Some("Plan ready"));
         assert_eq!(events.len(), 1);
         assert!(!is_err);
+
+        let stream_ndjson = concat!(
+            r#"{"type":"system","session_id":"cs-stream"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Working"}]}}"#,
+            "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Final streamed answer","session_id":"cs-stream"}"#
+        );
+        let (sid_s, text_s, events_s, is_err_s) = parse_claude_json(stream_ndjson);
+        assert_eq!(sid_s.as_deref(), Some("cs-stream"));
+        assert_eq!(text_s.as_deref(), Some("Final streamed answer"));
+        assert_eq!(events_s.len(), 3);
+        assert!(!is_err_s);
 
         let json_err = r#"{"type":"result","is_error":true,"result":"Auth missing","session_id":"cs-err"}"#;
         let (sid_e, text_e, _, is_err_e) = parse_claude_json(json_err);
@@ -1040,6 +1153,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
             Some("sonnet"),
             None,
             "Plan it",
+            None,
         )
         .unwrap();
         assert_eq!(res1.session_id.as_deref(), Some("claude-thr-42"));
@@ -1052,6 +1166,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
             None,
             res1.session_id.as_deref(),
             "Implement it",
+            None,
         )
         .unwrap();
         assert_eq!(res2.session_id.as_deref(), Some("claude-thr-42"));
@@ -1063,5 +1178,78 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
         assert!(lines[0].contains("--tools Read,Glob,Grep"));
         assert!(lines[1].contains("--permission-mode acceptEdits"));
         assert!(lines[1].contains("--resume claude-thr-42"));
+    }
+
+    #[test]
+    fn claude_runner_streams_chunks_incrementally_and_parses_stream_json() {
+        let dir = tempdir().unwrap();
+        let args_log = dir.path().join("claude_stream_args.log");
+        let ack_file = dir.path().join("chunk1.ack");
+        let mock_bin = dir.path().join("mock-claude-stream");
+
+        // Handshake script: emits line 1, waits for the Rust callback to create `ack_file`
+        // while the child process is still alive, then emits stderr + final result.
+        let script = format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+echo "$@" >> "{}"
+cat >/dev/null
+echo '{{"type":"system","session_id":"claude-stream-99"}}'
+for _ in $(seq 1 100); do
+  if [ -f "{}" ]; then
+    break
+  fi
+  sleep 0.02
+done
+if [ ! -f "{}" ]; then
+  echo "callback was not invoked incrementally before child exit" >&2
+  exit 9
+fi
+echo "diagnostic stderr line" >&2
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed result ok","session_id":"claude-stream-99"}}'
+"#,
+            args_log.display(),
+            ack_file.display(),
+            ack_file.display()
+        );
+        fs::write(&mock_bin, script).unwrap();
+        fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = ClaudeConfig { binary: mock_bin };
+        let mut seen_chunks: Vec<(StreamKind, String)> = Vec::new();
+        let mut on_chunk = |stream: StreamKind, line: &str| {
+            if seen_chunks.is_empty() {
+                fs::write(&ack_file, "ok").unwrap();
+            }
+            seen_chunks.push((stream, line.to_string()));
+        };
+
+        let out = run_claude_turn(
+            &cfg,
+            dir.path(),
+            &RoleKind::Implementer,
+            Some("sonnet"),
+            None,
+            "Build it",
+            Some(&mut on_chunk),
+        )
+        .unwrap();
+
+        assert_eq!(out.session_id.as_deref(), Some("claude-stream-99"));
+        assert_eq!(out.text, "Streamed result ok");
+        assert!(seen_chunks.len() >= 3);
+        assert!(
+            seen_chunks
+                .iter()
+                .any(|(s, t)| *s == StreamKind::Stdout && t.contains("claude-stream-99"))
+        );
+        assert!(
+            seen_chunks
+                .iter()
+                .any(|(s, t)| *s == StreamKind::Stderr && t == "diagnostic stderr line")
+        );
+
+        let args = fs::read_to_string(args_log).unwrap();
+        assert!(args.contains("--output-format stream-json --verbose"));
     }
 }

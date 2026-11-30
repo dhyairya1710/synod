@@ -5,12 +5,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use synod_core::{
-    BotTurn, RoleKind, RunSummary, RunnerKind, SqliteStore, StepNode, StepStatus, SynodError,
-    VerifierReport, WorkflowEngine, WorkflowRun,
+    BotTurn, EngineEvent, RoleKind, RunSummary, RunnerKind, SqliteStore, StepNode, StepStatus,
+    StreamKind, SynodError, VerifierReport, WorkflowEngine, WorkflowRun,
 };
 
 use crate::runner::{
-    ClaudeConfig, CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot,
+    ChunkCallback, ClaudeConfig, CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot,
     parse_verifier_verdict, rollback_git_snapshot, run_claude_turn, run_codex_turn,
     run_manual_handoff, run_shell_verify,
 };
@@ -183,6 +183,8 @@ enum Commands {
         auto: bool,
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        stream_json: bool,
     },
 
     /// Explicitly approve a step in NeedsApproval, promoting downstream Pending steps to Ready.
@@ -389,10 +391,17 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             handoff_file,
             auto,
             json,
+            stream_json,
         } => {
             let run = load_target_run(&store, run_id.as_deref())?;
+            let current_run_id = run.id.clone();
             let mut engine = WorkflowEngine::from_existing(run)?;
             let mut executed_step_ids = Vec::new();
+            let emit = if stream_json {
+                Some(emit_ndjson_event as fn(&EngineEvent))
+            } else {
+                None
+            };
 
             loop {
                 let target_id = if let Some(ref specific) = step {
@@ -405,13 +414,23 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
 
-                execute_single_step(
+                if let Err(err) = execute_single_step(
                     &mut store,
                     &mut engine,
                     &target_id,
                     directive.as_deref(),
                     handoff_file.as_deref(),
-                )?;
+                    emit,
+                ) {
+                    if let Some(emit_fn) = emit {
+                        emit_fn(&EngineEvent::step_failed(
+                            &current_run_id,
+                            &target_id,
+                            err.to_string(),
+                        ));
+                    }
+                    return Err(err);
+                }
 
                 executed_step_ids.push(target_id);
 
@@ -421,7 +440,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let final_run = engine.into_run();
-            if json {
+            if stream_json {
+                // Events already streamed line-by-line as NDJSON.
+            } else if json {
                 println!("{}", serde_json::to_string_pretty(&final_run)?);
             } else {
                 for id in &executed_step_ids {
@@ -552,12 +573,53 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn emit_ndjson_event(event: &EngineEvent) {
+    if let Ok(line) = serde_json::to_string(event) {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{line}");
+        let _ = stdout.flush();
+    }
+}
+
+fn emit_step_outcome(
+    emit: Option<fn(&EngineEvent)>,
+    run: &WorkflowRun,
+    step_id: &str,
+    passed: bool,
+) {
+    let Some(emit_fn) = emit else {
+        return;
+    };
+    let Some(step) = run.step(step_id) else {
+        return;
+    };
+    if passed {
+        let preview = truncate_single_line(step.last_output.as_deref().unwrap_or(""), 200);
+        emit_fn(&EngineEvent::step_finished(
+            &run.id,
+            step_id,
+            step.status.clone(),
+            step.revision,
+            step.retry_count,
+            preview,
+        ));
+    } else {
+        let err_msg = match &step.status {
+            StepStatus::Failed(reason) => reason.clone(),
+            other => format!("step failed ({other})"),
+        };
+        emit_fn(&EngineEvent::step_failed(&run.id, step_id, err_msg));
+    }
+}
+
 fn execute_single_step(
     store: &mut SqliteStore,
     engine: &mut WorkflowEngine,
     step_id: &str,
     directive: Option<&str>,
     handoff_file: Option<&Path>,
+    emit: Option<fn(&EngineEvent)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let repo_path = PathBuf::from(&engine.run().repo_path);
     let (step_snapshot_needed, effective_directive) = {
@@ -604,9 +666,45 @@ fn execute_single_step(
     let run_id = engine.run().id.clone();
     let turn_index = engine.next_turn_index();
 
-    if step.role == RoleKind::Verifier {
+    if let Some(emit_fn) = emit {
+        emit_fn(&EngineEvent::step_started(
+            &run_id,
+            step_id,
+            step.role.clone(),
+            step.runner,
+            step.revision,
+        ));
+    }
+
+    let step_passed = if step.role == RoleKind::Verifier {
         let shell_check = if let Some(cmd) = &step.verify_command {
-            Some(run_shell_verify(&repo_path, cmd)?)
+            if let Some(emit_fn) = emit {
+                emit_fn(&EngineEvent::verify_shell_started(&run_id, step_id, cmd));
+            }
+            let mut shell_chunk = |stream: StreamKind, text: &str| {
+                if let Some(emit_fn) = emit {
+                    emit_fn(&EngineEvent::runner_chunk(&run_id, step_id, stream, text));
+                }
+            };
+            let check = run_shell_verify(
+                &repo_path,
+                cmd,
+                if emit.is_some() {
+                    Some(&mut shell_chunk)
+                } else {
+                    None
+                },
+            )?;
+            if let Some(emit_fn) = emit {
+                emit_fn(&EngineEvent::verify_shell_finished(
+                    &run_id,
+                    step_id,
+                    &check.command,
+                    check.exit_code,
+                    check.combined_log(),
+                ));
+            }
+            Some(check)
         } else {
             None
         };
@@ -633,12 +731,22 @@ fn execute_single_step(
             "\n\n## Verifier Output Format\nInspect the diff and shell output above. End your response with `VERDICT: PASS` or `VERDICT: FAIL`.",
         );
 
+        let mut runner_chunk = |stream: StreamKind, text: &str| {
+            if let Some(emit_fn) = emit {
+                emit_fn(&EngineEvent::runner_chunk(&run_id, step_id, stream, text));
+            }
+        };
         let runner_out = invoke_runner(
             &step,
             &repo_path,
             effective_model.as_deref(),
             &prompt,
             handoff_file,
+            if emit.is_some() {
+                Some(&mut runner_chunk)
+            } else {
+                None
+            },
         )?;
 
         let report = VerifierReport {
@@ -652,7 +760,8 @@ fn execute_single_step(
             notes: runner_out.text.clone(),
         };
 
-        let passed = engine.submit_verification(step_id, report.clone(), runner_out.session_id.clone())?;
+        let passed =
+            engine.submit_verification(step_id, report.clone(), runner_out.session_id.clone())?;
         let mut turn = BotTurn::new(
             run_id,
             step_id,
@@ -676,13 +785,24 @@ fn execute_single_step(
         turn.verifier_log = Some(report.formatted_log());
         turn.passed = Some(passed);
         engine.record_turn(turn)?;
+        passed
     } else {
+        let mut runner_chunk = |stream: StreamKind, text: &str| {
+            if let Some(emit_fn) = emit {
+                emit_fn(&EngineEvent::runner_chunk(&run_id, step_id, stream, text));
+            }
+        };
         let runner_out = invoke_runner(
             &step,
             &repo_path,
             effective_model.as_deref(),
             &prompt,
             handoff_file,
+            if emit.is_some() {
+                Some(&mut runner_chunk)
+            } else {
+                None
+            },
         )?;
 
         let diff = if step.role.is_write_capable() {
@@ -720,9 +840,11 @@ fn execute_single_step(
         turn.git_diff = diff;
         turn.passed = Some(true);
         engine.record_turn(turn)?;
-    }
+        true
+    };
 
     store.save_run(engine.run())?;
+    emit_step_outcome(emit, engine.run(), step_id, step_passed);
     Ok(())
 }
 
@@ -792,6 +914,7 @@ fn invoke_runner(
     model: Option<&str>,
     prompt: &str,
     handoff_file: Option<&Path>,
+    on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<runner::RunnerOutput, runner::RunnerError> {
     match step.runner {
         RunnerKind::CodexCli => {
@@ -803,6 +926,7 @@ fn invoke_runner(
                 model,
                 step.session_id.as_deref(),
                 prompt,
+                on_chunk,
             )
         }
         RunnerKind::ClaudeCli => {
@@ -814,6 +938,7 @@ fn invoke_runner(
                 model,
                 step.session_id.as_deref(),
                 prompt,
+                on_chunk,
             )
         }
         RunnerKind::ManualHandoff => run_manual_handoff(step, prompt, handoff_file, None),
