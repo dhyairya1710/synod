@@ -50,6 +50,7 @@ impl fmt::Display for RoleKind {
 #[serde(rename_all = "snake_case")]
 pub enum RunnerKind {
     CodexCli,
+    ClaudeCli,
     ManualHandoff,
 }
 
@@ -57,6 +58,7 @@ impl fmt::Display for RunnerKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CodexCli => f.write_str("codex_cli"),
+            Self::ClaudeCli => f.write_str("claude_cli"),
             Self::ManualHandoff => f.write_str("manual_handoff"),
         }
     }

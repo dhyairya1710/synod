@@ -11,12 +11,16 @@ use crate::error::{Result, SynodError};
 use crate::model::{BotTurn, RoleKind, RunnerKind, StepNode, StepStatus, WorkflowRun};
 
 /// Lightweight metadata summary for listing persisted workflow runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RunSummary {
     pub id: String,
     pub goal: String,
     pub repo_path: String,
+    pub default_runner: RunnerKind,
     pub max_concurrency: usize,
+    pub total_steps: usize,
+    pub approved_steps: usize,
+    pub active_status: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -370,35 +374,53 @@ impl SqliteStore {
         }
     }
 
-    /// Lists all persisted runs ordered most-recently-updated first.
-    pub fn list_runs(&self) -> Result<Vec<RunSummary>> {
+    /// Lists persisted runs ordered most-recently-updated first, capped at `limit`.
+    pub fn list_runs(&self, limit: usize) -> Result<Vec<RunSummary>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, goal, repo_path, max_concurrency, created_at, updated_at
+            SELECT id, goal, repo_path, default_runner, max_concurrency, created_at, updated_at
             FROM workflow_runs
             ORDER BY updated_at DESC
+            LIMIT ?1
             "#,
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![limit_i64], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?;
 
-        let mut summaries = Vec::new();
+        let mut raw_runs = Vec::new();
         for item in rows {
-            let (id, goal, repo_path, max_conc, created_str, updated_str) = item?;
+            raw_runs.push(item?);
+        }
+        drop(stmt);
+
+        let mut summaries = Vec::with_capacity(raw_runs.len());
+        for (id, goal, repo_path, default_runner_json, max_conc, created_str, updated_str) in raw_runs {
+            let default_runner: RunnerKind = serde_json::from_str(&default_runner_json)?;
+            let steps = self.load_steps(&id)?;
+            let (total_steps, approved_steps, active_status) = summarize_run_steps(&steps);
             summaries.push(RunSummary {
                 id,
                 goal,
                 repo_path,
+                default_runner,
                 max_concurrency: usize::try_from(max_conc)
                     .map_err(|_| SynodError::InvalidData("negative max_concurrency".into()))?,
+                total_steps,
+                approved_steps,
+                active_status,
                 created_at: parse_ts(&created_str)?,
                 updated_at: parse_ts(&updated_str)?,
             });
@@ -592,6 +614,41 @@ impl SqliteStore {
     }
 }
 
+fn summarize_run_steps(steps: &[StepNode]) -> (usize, usize, Option<String>) {
+    let total = steps.len();
+    let approved = steps.iter().filter(|s| s.status.is_approved()).count();
+    if total > 0 && approved == total {
+        return (total, approved, None);
+    }
+
+    let priority_step = steps
+        .iter()
+        .find(|s| s.status.is_running())
+        .or_else(|| steps.iter().find(|s| s.status.is_blocked()))
+        .or_else(|| steps.iter().find(|s| matches!(s.status, StepStatus::Failed(_))))
+        .or_else(|| steps.iter().find(|s| s.status.needs_verification()))
+        .or_else(|| steps.iter().find(|s| s.status.needs_approval()))
+        .or_else(|| steps.iter().find(|s| s.status == StepStatus::Ready))
+        .or_else(|| steps.iter().find(|s| s.status.is_stale()));
+
+    let active_status = priority_step.map(|s| {
+        let label = match &s.status {
+            StepStatus::Blocked(_) => "blocked",
+            StepStatus::Failed(_) => "failed",
+            StepStatus::Running => "running",
+            StepStatus::NeedsVerification => "needs_verification",
+            StepStatus::NeedsApproval => "needs_approval",
+            StepStatus::Ready => "ready",
+            StepStatus::Stale => "stale",
+            StepStatus::Pending => "pending",
+            StepStatus::Approved => "approved",
+        };
+        format!("{}: {label}", s.id)
+    });
+
+    (total, approved, active_status)
+}
+
 fn parse_ts(raw: &str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .map(|dt| dt.with_timezone(&Utc))
@@ -672,5 +729,58 @@ mod tests {
         assert_eq!(loaded.turns.len(), 1);
         assert_eq!(loaded.turns[0].output, "Approved plan");
         assert_eq!(store.latest_run().unwrap().unwrap().id, saved.id);
+    }
+
+    #[test]
+    fn list_runs_orders_by_updated_desc_and_respects_limit() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("synod.db");
+        let mut store = SqliteStore::open(&db_path).unwrap();
+
+        let base = Utc::now();
+        let make_run = |goal: &str, runner: RunnerKind, offset_secs: i64, approve_plan: bool| {
+            let mut plan = StepNode::new("plan", "Plan", RoleKind::Planner, runner, "Plan");
+            if approve_plan {
+                plan.status = StepStatus::Approved;
+            }
+            let impl_step =
+                StepNode::new("implement", "Implement", RoleKind::Implementer, runner, "Build")
+                    .with_depends_on(["plan"]);
+            let mut run = WorkflowRun::new(
+                goal,
+                "/tmp/repo",
+                runner,
+                None,
+                1,
+                vec![plan, impl_step],
+            );
+            run.updated_at = base + chrono::TimeDelta::seconds(offset_secs);
+            run
+        };
+
+        let r1 = make_run("Older run", RunnerKind::CodexCli, 10, false);
+        let r2 = make_run("Middle run", RunnerKind::ClaudeCli, 20, true);
+        let r3 = make_run("Newest run", RunnerKind::ManualHandoff, 30, false);
+
+        store.save_run(&r1).unwrap();
+        store.save_run(&r2).unwrap();
+        store.save_run(&r3).unwrap();
+
+        let all = store.list_runs(10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].id, r3.id);
+        assert_eq!(all[1].id, r2.id);
+        assert_eq!(all[2].id, r1.id);
+        assert_eq!(all[0].default_runner, RunnerKind::ManualHandoff);
+        assert_eq!(all[1].default_runner, RunnerKind::ClaudeCli);
+        assert_eq!(all[1].total_steps, 2);
+        assert_eq!(all[1].approved_steps, 1);
+
+        let top_two = store.list_runs(2).unwrap();
+        assert_eq!(top_two.len(), 2);
+        assert_eq!(top_two[0].id, r3.id);
+        assert_eq!(top_two[1].id, r2.id);
+
+        assert!(store.list_runs(0).unwrap().is_empty());
     }
 }

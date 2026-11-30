@@ -5,13 +5,14 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use synod_core::{
-    BotTurn, RoleKind, RunnerKind, SqliteStore, StepNode, StepStatus, SynodError, VerifierReport,
-    WorkflowEngine, WorkflowRun,
+    BotTurn, RoleKind, RunSummary, RunnerKind, SqliteStore, StepNode, StepStatus, SynodError,
+    VerifierReport, WorkflowEngine, WorkflowRun,
 };
 
 use crate::runner::{
-    CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot, parse_verifier_verdict,
-    rollback_git_snapshot, run_codex_turn, run_manual_handoff, run_shell_verify,
+    ClaudeConfig, CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot,
+    parse_verifier_verdict, rollback_git_snapshot, run_claude_turn, run_codex_turn,
+    run_manual_handoff, run_shell_verify,
 };
 
 fn default_db_path() -> PathBuf {
@@ -59,7 +60,11 @@ struct Cli {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliRunner {
+    #[value(alias = "codex_cli")]
     Codex,
+    #[value(alias = "claude_cli")]
+    Claude,
+    #[value(alias = "manual_handoff")]
     Manual,
 }
 
@@ -67,6 +72,7 @@ impl From<CliRunner> for RunnerKind {
     fn from(value: CliRunner) -> Self {
         match value {
             CliRunner::Codex => RunnerKind::CodexCli,
+            CliRunner::Claude => RunnerKind::ClaudeCli,
             CliRunner::Manual => RunnerKind::ManualHandoff,
         }
     }
@@ -82,6 +88,12 @@ enum Commands {
         repo: PathBuf,
         #[arg(long, value_enum, default_value_t = CliRunner::Codex)]
         runner: CliRunner,
+        #[arg(long, value_enum)]
+        plan_runner: Option<CliRunner>,
+        #[arg(long, value_enum)]
+        implement_runner: Option<CliRunner>,
+        #[arg(long, value_enum)]
+        verify_runner: Option<CliRunner>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long, default_value_t = 1)]
@@ -129,8 +141,10 @@ enum Commands {
         json: bool,
     },
 
-    /// List all persisted workflow runs.
+    /// List persisted workflow runs.
     Runs {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -242,6 +256,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             goal,
             repo,
             runner,
+            plan_runner,
+            implement_runner,
+            verify_runner,
             model,
             max_concurrency,
             max_retries,
@@ -252,49 +269,20 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => {
             let abs_repo = fs_canonical_or_raw(&repo);
-            let runner_kind: RunnerKind = runner.into();
-
-            let plan = StepNode::new(
-                "plan",
-                "Plan",
-                RoleKind::Planner,
-                runner_kind,
-                plan_instructions,
-            )
-            .with_requires_verification(false);
-
-            let implement = StepNode::new(
-                "implement",
-                "Implement",
-                RoleKind::Implementer,
-                runner_kind,
-                implement_instructions,
-            )
-            .with_depends_on(["plan"])
-            .with_max_retries(max_retries)
-            .with_requires_verification(true);
-
-            let mut verify = StepNode::new(
-                "verify",
-                "Verify",
-                RoleKind::Verifier,
-                runner_kind,
-                verify_instructions,
-            )
-            .with_depends_on(["implement"])
-            .with_requires_verification(false);
-
-            if let Some(cmd) = verify_cmd {
-                verify = verify.with_verify_command(cmd);
-            }
-
-            let run = WorkflowRun::new(
+            let run = build_init_run(
                 goal,
-                abs_repo.to_string_lossy().into_owned(),
-                runner_kind,
+                abs_repo,
+                runner.into(),
+                plan_runner.map(Into::into),
+                implement_runner.map(Into::into),
+                verify_runner.map(Into::into),
                 model,
                 max_concurrency,
-                vec![plan, implement, verify],
+                max_retries,
+                verify_cmd,
+                plan_instructions,
+                implement_instructions,
+                verify_instructions,
             );
             let engine = WorkflowEngine::new(run)?;
             let run = engine.into_run();
@@ -355,35 +343,12 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        Commands::Runs { json } => {
-            let runs = store.list_runs()?;
+        Commands::Runs { limit, json } => {
+            let runs = store.list_runs(limit)?;
             if json {
-                let items: Vec<_> = runs
-                    .iter()
-                    .map(|r| {
-                        serde_json::json!({
-                            "id": r.id,
-                            "goal": r.goal,
-                            "repo_path": r.repo_path,
-                            "max_concurrency": r.max_concurrency,
-                            "created_at": r.created_at,
-                            "updated_at": r.updated_at,
-                        })
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&items)?);
-            } else if runs.is_empty() {
-                println!("No workflow runs found.");
+                println!("{}", serde_json::to_string_pretty(&runs)?);
             } else {
-                for r in runs {
-                    println!(
-                        "{} | {} | {} | updated {}",
-                        r.id,
-                        r.goal,
-                        r.repo_path,
-                        r.updated_at.to_rfc3339()
-                    );
-                }
+                print!("{}", format_runs_table(&runs));
             }
         }
 
@@ -761,6 +726,66 @@ fn execute_single_step(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_init_run(
+    goal: String,
+    abs_repo: PathBuf,
+    default_runner: RunnerKind,
+    plan_runner: Option<RunnerKind>,
+    implement_runner: Option<RunnerKind>,
+    verify_runner: Option<RunnerKind>,
+    model: Option<String>,
+    max_concurrency: usize,
+    max_retries: u32,
+    verify_cmd: Option<String>,
+    plan_instructions: String,
+    implement_instructions: String,
+    verify_instructions: String,
+) -> WorkflowRun {
+    let plan = StepNode::new(
+        "plan",
+        "Plan",
+        RoleKind::Planner,
+        plan_runner.unwrap_or(default_runner),
+        plan_instructions,
+    )
+    .with_requires_verification(false);
+
+    let implement = StepNode::new(
+        "implement",
+        "Implement",
+        RoleKind::Implementer,
+        implement_runner.unwrap_or(default_runner),
+        implement_instructions,
+    )
+    .with_depends_on(["plan"])
+    .with_max_retries(max_retries)
+    .with_requires_verification(true);
+
+    let mut verify = StepNode::new(
+        "verify",
+        "Verify",
+        RoleKind::Verifier,
+        verify_runner.unwrap_or(default_runner),
+        verify_instructions,
+    )
+    .with_depends_on(["implement"])
+    .with_requires_verification(false);
+
+    if let Some(cmd) = verify_cmd {
+        verify = verify.with_verify_command(cmd);
+    }
+
+    WorkflowRun::new(
+        goal,
+        abs_repo.to_string_lossy().into_owned(),
+        default_runner,
+        model,
+        max_concurrency,
+        vec![plan, implement, verify],
+    )
+}
+
 fn invoke_runner(
     step: &StepNode,
     repo_path: &Path,
@@ -772,6 +797,17 @@ fn invoke_runner(
         RunnerKind::CodexCli => {
             let cfg = CodexConfig::default();
             run_codex_turn(
+                &cfg,
+                repo_path,
+                &step.role,
+                model,
+                step.session_id.as_deref(),
+                prompt,
+            )
+        }
+        RunnerKind::ClaudeCli => {
+            let cfg = ClaudeConfig::default();
+            run_claude_turn(
                 &cfg,
                 repo_path,
                 &step.role,
@@ -860,6 +896,43 @@ fn format_failed_status_label(step_id: &str, reason: &str) -> String {
     format!("{prefix}{snippet}{suffix}")
 }
 
+fn format_run_progress(summary: &RunSummary) -> String {
+    if summary.total_steps > 0 && summary.approved_steps == summary.total_steps {
+        return format!("{}/{} approved", summary.approved_steps, summary.total_steps);
+    }
+    match &summary.active_status {
+        Some(active) => format!("{}/{} ({active})", summary.approved_steps, summary.total_steps),
+        None => format!("{}/{} approved", summary.approved_steps, summary.total_steps),
+    }
+}
+
+fn truncate_single_line(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let keep = max_chars.saturating_sub(3).max(1);
+    let snippet: String = collapsed.chars().take(keep).collect();
+    format!("{}...", snippet.trim_end())
+}
+
+fn format_runs_table(runs: &[RunSummary]) -> String {
+    if runs.is_empty() {
+        return "No workflow runs found.\n".to_string();
+    }
+    let mut out = String::new();
+    for r in runs {
+        let progress = format_run_progress(r);
+        let updated = r.updated_at.format("%Y-%m-%d %H:%M:%SZ");
+        let goal = truncate_single_line(&r.goal, 48);
+        out.push_str(&format!(
+            "{} | {:<28} | {:<11} | {} | {}\n",
+            r.id, progress, r.default_runner, updated, goal
+        ));
+    }
+    out
+}
+
 fn format_status(run: &WorkflowRun) -> String {
     let mut out = String::new();
     out.push_str(&format!("Run: {} | Goal: {}\n", run.id, run.goal));
@@ -883,10 +956,11 @@ fn format_status(run: &WorkflowRun) -> String {
             other => other.to_string(),
         };
         out.push_str(&format!(
-            "  - {:<12} [{}] role={:<11} rev={} retries={}/{} deps=[{}]\n",
+            "  - {:<12} [{}] role={:<11} runner={} rev={} retries={}/{} deps=[{}]\n",
             step.id,
             status_label,
             step.role,
+            step.runner,
             step.revision,
             step.retry_count,
             step.max_retries,
@@ -968,5 +1042,101 @@ mod tests {
         let end = verify_line.find(']').unwrap();
         let label_len = verify_line[start..end].chars().count();
         assert!(label_len <= 80, "label_len was {label_len}: {}", &verify_line[start..end]);
+    }
+
+    #[test]
+    fn init_assigns_per_step_runners_and_defaults() {
+        let cli = Cli::try_parse_from([
+            "synod",
+            "init",
+            "--goal",
+            "Mixed runner workflow",
+            "--runner",
+            "codex",
+            "--plan-runner",
+            "claude",
+            "--verify-runner",
+            "claude_cli",
+        ])
+        .unwrap();
+
+        match cli.command {
+            Commands::Init {
+                goal,
+                runner,
+                plan_runner,
+                implement_runner,
+                verify_runner,
+                max_concurrency,
+                max_retries,
+                plan_instructions,
+                implement_instructions,
+                verify_instructions,
+                ..
+            } => {
+                let run = build_init_run(
+                    goal,
+                    PathBuf::from("/tmp/repo"),
+                    runner.into(),
+                    plan_runner.map(Into::into),
+                    implement_runner.map(Into::into),
+                    verify_runner.map(Into::into),
+                    None,
+                    max_concurrency,
+                    max_retries,
+                    None,
+                    plan_instructions,
+                    implement_instructions,
+                    verify_instructions,
+                );
+                assert_eq!(run.default_runner, RunnerKind::CodexCli);
+                assert_eq!(run.step("plan").unwrap().runner, RunnerKind::ClaudeCli);
+                assert_eq!(run.step("implement").unwrap().runner, RunnerKind::CodexCli);
+                assert_eq!(run.step("verify").unwrap().runner, RunnerKind::ClaudeCli);
+            }
+            other => panic!("unexpected command parsed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn runs_table_formats_progress_runner_timestamp_and_truncated_goal() {
+        let now = chrono::Utc::now();
+        let runs = vec![
+            RunSummary {
+                id: "11111111-2222-3333-4444-555555555555".into(),
+                goal: "A very long goal string that exceeds forty eight characters and should be truncated cleanly".into(),
+                repo_path: "/tmp/repo".into(),
+                default_runner: RunnerKind::ClaudeCli,
+                max_concurrency: 1,
+                total_steps: 3,
+                approved_steps: 3,
+                active_status: None,
+                created_at: now,
+                updated_at: now,
+            },
+            RunSummary {
+                id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+                goal: "Short goal".into(),
+                repo_path: "/tmp/repo".into(),
+                default_runner: RunnerKind::CodexCli,
+                max_concurrency: 1,
+                total_steps: 3,
+                approved_steps: 1,
+                active_status: Some("implement: needs_verification".into()),
+                created_at: now,
+                updated_at: now,
+            },
+        ];
+
+        let table = format_runs_table(&runs);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("11111111-2222-3333-4444-555555555555"));
+        assert!(lines[0].contains("3/3 approved"));
+        assert!(lines[0].contains("claude_cli"));
+        assert!(lines[0].contains("..."));
+        assert!(lines[1].contains("1/3 (implement: needs_verification)"));
+        assert!(lines[1].contains("codex_cli"));
+        assert!(lines[1].contains("Short goal"));
     }
 }

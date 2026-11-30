@@ -27,6 +27,12 @@ pub enum RunnerError {
         stderr: String,
     },
 
+    #[error("claude execution failed (exit {exit_code:?}): {stderr}")]
+    ClaudeFailed {
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+
     #[error("manual handoff aborted: {0}")]
     ManualHandoffAborted(String),
 
@@ -91,6 +97,21 @@ pub struct CodexConfig {
 impl Default for CodexConfig {
     fn default() -> Self {
         let bin = env::var("SYNOD_CODEX_BIN").unwrap_or_else(|_| "codex".to_string());
+        Self {
+            binary: PathBuf::from(bin),
+        }
+    }
+}
+
+/// Configuration for invoking the Claude Code CLI binary.
+#[derive(Debug, Clone)]
+pub struct ClaudeConfig {
+    pub binary: PathBuf,
+}
+
+impl Default for ClaudeConfig {
+    fn default() -> Self {
+        let bin = env::var("SYNOD_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string());
         Self {
             binary: PathBuf::from(bin),
         }
@@ -390,6 +411,101 @@ pub fn run_codex_turn(
     })
 }
 
+/// Builds non-interactive CLI arguments for `claude -p --output-format json`,
+/// enforcing role-appropriate read-only vs. workspace-write permissions across
+/// both fresh and resumed sessions without ever hanging on interactive prompts.
+pub fn build_claude_args(
+    role: &RoleKind,
+    model: Option<&str>,
+    session_id: Option<&str>,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "-p".into(),
+        "--output-format".into(),
+        "json".into(),
+        "--permission-prompts".into(),
+        "none".into(),
+    ];
+
+    if role.is_read_only() {
+        args.extend([
+            "--permission-mode".into(),
+            "dontAsk".into(),
+            "--tools".into(),
+            "Read,Glob,Grep".into(),
+            "--allowedTools".into(),
+            "Read,Glob,Grep".into(),
+        ]);
+    } else {
+        args.extend([
+            "--permission-mode".into(),
+            "acceptEdits".into(),
+            "--allowedTools".into(),
+            "Read,Edit,Write,Glob,Grep,Bash".into(),
+        ]);
+    }
+
+    if let Some(m) = model {
+        args.extend(["--model".into(), m.into()]);
+    }
+
+    if let Some(sid) = session_id {
+        args.extend(["--resume".into(), sid.into()]);
+    }
+
+    args
+}
+
+/// Executes a turn via `claude -p --output-format json` with role-appropriate permission modes.
+pub fn run_claude_turn(
+    config: &ClaudeConfig,
+    repo_path: &Path,
+    role: &RoleKind,
+    model: Option<&str>,
+    session_id: Option<&str>,
+    prompt: &str,
+) -> Result<RunnerOutput> {
+    let args = build_claude_args(role, model, session_id);
+    let mut cmd = Command::new(&config.binary);
+    cmd.current_dir(repo_path)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(prompt.as_bytes())?;
+    }
+
+    let output = child.wait_with_output()?;
+    let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    let (parsed_sid, parsed_text, raw_events, is_error) = parse_claude_json(&stdout_str);
+
+    if !output.status.success() || is_error {
+        let err_detail = if !stderr_str.trim().is_empty() {
+            stderr_str
+        } else if let Some(t) = parsed_text {
+            t
+        } else {
+            stdout_str
+        };
+        return Err(RunnerError::ClaudeFailed {
+            exit_code: output.status.code(),
+            stderr: err_detail,
+        });
+    }
+
+    let text = parsed_text.unwrap_or_else(|| stdout_str.trim().to_string());
+    Ok(RunnerOutput {
+        text,
+        session_id: parsed_sid.or_else(|| session_id.map(str::to_string)),
+        raw_events,
+    })
+}
+
 /// Runs a Manual Handoff turn (paste-back from Antigravity / browser model, or from a file).
 pub fn run_manual_handoff(
     step: &StepNode,
@@ -542,6 +658,83 @@ fn extract_fallback_message(events: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_claude_fields(
+    val: &serde_json::Value,
+    session_id: &mut Option<String>,
+    result_text: &mut Option<String>,
+    is_error: &mut bool,
+) {
+    if session_id.is_none()
+        && let Some(sid) = val.get("session_id").and_then(|v| v.as_str())
+    {
+        *session_id = Some(sid.to_string());
+    }
+    if val.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
+        *is_error = true;
+    }
+    if let Some(res) = val.get("result").and_then(|v| v.as_str()) {
+        *result_text = Some(res.to_string());
+    } else if result_text.is_none()
+        && let Some(content) = val
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_array())
+    {
+        let joined: String = content
+            .iter()
+            .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("");
+        if !joined.is_empty() {
+            *result_text = Some(joined);
+        }
+    }
+}
+
+/// Parses Claude Code `--output-format json` stdout into `(session_id, text, raw_events, is_error)`,
+/// falling back cleanly to plain stdout when output is not structured JSON.
+pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<String>, bool) {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return (None, None, Vec::new(), false);
+    }
+
+    let mut session_id = None;
+    let mut result_text = None;
+    let mut is_error = false;
+    let mut events = Vec::new();
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        match &val {
+            serde_json::Value::Object(_) => {
+                events.push(trimmed.to_string());
+                extract_claude_fields(&val, &mut session_id, &mut result_text, &mut is_error);
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    events.push(item.to_string());
+                    extract_claude_fields(item, &mut session_id, &mut result_text, &mut is_error);
+                }
+            }
+            _ => {}
+        }
+        return (session_id, result_text, events, is_error);
+    }
+
+    for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        events.push(line.to_string());
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+            extract_claude_fields(&val, &mut session_id, &mut result_text, &mut is_error);
+        }
+    }
+
+    if result_text.is_none() && session_id.is_none() {
+        result_text = Some(trimmed.to_string());
+    }
+
+    (session_id, result_text, events, is_error)
 }
 
 #[cfg(test)]
@@ -743,5 +936,132 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         );
         let out = run_manual_handoff(&step, "prompt", Some(&resp_path), None).unwrap();
         assert!(!parse_verifier_verdict(&out.text));
+    }
+
+    #[test]
+    fn claude_args_builder_enforces_permissions_and_resume() {
+        let to_strings = |args: Vec<std::ffi::OsString>| -> Vec<String> {
+            args.into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        // 1. Fresh Planner (read-only)
+        let plan_fresh = to_strings(build_claude_args(&RoleKind::Planner, Some("sonnet"), None));
+        assert!(plan_fresh.contains(&"-p".to_string()));
+        assert!(plan_fresh.windows(2).any(|w| w == ["--output-format", "json"]));
+        assert!(plan_fresh.windows(2).any(|w| w == ["--permission-prompts", "none"]));
+        assert!(plan_fresh.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+        assert!(plan_fresh.windows(2).any(|w| w == ["--tools", "Read,Glob,Grep"]));
+        assert!(plan_fresh.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert!(!plan_fresh.contains(&"--resume".to_string()));
+
+        // 2. Resumed Verifier (still read-only)
+        let verify_resumed = to_strings(build_claude_args(
+            &RoleKind::Verifier,
+            None,
+            Some("claude-sess-1"),
+        ));
+        assert!(verify_resumed.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+        assert!(verify_resumed.windows(2).any(|w| w == ["--tools", "Read,Glob,Grep"]));
+        assert!(verify_resumed.windows(2).any(|w| w == ["--resume", "claude-sess-1"]));
+
+        // 3. Fresh Implementer (workspace-write)
+        let impl_fresh = to_strings(build_claude_args(&RoleKind::Implementer, Some("opus"), None));
+        assert!(impl_fresh.windows(2).any(|w| w == ["--permission-prompts", "none"]));
+        assert!(impl_fresh.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert!(
+            impl_fresh
+                .windows(2)
+                .any(|w| w == ["--allowedTools", "Read,Edit,Write,Glob,Grep,Bash"])
+        );
+        assert!(!impl_fresh.contains(&"--resume".to_string()));
+
+        // 4. Resumed Implementer (preserves workspace-write permissions)
+        let impl_resumed = to_strings(build_claude_args(
+            &RoleKind::Implementer,
+            None,
+            Some("claude-sess-impl"),
+        ));
+        assert!(impl_resumed.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert!(
+            impl_resumed
+                .windows(2)
+                .any(|w| w == ["--allowedTools", "Read,Edit,Write,Glob,Grep,Bash"])
+        );
+        assert!(impl_resumed.windows(2).any(|w| w == ["--resume", "claude-sess-impl"]));
+    }
+
+    #[test]
+    fn claude_json_parser_extracts_result_and_session_or_falls_back() {
+        let json_obj = r#"{"type":"result","subtype":"success","is_error":false,"result":"Plan ready","session_id":"cs-100"}"#;
+        let (sid, text, events, is_err) = parse_claude_json(json_obj);
+        assert_eq!(sid.as_deref(), Some("cs-100"));
+        assert_eq!(text.as_deref(), Some("Plan ready"));
+        assert_eq!(events.len(), 1);
+        assert!(!is_err);
+
+        let json_err = r#"{"type":"result","is_error":true,"result":"Auth missing","session_id":"cs-err"}"#;
+        let (sid_e, text_e, _, is_err_e) = parse_claude_json(json_err);
+        assert_eq!(sid_e.as_deref(), Some("cs-err"));
+        assert_eq!(text_e.as_deref(), Some("Auth missing"));
+        assert!(is_err_e);
+
+        let plain = "Plain fallback output without JSON";
+        let (sid_p, text_p, _, is_err_p) = parse_claude_json(plain);
+        assert_eq!(sid_p, None);
+        assert_eq!(text_p.as_deref(), Some(plain));
+        assert!(!is_err_p);
+    }
+
+    #[test]
+    fn claude_runner_executes_with_mock_binary() {
+        let dir = tempdir().unwrap();
+        let args_log = dir.path().join("claude_args.log");
+        let mock_bin = dir.path().join("mock-claude");
+
+        let script = format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+echo "$@" >> "{}"
+cat >/dev/null
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude response ok","session_id":"claude-thr-42"}}'
+"#,
+            args_log.display()
+        );
+        fs::write(&mock_bin, script).unwrap();
+        fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = ClaudeConfig { binary: mock_bin };
+        let res1 = run_claude_turn(
+            &cfg,
+            dir.path(),
+            &RoleKind::Planner,
+            Some("sonnet"),
+            None,
+            "Plan it",
+        )
+        .unwrap();
+        assert_eq!(res1.session_id.as_deref(), Some("claude-thr-42"));
+        assert_eq!(res1.text, "Claude response ok");
+
+        let res2 = run_claude_turn(
+            &cfg,
+            dir.path(),
+            &RoleKind::Implementer,
+            None,
+            res1.session_id.as_deref(),
+            "Implement it",
+        )
+        .unwrap();
+        assert_eq!(res2.session_id.as_deref(), Some("claude-thr-42"));
+
+        let logged = fs::read_to_string(args_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("--permission-mode dontAsk"));
+        assert!(lines[0].contains("--tools Read,Glob,Grep"));
+        assert!(lines[1].contains("--permission-mode acceptEdits"));
+        assert!(lines[1].contains("--resume claude-thr-42"));
     }
 }
