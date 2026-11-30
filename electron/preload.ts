@@ -1,14 +1,16 @@
+import type { HistoryMessage } from '../src/types';
+
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   checkTool: (command: string, isHttp: boolean) => ipcRenderer.invoke('check-tool', command, isHttp),
-  executeTool: (command: string, isHttp: boolean, history: { role: string, content: string }[]) => ipcRenderer.invoke('execute-tool', command, isHttp, history),
+  executeTool: (command: string, isHttp: boolean, history: HistoryMessage[]) => ipcRenderer.invoke('execute-tool', command, isHttp, history),
   executeAgentCommand: (command: string) => ipcRenderer.invoke('execute-agent-command', command),
   listWorkspaceFiles: (projectRoot?: string) => ipcRenderer.invoke('list-workspace-files', projectRoot),
   readWorkspaceFile: (filePath: string, projectRoot?: string) => ipcRenderer.invoke('read-workspace-file', filePath, projectRoot),
   openProjectFolder: () => ipcRenderer.invoke('open-project-folder'),
-  streamTool: (tool: any, history: { role: string, content: string }[], reqId: string) => ipcRenderer.send('stream-tool', tool, history, reqId),
+  streamTool: (tool: any, history: HistoryMessage[], reqId: string) => ipcRenderer.send('stream-tool', tool, history, reqId),
   cancelStream: (reqId: string) => ipcRenderer.send('cancel-stream', reqId),
   onStreamChunk: (callback: (reqId: string, chunk: string) => void) => ipcRenderer.on('stream-chunk', (_event, reqId, chunk) => callback(reqId, chunk)),
   onStreamEnd: (callback: (reqId: string, error?: string) => void) => ipcRenderer.on('stream-end', (_event, reqId, error) => callback(reqId, error)),
