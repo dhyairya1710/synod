@@ -1,0 +1,241 @@
+.synod-shell {
+  background: var(--synod-canvas);
+  color: var(--synod-text);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+.synod-rail {
+  width: 268px;
+  background: var(--synod-surface);
+  border-right: 1px solid var(--synod-border);
+}
+
+.synod-action-bar {
+  background: var(--synod-surface);
+  border-bottom: 1px solid var(--synod-border);
+}
+
+.synod-panel {
+  background: var(--synod-surface-elevated);
+  border: 1px solid var(--synod-border);
+}
+
+.synod-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--synod-text);
+  background: var(--synod-surface-elevated);
+  border: 1px solid var(--synod-border-strong);
+  transition: transform var(--synod-dur-micro) var(--synod-ease),
+    background-color var(--synod-dur-micro) var(--synod-ease),
+    border-color var(--synod-dur-micro) var(--synod-ease),
+    opacity var(--synod-dur-micro) var(--synod-ease);
+}
+
+.synod-btn:hover:not(:disabled) {
+  background: var(--synod-surface-hover);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.synod-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.synod-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.synod-btn-primary {
+  background: var(--synod-accent);
+  color: #14110c;
+  border-color: var(--synod-accent);
+  font-weight: 600;
+}
+
+.synod-btn-primary:hover:not(:disabled) {
+  background: #ffd39f;
+  border-color: #ffd39f;
+}
+
+.synod-btn-danger {
+  color: var(--synod-err);
+  border-color: rgba(217, 119, 87, 0.35);
+  background: var(--synod-err-soft);
+}
+
+.synod-btn-danger:hover:not(:disabled) {
+  border-color: var(--synod-err);
+  background: rgba(217, 119, 87, 0.22);
+}
+
+.synod-input {
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--synod-text);
+  background: var(--synod-canvas);
+  border: 1px solid var(--synod-border-strong);
+  transition: border-color var(--synod-dur-micro) var(--synod-ease);
+}
+
+.synod-input::placeholder {
+  color: var(--synod-text-muted);
+}
+
+.synod-input:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.synod-input:focus {
+  border-color: var(--synod-accent);
+  outline: none;
+}
+
+.synod-run-item {
+  position: relative;
+  width: 100%;
+  min-height: 54px;
+  padding: 9px 10px 9px 12px;
+  border-radius: 7px;
+  text-align: left;
+  border: 1px solid transparent;
+  transition: transform var(--synod-dur-micro) var(--synod-ease),
+    background-color var(--synod-dur-micro) var(--synod-ease),
+    border-color var(--synod-dur-micro) var(--synod-ease);
+}
+
+.synod-run-item:hover {
+  background: var(--synod-surface-hover);
+  border-color: var(--synod-border);
+}
+
+.synod-run-item:active {
+  transform: scale(0.99);
+}
+
+.synod-run-item[data-active='true'] {
+  background: var(--synod-accent-soft);
+  border-color: var(--synod-accent-border);
+}
+
+.synod-step-row {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  text-align: left;
+  background: var(--synod-surface);
+  border: 1px solid var(--synod-border);
+  transition: transform var(--synod-dur-micro) var(--synod-ease),
+    background-color var(--synod-dur-micro) var(--synod-ease),
+    border-color var(--synod-dur-micro) var(--synod-ease);
+}
+
+.synod-step-row:hover {
+  background: var(--synod-surface-hover);
+  border-color: var(--synod-border-strong);
+}
+
+.synod-step-row:active {
+  transform: scale(0.995);
+}
+
+.synod-step-row[data-selected='true'] {
+  background: var(--synod-surface-elevated);
+  border-color: var(--synod-accent-border);
+}
+
+.synod-tab {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--synod-text-secondary);
+  border: 1px solid transparent;
+  transition: color var(--synod-dur-micro) var(--synod-ease),
+    background-color var(--synod-dur-micro) var(--synod-ease),
+    border-color var(--synod-dur-micro) var(--synod-ease);
+}
+
+.synod-tab:hover {
+  color: var(--synod-text);
+  background: var(--synod-surface-hover);
+}
+
+.synod-tab[aria-selected='true'] {
+  color: var(--synod-accent);
+  background: var(--synod-accent-soft);
+  border-color: var(--synod-accent-border);
+}
+
+.synod-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.synod-enter {
+  animation: synodEnter var(--synod-dur-micro) var(--synod-ease) both;
+}
+
+.synod-panel-enter {
+  animation: synodPanelEnter var(--synod-dur-panel) var(--synod-ease) both;
+}
+
+.synod-running-pulse {
+  animation: synodRunningPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes synodEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes synodPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes synodRunningPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .synod-enter,
+  .synod-panel-enter,
+  .synod-running-pulse {
+    animation: none !important;
+  }
+  .synod-btn,
+  .synod-input,
+  .synod-run-item,
+  .synod-step-row,
+  .synod-tab {
+    transition: none !important;
+  }
+}

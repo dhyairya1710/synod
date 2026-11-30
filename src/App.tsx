@@ -8,10 +8,12 @@ import { NoiseLayer, AuraBackground } from './components/Backgrounds';
 import type { Tool, Thread, Message } from './types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TitleBar } from './components/TitleBar';
+import { SynodOrchestrator } from './components/SynodOrchestrator';
 import './App.css';
 
 function App() {
-  const [isBooting, setIsBooting] = useState(true);
+  const [isBooting, setIsBooting] = useState(() => localStorage.getItem('synod_show_boot') === 'true');
+  const [workspaceMode, setWorkspaceMode] = useState<'orchestrator' | 'chat'>('orchestrator');
   const [showSettings, setShowSettings] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
 
@@ -298,9 +300,8 @@ function App() {
   const activeMessages = activeThread ? activeThread.messages : [];
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden animate-fade-in" style={{ background: 'var(--bg-deep)' }}>
-      <NoiseLayer />
-      <AuraBackground />
+    <div className="flex flex-col h-screen overflow-hidden" style={{ background: workspaceMode === 'orchestrator' ? 'var(--synod-canvas)' : 'var(--bg-deep)' }}>
+      {workspaceMode === 'chat' && <><NoiseLayer /><AuraBackground /></>}
 
       <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
         <AnimatePresence>
@@ -343,17 +344,29 @@ function App() {
       </AnimatePresence>
 
       <div className="relative z-10 flex flex-col h-screen overflow-hidden">
-        <TitleBar
+        {workspaceMode === 'chat' && <TitleBar
           sidebarOpen={isSidebarOpen}
+          workspaceMode={workspaceMode}
+          onWorkspaceModeChange={setWorkspaceMode}
           onSidebarToggle={() => setIsSidebarOpen(s => !s)}
           termOpen={showTerminal}
           onTerm={() => setShowTerminal(!showTerminal)}
           onSettings={() => setShowSettings(true)}
-        />
+        />}
 
         <div className="flex flex-1 overflow-hidden">
-          <AnimatePresence initial={false}>
-            {isSidebarOpen && (
+          {workspaceMode === 'orchestrator' ? (
+            <SynodOrchestrator
+              sidebarOpen={isSidebarOpen}
+              defaultRepoPath={activeThread?.projectPath}
+              onSettings={() => setShowSettings(true)}
+              onChat={() => setWorkspaceMode('chat')}
+              onTerminal={() => setShowTerminal(value => !value)}
+            />
+          ) : (
+            <>
+              <AnimatePresence initial={false}>
+                {isSidebarOpen && (
               <motion.aside
                 initial={{ width: 0, opacity: 0 }}
                 animate={{ width: 216, opacity: 1 }}
@@ -544,6 +557,8 @@ function App() {
               projectPath={activeThread?.projectPath}
             />
           </div>
+            </>
+          )}
 
           {showTerminal && (
             <>

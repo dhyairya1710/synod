@@ -18,12 +18,16 @@ export const PillBtn = ({ label, onClick, active = false }: { label: string; onC
 export function TitleBar({
   termOpen,
   sidebarOpen,
+  workspaceMode,
+  onWorkspaceModeChange,
   onTerm,
   onSettings,
   onSidebarToggle,
 }: {
   termOpen?: boolean
   sidebarOpen?: boolean
+  workspaceMode?: 'orchestrator' | 'chat'
+  onWorkspaceModeChange?: (mode: 'orchestrator' | 'chat') => void
   onTerm?: () => void
   onSettings?: () => void
   onSidebarToggle?: () => void
@@ -85,6 +89,20 @@ export function TitleBar({
 
       <div className="flex items-center gap-3" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
         <div className="flex gap-1.5">
+          {onWorkspaceModeChange && (
+            <>
+              <PillBtn
+                label="ORCHESTRATOR"
+                onClick={() => onWorkspaceModeChange('orchestrator')}
+                active={workspaceMode === 'orchestrator'}
+              />
+              <PillBtn
+                label="CHAT"
+                onClick={() => onWorkspaceModeChange('chat')}
+                active={workspaceMode === 'chat'}
+              />
+            </>
+          )}
           {onSidebarToggle && <PillBtn label="SIDEBAR" onClick={onSidebarToggle} active={sidebarOpen} />}
           {onTerm && <PillBtn label="TERM" onClick={onTerm} active={termOpen} />}
           {onSettings && <PillBtn label="SETTINGS" onClick={onSettings} />}

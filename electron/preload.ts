@@ -1,9 +1,52 @@
-import type { HistoryMessage } from '../src/types';
+import type { IpcRendererEvent } from 'electron';
+import type {
+  EngineEvent,
+  HistoryMessage,
+  SynodInitOptions,
+  SynodRunOptions,
+} from '../src/types';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
+  synod: {
+    listRuns: (limit?: number) => ipcRenderer.invoke('synod:list-runs', limit),
+    getStatus: (runId?: string) => ipcRenderer.invoke('synod:status', runId),
+    initRun: (options: SynodInitOptions) => ipcRenderer.invoke('synod:init', options),
+    approveStep: (stepId: string, runId?: string) =>
+      ipcRenderer.invoke('synod:approve', stepId, runId),
+    fixStep: (stepId: string, reason: string, runId?: string) =>
+      ipcRenderer.invoke('synod:fix', stepId, reason, runId),
+    startRun: (options: SynodRunOptions) => ipcRenderer.invoke('synod:start-run', options),
+    cancelRun: (streamId: string) => ipcRenderer.invoke('synod:cancel-run', streamId),
+    onEvent: (callback: (payload: { streamId: string; event: EngineEvent }) => void) => {
+      const listener = (
+        _event: IpcRendererEvent,
+        payload: { streamId: string; event: EngineEvent },
+      ) => {
+        callback(payload);
+      };
+      ipcRenderer.on('synod:event', listener);
+      return () => {
+        ipcRenderer.removeListener('synod:event', listener);
+      };
+    },
+    onStreamEnd: (
+      callback: (payload: { streamId: string; exitCode: number | null; error?: string }) => void,
+    ) => {
+      const listener = (
+        _event: IpcRendererEvent,
+        payload: { streamId: string; exitCode: number | null; error?: string },
+      ) => {
+        callback(payload);
+      };
+      ipcRenderer.on('synod:stream-end', listener);
+      return () => {
+        ipcRenderer.removeListener('synod:stream-end', listener);
+      };
+    },
+  },
   checkTool: (command: string, isHttp: boolean) => ipcRenderer.invoke('check-tool', command, isHttp),
   executeTool: (command: string, isHttp: boolean, history: HistoryMessage[]) => ipcRenderer.invoke('execute-tool', command, isHttp, history),
   executeAgentCommand: (command: string) => ipcRenderer.invoke('execute-agent-command', command),

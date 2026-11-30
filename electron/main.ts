@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import * as pty from 'node-pty';
 import os from 'os';
 import { buildCloudPayload } from '../src/utils/payload';
+import type { SynodInitOptions, SynodRunOptions } from '../src/types';
+import { SynodEngineManager } from './synodEngine';
 
 async function fetchWithRetry(url: string, options: RequestInit, maxRetries = 2): Promise<Response> {
   let attempt = 0;
@@ -591,6 +593,57 @@ ipcMain.handle('window-close', (event) => {
   return "Success: Closed";
 });
 
+let synodEngineInstance: SynodEngineManager | null = null;
+
+function getSynodEngine(): SynodEngineManager {
+  if (!synodEngineInstance) {
+    synodEngineInstance = new SynodEngineManager({
+      searchRoots: [app.getAppPath(), path.resolve(__dirname, '..'), process.cwd()],
+    });
+  }
+  return synodEngineInstance;
+}
+
+ipcMain.handle('synod:list-runs', async (_, limit?: number) => {
+  return getSynodEngine().listRuns(limit);
+});
+
+ipcMain.handle('synod:status', async (_, runId?: string) => {
+  return getSynodEngine().getStatus(runId);
+});
+
+ipcMain.handle('synod:init', async (_, options: SynodInitOptions) => {
+  return getSynodEngine().initRun(options);
+});
+
+ipcMain.handle('synod:approve', async (_, stepId: string, runId?: string) => {
+  return getSynodEngine().approveStep(stepId, runId);
+});
+
+ipcMain.handle('synod:fix', async (_, stepId: string, reason: string, runId?: string) => {
+  return getSynodEngine().fixStep(stepId, reason, runId);
+});
+
+ipcMain.handle('synod:start-run', (event, options: SynodRunOptions) => {
+  const sender = event.sender;
+  return getSynodEngine().startRun(options, {
+    onEvent: (streamId, engineEvent) => {
+      if (!sender.isDestroyed()) {
+        sender.send('synod:event', { streamId, event: engineEvent });
+      }
+    },
+    onStreamEnd: (streamId, exitCode, error) => {
+      if (!sender.isDestroyed()) {
+        sender.send('synod:stream-end', { streamId, exitCode, error });
+      }
+    },
+  });
+});
+
+ipcMain.handle('synod:cancel-run', (_, streamId: string) => {
+  return getSynodEngine().cancel(streamId);
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -625,6 +678,10 @@ app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 
 app.whenReady().then(createWindow);
+
+app.on('before-quit', () => {
+  synodEngineInstance?.cancelAll();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

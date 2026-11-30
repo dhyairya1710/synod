@@ -37,7 +37,51 @@
   --radius-lg: 24px;
   --radius-pill: 9999px;
 
-  --transition-fast: 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-fast: 0.15s cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Precision-instrument orchestrator tokens (synod-ui) */
+  --synod-canvas: #090a0d;
+  --synod-surface: #121419;
+  --synod-surface-elevated: #181b22;
+  --synod-surface-hover: #1c2029;
+  --synod-border: rgba(255, 255, 255, 0.07);
+  --synod-border-strong: rgba(255, 255, 255, 0.15);
+  --synod-text: #f3f4f6;
+  --synod-text-secondary: #9ca3af;
+  --synod-text-muted: #858d9c;
+  --synod-accent: #f5c990;
+  --synod-accent-soft: rgba(245, 201, 144, 0.12);
+  --synod-accent-border: rgba(245, 201, 144, 0.36);
+  --synod-ok: #4ade80;
+  --synod-ok-soft: rgba(74, 222, 128, 0.08);
+  --synod-warn: #f5c990;
+  --synod-warn-soft: rgba(245, 201, 144, 0.08);
+  --synod-err: #fb7185;
+  --synod-err-soft: rgba(251, 113, 133, 0.08);
+  --synod-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --synod-dur-micro: 180ms;
+  --synod-dur-panel: 220ms;
+  --synod-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --synod-radius-panel: 24px;
+  --synod-radius-card: 20px;
+  --synod-radius-pill: 9999px;
+  --synod-space-1: 4px;
+  --synod-space-2: 8px;
+  --synod-space-3: 12px;
+  --synod-space-4: 16px;
+  --synod-space-5: 20px;
+  --synod-space-6: 24px;
+  --synod-space-8: 32px;
+  --synod-track: #0d0f13;
+  --synod-segment-active: #1e222b;
+  --synod-ink: #12100c;
+  --synod-gold-start: #f8d8ac;
+  --synod-gold-end: #eab776;
+  --synod-dot: rgba(255, 255, 255, 0.055);
+  --synod-spotlight: rgba(245, 201, 144, 0.04);
+  --synod-sheen: rgba(255, 255, 255, 0.05);
+  --synod-shadow: rgba(0, 0, 0, 0.22);
+  --synod-line: #383d48;
 }
 
 * {
@@ -58,12 +102,27 @@
 }
 
 html, body {
+  color-scheme: dark;
   background: var(--bg-deep);
   font-family: var(--font-sans);
   color: var(--text-main);
   margin: 0;
   padding: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid var(--synod-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @keyframes blink {
