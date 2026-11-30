@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { Tool } from '../types';
 import { WorkerPool } from './WorkerPool';
@@ -29,6 +29,12 @@ const THEME_LIST = [
 ];
 
 export function SettingsModal({ config, updateConfig, onClose, tools, setTools, checkTools }: SettingsModalProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
   const [tab, setTab] = useState<SettingsTab>('ACCOUNT');
   const [zoom, setZoom] = useState(100);
   const [name, setName] = useState(config['display_name'] || 'Iona Castellan');
@@ -39,9 +45,12 @@ export function SettingsModal({ config, updateConfig, onClose, tools, setTools, 
   };
 
   return (
-    <div
+    <dialog
+      ref={dialog}
+      aria-labelledby="synod-settings-title"
+      onCancel={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(8,6,4,0.75)', backdropFilter: 'blur(10px)' }}
+      style={{ background: 'rgba(9,10,13,0.75)', backdropFilter: 'blur(10px)', width: '100vw', height: '100dvh', maxWidth: 'none', maxHeight: 'none', margin: 0, padding: 16, border: 0 }}
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
       <motion.div
@@ -65,11 +74,11 @@ export function SettingsModal({ config, updateConfig, onClose, tools, setTools, 
           style={{ borderBottom: `1px solid var(--border-glass)` }}
         >
           <div className="flex items-center gap-3">
-            <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 22, color: 'var(--text-main)', letterSpacing: '-0.01em' }}>
+            <h2 id="synod-settings-title" style={{ fontFamily: 'var(--font-serif)', fontSize: 22, color: 'var(--text-main)', letterSpacing: '-0.01em' }}>
               Settings
             </h2>
           </div>
-          <button onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-full transition-all hover:bg-white/[0.06] text-base" style={{ color: 'var(--text-dim)' }}>×</button>
+          <button onClick={onClose} aria-label="Close settings" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/[0.06] text-base" style={{ color: 'var(--text-dim)' }}>×</button>
         </div>
 
         {/* Tabs */}
@@ -197,6 +206,6 @@ export function SettingsModal({ config, updateConfig, onClose, tools, setTools, 
           </button>
         </div>
       </motion.div>
-    </div>
+    </dialog>
   )
 }

@@ -101,3 +101,12 @@
   width: 100%;
   font-weight: 500;
 }
+
+.workspace-loading {
+  display: grid;
+  place-items: center;
+  min-height: 160px;
+  flex: 1;
+  color: var(--synod-text-secondary);
+  font: 12px var(--synod-font-sans);
+}

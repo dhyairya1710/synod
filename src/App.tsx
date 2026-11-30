@@ -1,15 +1,16 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
-import { TaskIntake } from './components/TaskIntake';
+import { lazy, Suspense, useEffect, useState, useRef, useMemo } from 'react';
 import { ModelPicker } from './components/ModelPicker';
 import { BootSequence } from './components/BootSequence';
 import { SettingsModal, applyTheme } from './components/SettingsModal';
-import { TerminalPanel } from './components/Terminal';
 import { NoiseLayer, AuraBackground } from './components/Backgrounds';
 import type { Tool, Thread, Message } from './types';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { TitleBar } from './components/TitleBar';
 import { SynodOrchestrator } from './components/SynodOrchestrator';
 import './App.css';
+
+const TaskIntake = lazy(() => import('./components/TaskIntake').then(module => ({ default: module.TaskIntake })));
+const TerminalPanel = lazy(() => import('./components/Terminal').then(module => ({ default: module.TerminalPanel })));
 
 function App() {
   const [isBooting, setIsBooting] = useState(() => localStorage.getItem('synod_show_boot') === 'true');
@@ -300,7 +301,7 @@ function App() {
   const activeMessages = activeThread ? activeThread.messages : [];
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden" style={{ background: workspaceMode === 'orchestrator' ? 'var(--synod-canvas)' : 'var(--bg-deep)' }}>
+    <MotionConfig reducedMotion="user"><div className="flex flex-col h-screen overflow-hidden" style={{ background: workspaceMode === 'orchestrator' ? 'var(--synod-canvas)' : 'var(--bg-deep)' }}>
       {workspaceMode === 'chat' && <><NoiseLayer /><AuraBackground /></>}
 
       <div className="fixed top-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
@@ -355,15 +356,17 @@ function App() {
         />}
 
         <div className="flex flex-1 overflow-hidden">
-          {workspaceMode === 'orchestrator' ? (
+          <div className={workspaceMode === 'orchestrator' ? 'flex flex-1 min-w-0 min-h-0' : 'hidden'} inert={workspaceMode !== 'orchestrator'}>
             <SynodOrchestrator
-              sidebarOpen={isSidebarOpen}
+              active={workspaceMode === 'orchestrator' && !showSettings}
+              sidebarOpen
               defaultRepoPath={activeThread?.projectPath}
               onSettings={() => setShowSettings(true)}
               onChat={() => setWorkspaceMode('chat')}
               onTerminal={() => setShowTerminal(value => !value)}
             />
-          ) : (
+          </div>
+          {workspaceMode === 'chat' && (
             <>
               <AnimatePresence initial={false}>
                 {isSidebarOpen && (
@@ -548,14 +551,14 @@ function App() {
               </div>
             )}
 
-            <TaskIntake
+            <Suspense fallback={<div className="workspace-loading" role="status">Opening chat…</div>}><TaskIntake
               tools={tools}
               config={config}
               messages={activeMessages}
               onUpdateMessages={handleUpdateMessages}
               updateConfig={updateConfig}
               projectPath={activeThread?.projectPath}
-            />
+            /></Suspense>
           </div>
             </>
           )}
@@ -570,13 +573,13 @@ function App() {
                 onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
               />
               <div style={{ width: `${terminalWidth}px`, display: 'flex', flexShrink: 0, minHeight: 0 }}>
-                <TerminalPanel onClose={() => setShowTerminal(false)} cwd={activeThread?.projectPath} />
+                <Suspense fallback={<div className="workspace-loading" role="status">Opening terminal…</div>}><TerminalPanel onClose={() => setShowTerminal(false)} cwd={activeThread?.projectPath} /></Suspense>
               </div>
             </>
           )}
         </div>
       </div>
-    </div>
+    </div></MotionConfig>
   );
 }
 
