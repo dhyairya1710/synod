@@ -121,6 +121,58 @@ fn find_cycle(steps: &[StepNode], by_id: &HashMap<&str, usize>) -> Vec<String> {
     Vec::new()
 }
 
+fn deps_satisfied_for_batch(run: &WorkflowRun, step: &StepNode) -> bool {
+    if step.depends_on.is_empty() {
+        return true;
+    }
+    if step.role == RoleKind::Verifier {
+        step.depends_on.iter().all(|dep_id| {
+            run.step(dep_id).is_some_and(|dep| {
+                dep.status == StepStatus::NeedsVerification || dep.status.is_approved()
+            })
+        })
+    } else {
+        step.depends_on
+            .iter()
+            .all(|dep_id| run.step(dep_id).is_some_and(|dep| dep.status.is_approved()))
+    }
+}
+
+/// Selects up to `run.max_concurrency` eligible `Ready` step IDs in deterministic order.
+/// Enforces dependency satisfaction and allows at most one write-capable step (`Implementer`
+/// or `UiBot`) per batch while letting read-only steps fill remaining concurrency slots.
+pub fn select_ready_batch(run: &WorkflowRun) -> Vec<String> {
+    let running = run.steps.iter().filter(|s| s.status.is_running()).count();
+    let available = run.max_concurrency.saturating_sub(running);
+    if available == 0 {
+        return Vec::new();
+    }
+
+    let mut has_write_capable = run
+        .steps
+        .iter()
+        .any(|s| s.status.is_running() && s.role.is_write_capable());
+    let mut selected = Vec::with_capacity(available);
+
+    for step in &run.steps {
+        if selected.len() >= available {
+            break;
+        }
+        if step.status != StepStatus::Ready || !deps_satisfied_for_batch(run, step) {
+            continue;
+        }
+        if step.role.is_write_capable() {
+            if has_write_capable {
+                continue;
+            }
+            has_write_capable = true;
+        }
+        selected.push(step.id.clone());
+    }
+
+    selected
+}
+
 /// Deterministic Rust state machine governing a `WorkflowRun`.
 #[derive(Debug, Clone)]
 pub struct WorkflowEngine {
@@ -510,6 +562,30 @@ impl WorkflowEngine {
 
         step.status = StepStatus::Ready;
         step.last_diff = None;
+
+        self.mark_downstream_stale(step_id);
+        self.run.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Marks a `Running` step as `Failed(error)`, clears `pending_directive`,
+    /// and marks downstream dependent steps `Stale`.
+    pub fn fail_step(&mut self, step_id: &str, error: impl Into<String>) -> Result<()> {
+        let step = self
+            .run
+            .step_mut(step_id)
+            .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
+
+        if step.status != StepStatus::Running {
+            return Err(SynodError::InvalidTransition {
+                step_id: step_id.to_string(),
+                from: step.status.to_string(),
+                action: "fail_step".to_string(),
+            });
+        }
+
+        step.status = StepStatus::Failed(error.into());
+        step.pending_directive = None;
 
         self.mark_downstream_stale(step_id);
         self.run.updated_at = Utc::now();
@@ -911,6 +987,11 @@ mod tests {
             .with_depends_on(["missing"]);
         let err = validate_dag(&[bad]).unwrap_err();
         assert!(matches!(err, SynodError::MissingDependency { .. }));
+
+        let dup1 = StepNode::new("dup", "D1", RoleKind::Planner, RunnerKind::CodexCli, "d1");
+        let dup2 = StepNode::new("dup", "D2", RoleKind::Verifier, RunnerKind::CodexCli, "d2");
+        let err = validate_dag(&[dup1, dup2]).unwrap_err();
+        assert!(matches!(err, SynodError::DuplicateStepId(_)));
     }
 
     #[test]
@@ -1360,5 +1441,69 @@ mod tests {
         assert!(verify_prompt.contains("### Upstream Step `implement` Diff"));
         assert!(verify_prompt.contains("(empty diff — no files were modified in the workspace)"));
         assert!(!verify_prompt.contains("+v2"));
+    }
+
+    #[test]
+    fn select_ready_batch_respects_concurrency_and_serializes_writers() {
+        // 1. Multiple ready read-only steps run in parallel up to max_concurrency
+        let mut plan_a = StepNode::new("plan_a", "Plan A", RoleKind::Planner, RunnerKind::CodexCli, "a");
+        plan_a.status = StepStatus::Ready;
+        let mut plan_b = StepNode::new("plan_b", "Plan B", RoleKind::Planner, RunnerKind::ClaudeCli, "b");
+        plan_b.status = StepStatus::Ready;
+        let mut verify_c = StepNode::new("verify_c", "Verify C", RoleKind::Verifier, RunnerKind::CodexCli, "c");
+        verify_c.status = StepStatus::Ready;
+
+        let run_ro = WorkflowRun::new(
+            "Parallel RO",
+            "/tmp/repo",
+            RunnerKind::CodexCli,
+            None,
+            2,
+            vec![plan_a, plan_b, verify_c],
+        );
+        assert_eq!(select_ready_batch(&run_ro), vec!["plan_a", "plan_b"]);
+
+        // 2. Write-capable steps are serialized (at most 1 per batch), while read-only
+        //    steps still fill remaining concurrency slots.
+        let mut impl_a =
+            StepNode::new("impl_a", "Impl A", RoleKind::Implementer, RunnerKind::CodexCli, "ia");
+        impl_a.status = StepStatus::Ready;
+        let mut ui_b = StepNode::new("ui_b", "UI B", RoleKind::UiBot, RunnerKind::CodexCli, "ub");
+        ui_b.status = StepStatus::Ready;
+        let mut plan_c =
+            StepNode::new("plan_c", "Plan C", RoleKind::Planner, RunnerKind::ClaudeCli, "pc");
+        plan_c.status = StepStatus::Ready;
+
+        let mut run_mixed = WorkflowRun::new(
+            "Mixed batch",
+            "/tmp/repo",
+            RunnerKind::CodexCli,
+            None,
+            3,
+            vec![impl_a, ui_b, plan_c],
+        );
+        assert_eq!(select_ready_batch(&run_mixed), vec!["impl_a", "plan_c"]);
+
+        // If a write-capable step is already Running, no second write-capable step can join.
+        run_mixed.steps[0].status = StepStatus::Running;
+        assert_eq!(select_ready_batch(&run_mixed), vec!["plan_c"]);
+
+        // 3. Steps with unapproved dependencies are excluded even if marked Ready
+        let mut dep_unapproved =
+            StepNode::new("dep", "Dep", RoleKind::Planner, RunnerKind::CodexCli, "d");
+        dep_unapproved.status = StepStatus::NeedsApproval;
+        let mut child =
+            StepNode::new("child", "Child", RoleKind::Planner, RunnerKind::CodexCli, "ch")
+                .with_depends_on(["dep"]);
+        child.status = StepStatus::Ready;
+        let run_unmet = WorkflowRun::new(
+            "Unmet deps",
+            "/tmp/repo",
+            RunnerKind::CodexCli,
+            None,
+            2,
+            vec![dep_unapproved, child],
+        );
+        assert!(select_ready_batch(&run_unmet).is_empty());
     }
 }

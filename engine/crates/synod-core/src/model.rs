@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::error::{Result, SynodError};
 
 /// Role contract assigned to a step or bot turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,5 +373,265 @@ impl WorkflowRun {
         step.model_override
             .as_deref()
             .or(self.default_model.as_deref())
+    }
+}
+
+/// Role field accepted in custom `--dag-file` JSON specs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CustomRoleSpec {
+    Name(String),
+    Tagged(RoleKind),
+}
+
+impl CustomRoleSpec {
+    pub fn to_role(&self) -> Result<RoleKind> {
+        match self {
+            Self::Tagged(r) => Ok(r.clone()),
+            Self::Name(raw) => {
+                let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+                if normalized.is_empty() {
+                    return Err(SynodError::InvalidData("step role cannot be empty".into()));
+                }
+                Ok(match normalized.as_str() {
+                    "boss" => RoleKind::Boss,
+                    "planner" | "plan" => RoleKind::Planner,
+                    "implementer" | "implement" => RoleKind::Implementer,
+                    "ui_bot" | "uibot" => RoleKind::UiBot,
+                    "verifier" | "verify" => RoleKind::Verifier,
+                    _ => RoleKind::Custom(raw.trim().to_string()),
+                })
+            }
+        }
+    }
+}
+
+/// Runner field accepted in custom `--dag-file` JSON specs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CustomRunnerSpec {
+    Name(String),
+    Tagged(RunnerKind),
+}
+
+impl CustomRunnerSpec {
+    pub fn to_runner(&self) -> Result<RunnerKind> {
+        match self {
+            Self::Tagged(r) => Ok(*r),
+            Self::Name(raw) => {
+                let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+                match normalized.as_str() {
+                    "codex" | "codex_cli" => Ok(RunnerKind::CodexCli),
+                    "claude" | "claude_cli" => Ok(RunnerKind::ClaudeCli),
+                    "manual" | "manual_handoff" => Ok(RunnerKind::ManualHandoff),
+                    _ => Err(SynodError::InvalidData(format!(
+                        "unknown runner '{raw}' in DAG spec"
+                    ))),
+                }
+            }
+        }
+    }
+}
+
+/// Single step entry inside a custom `--dag-file` JSON definition.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomStepSpec {
+    pub id: String,
+    pub title: Option<String>,
+    pub role: CustomRoleSpec,
+    pub runner: Option<CustomRunnerSpec>,
+    #[serde(default, alias = "depends_on")]
+    pub deps: Vec<String>,
+    #[serde(alias = "prompt_override", alias = "prompt")]
+    pub instructions: Option<String>,
+    #[serde(alias = "model_override")]
+    pub model: Option<String>,
+    pub max_retries: Option<u32>,
+    #[serde(alias = "verify_cmd")]
+    pub verify_command: Option<String>,
+    pub requires_verification: Option<bool>,
+}
+
+/// Top-level JSON payload accepted by `--dag-file` (either a step array or `{ "steps": [...] }`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DagFilePayload {
+    Steps(Vec<CustomStepSpec>),
+    Object {
+        #[serde(default)]
+        goal: Option<String>,
+        #[serde(default)]
+        max_concurrency: Option<usize>,
+        steps: Vec<CustomStepSpec>,
+    },
+}
+
+/// Parsed custom DAG definition from JSON.
+#[derive(Debug, Clone)]
+pub struct ParsedDag {
+    pub goal: Option<String>,
+    pub max_concurrency: Option<usize>,
+    pub steps: Vec<StepNode>,
+}
+
+fn default_instructions_for_role(role: &RoleKind, id: &str) -> String {
+    match role {
+        RoleKind::Planner => format!(
+            "Analyze the goal and repository for step `{id}`, and produce a concise, concrete plan."
+        ),
+        RoleKind::Implementer | RoleKind::UiBot => format!(
+            "Implement step `{id}` cleanly in the workspace. Keep changes focused and minimal."
+        ),
+        RoleKind::Verifier => format!(
+            "Review the git diff and deterministic verification output for step `{id}` against the plan and goal."
+        ),
+        RoleKind::Boss | RoleKind::Custom(_) => format!("Execute step `{id}`."),
+    }
+}
+
+/// Parses and validates a custom `--dag-file` JSON string into `StepNode`s.
+pub fn parse_dag_json(
+    raw: &str,
+    default_runner: RunnerKind,
+    default_max_retries: u32,
+    default_verify_cmd: Option<&str>,
+) -> Result<ParsedDag> {
+    let payload: DagFilePayload = serde_json::from_str(raw)?;
+    let (goal, max_concurrency, specs) = match payload {
+        DagFilePayload::Steps(steps) => (None, None, steps),
+        DagFilePayload::Object {
+            goal,
+            max_concurrency,
+            steps,
+        } => (goal, max_concurrency, steps),
+    };
+
+    let mut resolved = Vec::with_capacity(specs.len());
+    let mut verified_targets: HashSet<String> = HashSet::new();
+
+    for spec in specs {
+        let id = spec.id.trim().to_string();
+        if id.is_empty() {
+            return Err(SynodError::InvalidData("step id cannot be empty".into()));
+        }
+        let role = spec.role.to_role()?;
+        let runner = match &spec.runner {
+            Some(r) => r.to_runner()?,
+            None => default_runner,
+        };
+        if role == RoleKind::Verifier {
+            for dep in &spec.deps {
+                verified_targets.insert(dep.clone());
+            }
+        }
+        resolved.push((id, role, runner, spec));
+    }
+
+    let steps: Vec<StepNode> = resolved
+        .into_iter()
+        .map(|(id, role, runner, spec)| {
+            let instructions = spec
+                .instructions
+                .unwrap_or_else(|| default_instructions_for_role(&role, &id));
+            let title = spec.title.unwrap_or_else(|| id.clone());
+            let verify_cmd = spec.verify_command.or_else(|| {
+                if role == RoleKind::Verifier {
+                    default_verify_cmd.map(str::to_string)
+                } else {
+                    None
+                }
+            });
+            let requires_verification = spec.requires_verification.unwrap_or_else(|| {
+                role.is_write_capable()
+                    && (verified_targets.contains(&id) || verify_cmd.is_some())
+            });
+
+            let mut node = StepNode::new(id, title, role, runner, instructions)
+                .with_depends_on(spec.deps)
+                .with_max_retries(spec.max_retries.unwrap_or(default_max_retries))
+                .with_requires_verification(requires_verification);
+            if let Some(m) = spec.model {
+                node = node.with_model(m);
+            }
+            if let Some(cmd) = verify_cmd {
+                node.verify_command = Some(cmd);
+            }
+            node
+        })
+        .collect();
+
+    crate::engine::validate_dag(&steps)?;
+
+    Ok(ParsedDag {
+        goal,
+        max_concurrency,
+        steps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_dag_json_supports_array_and_object_with_defaults() {
+        let raw = r#"[
+            {"id": "plan_a", "role": "planner", "prompt_override": "Plan A"},
+            {"id": "plan_b", "role": "planner", "runner": "claude"},
+            {"id": "impl", "role": "implementer", "deps": ["plan_a", "plan_b"]}
+        ]"#;
+        let parsed = parse_dag_json(raw, RunnerKind::CodexCli, 3, None).unwrap();
+        assert_eq!(parsed.steps.len(), 3);
+        assert_eq!(parsed.steps[0].runner, RunnerKind::CodexCli);
+        assert_eq!(parsed.steps[0].instructions, "Plan A");
+        assert_eq!(parsed.steps[1].runner, RunnerKind::ClaudeCli);
+        assert_eq!(parsed.steps[2].depends_on, vec!["plan_a", "plan_b"]);
+        assert_eq!(parsed.steps[2].max_retries, 3);
+        assert!(!parsed.steps[2].requires_verification);
+
+        let obj_raw = r#"{
+            "goal": "From file",
+            "max_concurrency": 2,
+            "steps": [
+                {"id": "impl", "role": "implementer"},
+                {"id": "verify", "role": "verifier", "deps": ["impl"]}
+            ]
+        }"#;
+        let parsed_obj =
+            parse_dag_json(obj_raw, RunnerKind::CodexCli, 2, Some("cargo test")).unwrap();
+        assert_eq!(parsed_obj.goal.as_deref(), Some("From file"));
+        assert_eq!(parsed_obj.max_concurrency, Some(2));
+        assert!(parsed_obj.steps[0].requires_verification);
+        assert_eq!(
+            parsed_obj.steps[1].verify_command.as_deref(),
+            Some("cargo test")
+        );
+    }
+
+    #[test]
+    fn parse_dag_json_rejects_cycles_missing_deps_and_duplicates() {
+        let dup = r#"[
+            {"id": "a", "role": "planner"},
+            {"id": "a", "role": "verifier"}
+        ]"#;
+        assert!(matches!(
+            parse_dag_json(dup, RunnerKind::CodexCli, 2, None).unwrap_err(),
+            SynodError::DuplicateStepId(_)
+        ));
+
+        let missing = r#"[{"id": "a", "role": "implementer", "deps": ["ghost"]}]"#;
+        assert!(matches!(
+            parse_dag_json(missing, RunnerKind::CodexCli, 2, None).unwrap_err(),
+            SynodError::MissingDependency { .. }
+        ));
+
+        let cycle = r#"[
+            {"id": "a", "role": "planner", "deps": ["b"]},
+            {"id": "b", "role": "planner", "deps": ["a"]}
+        ]"#;
+        assert!(matches!(
+            parse_dag_json(cycle, RunnerKind::CodexCli, 2, None).unwrap_err(),
+            SynodError::CycleDetected(_)
+        ));
     }
 }
