@@ -1,3 +1,4 @@
+mod clipboard;
 mod runner;
 
 use std::path::{Path, PathBuf};
@@ -11,8 +12,9 @@ use synod_core::{
 };
 
 use crate::runner::{
-    ChunkCallback, ClaudeConfig, CodexConfig, GitSnapshot, capture_git_diff, create_git_snapshot,
-    parse_verifier_verdict, rollback_git_snapshot, run_claude_turn, run_codex_turn,
+    ChunkCallback, ClaudeConfig, CodexConfig, GitSnapshot, VerifierVerdict, capture_git_diff,
+    create_git_snapshot, parse_verifier_verdict, parse_verifier_verdict_detail,
+    rollback_git_snapshot, run_browser_handoff, run_claude_turn, run_codex_turn,
     run_manual_handoff, run_shell_verify,
 };
 
@@ -67,6 +69,13 @@ enum CliRunner {
     Claude,
     #[value(alias = "manual_handoff")]
     Manual,
+    #[value(
+        name = "browser_handoff",
+        alias = "clipboard",
+        alias = "browser",
+        alias = "browser-handoff"
+    )]
+    BrowserHandoff,
 }
 
 impl From<CliRunner> for RunnerKind {
@@ -75,6 +84,7 @@ impl From<CliRunner> for RunnerKind {
             CliRunner::Codex => RunnerKind::CodexCli,
             CliRunner::Claude => RunnerKind::ClaudeCli,
             CliRunner::Manual => RunnerKind::ManualHandoff,
+            CliRunner::BrowserHandoff => RunnerKind::BrowserHandoff,
         }
     }
 }
@@ -182,8 +192,10 @@ enum Commands {
         directive: Option<String>,
         #[arg(long)]
         handoff_file: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, default_value_t = false)]
         auto: bool,
+        #[arg(long, default_value_t = 6)]
+        max_turns: usize,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -418,6 +430,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             directive,
             handoff_file,
             auto,
+            max_turns,
             json,
             stream_json,
         } => {
@@ -425,8 +438,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let mut engine = WorkflowEngine::from_existing(run)?;
             let mut executed_step_ids = Vec::new();
             let sink = stream_json.then(NdjsonSink::stdout);
+            let turn_limit = if auto { max_turns } else { 1 };
 
-            loop {
+            for _turn in 0..turn_limit {
                 let batch = if let Some(ref specific) = step {
                     vec![specific.clone()]
                 } else {
@@ -446,9 +460,20 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     sink.as_ref(),
                 )?;
 
-                executed_step_ids.extend(batch_done);
+                for id in &batch_done {
+                    if !executed_step_ids.contains(id) {
+                        executed_step_ids.push(id.clone());
+                    }
+                }
 
-                if !auto || step.is_some() || engine.is_complete() || engine.has_blocked() {
+                if !auto || step.is_some() {
+                    break;
+                }
+
+                let continue_auto = advance_auto_turn(&mut engine, &batch_done, sink.as_ref())?;
+                store.save_run(engine.run())?;
+
+                if !continue_auto || engine.is_complete() || engine.has_blocked() {
                     break;
                 }
             }
@@ -619,6 +644,7 @@ struct PreparedStep {
     snapshot: Option<GitSnapshot>,
     snapshot_json: Option<String>,
     turn_index: u32,
+    has_downstream_verifier: bool,
 }
 
 enum WorkerOutcome {
@@ -643,6 +669,7 @@ enum WorkerOutcome {
         prompt: String,
         snapshot_json: Option<String>,
         diff: Option<String>,
+        shell_check: Option<ShellCheckResult>,
         runner_out: runner::RunnerOutput,
     },
 }
@@ -702,9 +729,11 @@ fn run_prepared_step(
             ));
         }
 
-        prep.prompt.push_str(
-            "\n\n## Verifier Output Format\nInspect the diff and shell output above. End your response with `VERDICT: PASS` or `VERDICT: FAIL`.",
-        );
+        if prep.step.runner != RunnerKind::BrowserHandoff {
+            prep.prompt.push_str(
+                "\n\n## Verifier Output Format\nInspect the diff and shell output above. End your response with `VERDICT: PASS` or `VERDICT: FAIL`.",
+            );
+        }
 
         let mut runner_chunk = |stream: StreamKind, text: &str| {
             if let Some(s) = sink {
@@ -769,6 +798,37 @@ fn run_prepared_step(
             None
         };
 
+        let shell_check = if prep.step.role.is_write_capable()
+            && !prep.has_downstream_verifier
+            && let Some(ref cmd) = prep.step.verify_command
+        {
+            if let Some(s) = sink {
+                s.emit(&EngineEvent::verify_shell_started(&run_id, &step_id, cmd));
+            }
+            let mut shell_chunk = |stream: StreamKind, text: &str| {
+                if let Some(s) = sink {
+                    s.emit(&EngineEvent::runner_chunk(&run_id, &step_id, stream, text));
+                }
+            };
+            let check = run_shell_verify(
+                &prep.repo_path,
+                cmd,
+                sink.map(|_| &mut shell_chunk as ChunkCallback<'_>),
+            )?;
+            if let Some(s) = sink {
+                s.emit(&EngineEvent::verify_shell_finished(
+                    &run_id,
+                    &step_id,
+                    &check.command,
+                    check.exit_code,
+                    check.combined_log(),
+                ));
+            }
+            Some(check)
+        } else {
+            None
+        };
+
         Ok(WorkerOutcome::Worker {
             step_id,
             turn_index: prep.turn_index,
@@ -778,6 +838,7 @@ fn run_prepared_step(
             prompt: prep.prompt,
             snapshot_json: prep.snapshot_json,
             diff,
+            shell_check,
             runner_out,
         })
     }
@@ -865,6 +926,12 @@ fn execute_batch(
             .effective_model(&step)
             .map(str::to_string);
 
+        let has_downstream_verifier = engine.run().steps.iter().any(|candidate| {
+            candidate.id != *step_id
+                && candidate.role == RoleKind::Verifier
+                && candidate.depends_on.iter().any(|dep| dep == step_id)
+        });
+
         prepared.push(PreparedStep {
             run_id: engine.run().id.clone(),
             step,
@@ -875,6 +942,7 @@ fn execute_batch(
             snapshot,
             snapshot_json,
             turn_index: base_turn_index + idx as u32,
+            has_downstream_verifier,
         });
     }
 
@@ -974,6 +1042,7 @@ fn execute_batch(
                 prompt,
                 snapshot_json,
                 diff,
+                shell_check,
                 runner_out,
             }) => {
                 engine.complete_worker_step(
@@ -997,10 +1066,34 @@ fn execute_batch(
                 turn.boss_directive = effective_directive;
                 turn.git_snapshot = snapshot_json;
                 turn.git_diff = diff;
-                turn.passed = Some(true);
+
+                let step_passed = if let Some(check) = shell_check {
+                    let report = VerifierReport {
+                        command: Some(check.command.clone()),
+                        exit_code: Some(check.exit_code),
+                        log: check.combined_log(),
+                        llm_verdict_passed: true,
+                        notes: turn.output.clone(),
+                    };
+                    turn.verifier_exit_code = Some(check.exit_code);
+                    turn.verifier_log = Some(report.formatted_log());
+                    if engine
+                        .run()
+                        .step(&step_id)
+                        .is_some_and(|s| s.requires_verification)
+                    {
+                        engine.submit_verification(&step_id, report, turn.session_id.clone())?
+                    } else {
+                        check.exit_code == 0
+                    }
+                } else {
+                    true
+                };
+
+                turn.passed = Some(step_passed);
                 engine.record_turn(turn)?;
                 completed_ids.push(step_id.clone());
-                results_for_events.push((step_id, true));
+                results_for_events.push((step_id, step_passed));
             }
             Err(err_msg) => {
                 let _ = engine.fail_step(&step_id, err_msg.clone());
@@ -1022,6 +1115,186 @@ fn execute_batch(
         return Err(err.into());
     }
     Ok(completed_ids)
+}
+
+fn format_verify_failure_reason(step: &StepNode) -> String {
+    if let Some(code) = step.last_verifier_exit_code
+        && code != 0
+    {
+        if let Some(ref log) = step.last_verifier_log
+            && !log.trim().is_empty()
+        {
+            return format!(
+                "Deterministic verification exited with status {code}:\n{}",
+                log.trim()
+            );
+        }
+        return format!("Deterministic verification exited with status {code}");
+    }
+
+    if let Some(ref output) = step.last_output {
+        if let VerifierVerdict::Reject(Some(reason)) = parse_verifier_verdict_detail(output) {
+            return reason;
+        }
+        if !output.trim().is_empty() {
+            return output.trim().to_string();
+        }
+    }
+
+    match &step.status {
+        StepStatus::Failed(reason) if !reason.trim().is_empty() => reason.clone(),
+        _ => "Verification failed".to_string(),
+    }
+}
+
+fn emit_auto_note(sink: Option<&NdjsonSink>, run_id: &str, step_id: &str, msg: &str) {
+    if let Some(s) = sink {
+        s.emit(&EngineEvent::runner_chunk(
+            run_id,
+            step_id,
+            StreamKind::Stdout,
+            msg,
+        ));
+    }
+}
+
+fn queue_auto_fix_on_step(
+    engine: &mut WorkflowEngine,
+    target_step_id: &str,
+    reason: &str,
+    sink: Option<&NdjsonSink>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let can_retry = engine
+        .run()
+        .step(target_step_id)
+        .is_some_and(|s| s.retry_count < s.max_retries);
+    if !can_retry {
+        emit_auto_note(
+            sink,
+            &engine.run().id.clone(),
+            target_step_id,
+            &format!("[auto] `{target_step_id}` has no retries remaining; leaving for human review"),
+        );
+        return Ok(false);
+    }
+    let attempt = engine.request_bug_fix(target_step_id, reason)?;
+    let run_id = engine.run().id.clone();
+    emit_auto_note(
+        sink,
+        &run_id,
+        target_step_id,
+        &format!("[auto] queued fix retry {attempt} for `{target_step_id}`"),
+    );
+    Ok(true)
+}
+
+/// Evaluates post-batch `--auto` state transitions (auto-approve or bounded retry).
+/// Returns `Ok(true)` if autonomous execution should proceed to the next ready batch.
+fn advance_auto_turn(
+    engine: &mut WorkflowEngine,
+    executed_ids: &[String],
+    sink: Option<&NdjsonSink>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    if engine.is_complete() || engine.has_blocked() {
+        return Ok(false);
+    }
+
+    // 1. Inspect completed Verifier steps first (failures or rejections trigger bounded upstream fix).
+    for step_id in executed_ids {
+        let Some(step) = engine.run().step(step_id).cloned() else {
+            continue;
+        };
+        if step.role != RoleKind::Verifier {
+            continue;
+        }
+
+        let rejection_reason = match &step.status {
+            StepStatus::Failed(_) => Some(format_verify_failure_reason(&step)),
+            StepStatus::NeedsApproval => {
+                match parse_verifier_verdict_detail(step.last_output.as_deref().unwrap_or("")) {
+                    VerifierVerdict::Approve => None,
+                    VerifierVerdict::Reject(reason_opt) => Some(
+                        reason_opt
+                            .filter(|r| !r.trim().is_empty())
+                            .unwrap_or_else(|| format_verify_failure_reason(&step)),
+                    ),
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(reason) = rejection_reason {
+            let upstream_ids: Vec<String> = step
+                .depends_on
+                .iter()
+                .filter(|dep_id| {
+                    engine
+                        .run()
+                        .step(dep_id)
+                        .is_some_and(|dep| dep.role.is_write_capable())
+                })
+                .cloned()
+                .collect();
+
+            let targets = if upstream_ids.is_empty() {
+                step.depends_on.clone()
+            } else {
+                upstream_ids
+            };
+            if targets.is_empty() {
+                return Ok(false);
+            }
+            for dep_id in targets {
+                if !queue_auto_fix_on_step(engine, &dep_id, &reason, sink)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    // 2. Retry write-capable steps whose own deterministic `--verify-cmd` failed.
+    for step_id in executed_ids {
+        let Some(step) = engine.run().step(step_id).cloned() else {
+            continue;
+        };
+        if step.role.is_write_capable() && matches!(step.status, StepStatus::Failed(_)) {
+            let reason = format_verify_failure_reason(&step);
+            if !queue_auto_fix_on_step(engine, step_id, &reason, sink)? {
+                return Ok(false);
+            }
+        }
+    }
+
+    // 3. Auto-approve steps currently awaiting approval (Planner, Implementer, passing Verifier).
+    let needs_approval_ids: Vec<String> = engine
+        .run()
+        .steps
+        .iter()
+        .filter(|s| s.status == StepStatus::NeedsApproval)
+        .map(|s| s.id.clone())
+        .collect();
+
+    for id in needs_approval_ids {
+        let Some(step) = engine.run().step(&id).cloned() else {
+            continue;
+        };
+        if step.status != StepStatus::NeedsApproval {
+            continue;
+        }
+        if step.role == RoleKind::Verifier
+            && matches!(
+                parse_verifier_verdict_detail(step.last_output.as_deref().unwrap_or("")),
+                VerifierVerdict::Reject(_)
+            )
+        {
+            return Ok(false);
+        }
+        engine.approve_step(&id)?;
+        let run_id = engine.run().id.clone();
+        emit_auto_note(sink, &run_id, &id, &format!("[auto] approved step `{id}`"));
+    }
+
+    Ok(!engine.is_complete() && !engine.has_blocked() && !select_ready_batch(engine.run()).is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1118,6 +1391,7 @@ fn invoke_runner(
             )
         }
         RunnerKind::ManualHandoff => run_manual_handoff(step, prompt, handoff_file, None),
+        RunnerKind::BrowserHandoff => run_browser_handoff(step, prompt, handoff_file, on_chunk),
     }
 }
 
@@ -1439,5 +1713,48 @@ mod tests {
         assert!(lines[1].contains("1/3 (implement: needs_verification)"));
         assert!(lines[1].contains("codex_cli"));
         assert!(lines[1].contains("Short goal"));
+    }
+
+    #[test]
+    fn cli_parses_clipboard_aliases_and_auto_max_turns() {
+        for alias in ["browser_handoff", "clipboard", "browser"] {
+            let cli = Cli::try_parse_from([
+                "synod",
+                "init",
+                "--goal",
+                "Test clipboard alias",
+                "--plan-runner",
+                alias,
+            ])
+            .unwrap();
+            match cli.command {
+                Commands::Init { plan_runner, .. } => {
+                    assert_eq!(
+                        plan_runner.map(RunnerKind::from),
+                        Some(RunnerKind::BrowserHandoff)
+                    );
+                }
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+
+        let default_run = Cli::try_parse_from(["synod", "run"]).unwrap();
+        match default_run.command {
+            Commands::Run { auto, max_turns, .. } => {
+                assert!(!auto);
+                assert_eq!(max_turns, 6);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let auto_run =
+            Cli::try_parse_from(["synod", "run", "--auto", "--max-turns", "9"]).unwrap();
+        match auto_run.command {
+            Commands::Run { auto, max_turns, .. } => {
+                assert!(auto);
+                assert_eq!(max_turns, 9);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

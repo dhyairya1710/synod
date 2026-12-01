@@ -1,0 +1,478 @@
+use std::collections::hash_map::DefaultHasher;
+use std::env;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use synod_core::{RoleKind, StepNode};
+
+/// Default polling interval when waiting for a browser handoff reply.
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Default timeout in seconds when `SYNOD_CLIPBOARD_TIMEOUT_SECS` is unset.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 900;
+
+/// Returns configured clipboard polling timeout from `SYNOD_CLIPBOARD_TIMEOUT_SECS`.
+pub fn clipboard_timeout() -> Duration {
+    let secs = env::var("SYNOD_CLIPBOARD_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardBackend {
+    Wayland,
+    Xclip,
+    Xsel,
+    MacOs,
+}
+
+fn command_exists(name: &str) -> bool {
+    let Some(path_os) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&path_os).any(|dir| {
+        let candidate = dir.join(name);
+        if !candidate.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&candidate)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
+}
+
+fn select_system_backend() -> io::Result<ClipboardBackend> {
+    if cfg!(target_os = "macos") && command_exists("pbcopy") && command_exists("pbpaste") {
+        return Ok(ClipboardBackend::MacOs);
+    }
+
+    let wayland_active = env::var("WAYLAND_DISPLAY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if wayland_active && command_exists("wl-copy") && command_exists("wl-paste") {
+        return Ok(ClipboardBackend::Wayland);
+    }
+
+    if command_exists("xclip") {
+        return Ok(ClipboardBackend::Xclip);
+    }
+    if command_exists("xsel") {
+        return Ok(ClipboardBackend::Xsel);
+    }
+    if command_exists("pbcopy") && command_exists("pbpaste") {
+        return Ok(ClipboardBackend::MacOs);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no clipboard utility found (expected SYNOD_CLIPBOARD_FILE, wl-copy/wl-paste, xclip, xsel, or pbcopy/pbpaste)",
+    ))
+}
+
+fn run_command_write(bin: &str, args: &[&str], text: &str, detach_stdio: bool) -> io::Result<()> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::piped());
+    if detach_stdio {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    }
+
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes())?;
+    }
+
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "clipboard command `{bin}` exited with status {status}"
+        )))
+    }
+}
+
+fn run_command_read(bin: &str, args: &[&str], allow_empty_failure: bool) -> io::Result<String> {
+    let out = Command::new(bin).args(args).output()?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    if allow_empty_failure && out.stdout.is_empty() {
+        return Ok(String::new());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(format!(
+        "clipboard command `{bin}` failed ({}): {}",
+        out.status,
+        stderr.trim()
+    )))
+}
+
+fn write_clipboard_file(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("clipboard"),
+        uuid::Uuid::new_v4()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, text.as_bytes())?;
+    fs::rename(&tmp_path, path)
+}
+
+/// Writes UTF-8 text to the active clipboard (`SYNOD_CLIPBOARD_FILE` or OS clipboard).
+pub fn write_clipboard(text: &str) -> io::Result<()> {
+    if let Ok(file_path) = env::var("SYNOD_CLIPBOARD_FILE")
+        && !file_path.trim().is_empty()
+    {
+        return write_clipboard_file(Path::new(&file_path), text);
+    }
+
+    match select_system_backend()? {
+        ClipboardBackend::Wayland => run_command_write("wl-copy", &[], text, true),
+        ClipboardBackend::Xclip => {
+            run_command_write("xclip", &["-selection", "clipboard"], text, true)
+        }
+        ClipboardBackend::Xsel => {
+            run_command_write("xsel", &["--clipboard", "--input"], text, true)
+        }
+        ClipboardBackend::MacOs => run_command_write("pbcopy", &[], text, false),
+    }
+}
+
+/// Reads UTF-8 text from the active clipboard (`SYNOD_CLIPBOARD_FILE` or OS clipboard).
+pub fn read_clipboard() -> io::Result<String> {
+    if let Ok(file_path) = env::var("SYNOD_CLIPBOARD_FILE")
+        && !file_path.trim().is_empty()
+    {
+        return match fs::read_to_string(&file_path) {
+            Ok(contents) => Ok(contents),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) => Err(err),
+        };
+    }
+
+    match select_system_backend()? {
+        ClipboardBackend::Wayland => run_command_read("wl-paste", &["--no-newline"], true),
+        ClipboardBackend::Xclip => run_command_read("xclip", &["-selection", "clipboard", "-o"], true),
+        ClipboardBackend::Xsel => run_command_read("xsel", &["--clipboard", "--output"], true),
+        ClipboardBackend::MacOs => run_command_read("pbpaste", &[], false),
+    }
+}
+
+/// Sends a best-effort non-blocking desktop notification using `notify-send`.
+pub fn notify_desktop(message: &str) {
+    if !command_exists("notify-send") {
+        return;
+    }
+    let _ = Command::new("notify-send")
+        .args(["Synod", message])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Appends browser handoff instructions to an outgoing step prompt.
+pub fn format_browser_handoff_prompt(step: &StepNode, prompt: &str) -> String {
+    let mut out = prompt.trim_end().to_string();
+    out.push_str("\n\n---\n## SYNOD Response Format\n");
+    out.push_str(&format!(
+        "Start your response on line 1 with: SYNOD_REPLY:{}\n",
+        step.id
+    ));
+    if step.role == RoleKind::Verifier {
+        out.push_str(
+            "Include either VERDICT: APPROVE or VERDICT: REJECT <concrete reason> on its own line.\n",
+        );
+    }
+    out
+}
+
+fn normalize_newlines(input: &str) -> String {
+    input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn text_hash(input: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    input.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn strip_reply_header<'a>(step_id: &str, text: &'a str) -> Option<&'a str> {
+    let trimmed = text.trim_start();
+    let expected_prefix = format!("SYNOD_REPLY:{step_id}");
+    let after_prefix = trimmed.strip_prefix(&expected_prefix)?;
+
+    // Reject partial prefix matches such as `SYNOD_REPLY:plan` vs `SYNOD_REPLY:plan_b`.
+    if after_prefix
+        .chars()
+        .next()
+        .is_some_and(|ch| !ch.is_whitespace() && ch != ':')
+    {
+        return None;
+    }
+
+    match after_prefix.find('\n') {
+        Some(nl) => Some(&after_prefix[nl + 1..]),
+        None => Some(""),
+    }
+}
+
+/// Validates and extracts a browser handoff reply from clipboard text.
+/// Returns `None` when the clipboard still contains the outgoing prompt or does not start
+/// with `SYNOD_REPLY:<step_id>` (allowing leading whitespace or an outer markdown fence).
+pub fn parse_clipboard_reply(
+    step_id: &str,
+    outgoing_prompt: &str,
+    clipboard_text: &str,
+) -> Option<String> {
+    let norm_outgoing = normalize_newlines(outgoing_prompt);
+    let norm_clip = normalize_newlines(clipboard_text);
+
+    if norm_clip == norm_outgoing
+        || norm_clip.trim() == norm_outgoing.trim()
+        || text_hash(norm_clip.trim()) == text_hash(norm_outgoing.trim())
+    {
+        return None;
+    }
+
+    let trimmed = norm_clip.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (raw_body, unwrapped_fence) = if let Some(body) = strip_reply_header(step_id, trimmed) {
+        (body, false)
+    } else if trimmed.starts_with("```") {
+        let (_, after_fence) = trimmed.split_once('\n')?;
+        let body = strip_reply_header(step_id, after_fence)?;
+        (body, true)
+    } else {
+        return None;
+    };
+
+    let mut clean = raw_body.trim();
+    if unwrapped_fence && let Some(without_closing) = clean.strip_suffix("```")
+        && (without_closing.is_empty() || without_closing.ends_with('\n'))
+    {
+        clean = without_closing.trim();
+    }
+
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+/// Errors produced while waiting for a clipboard reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollError {
+    Timeout { step_id: String, timeout_secs: u64 },
+    Cancelled { step_id: String },
+    Io(String),
+}
+
+/// Polls a clipboard reader until a valid `SYNOD_REPLY:<step_id>` reply arrives,
+/// `cancel` becomes `true`, or `timeout` elapses.
+pub fn poll_clipboard_reply_with<F>(
+    step_id: &str,
+    outgoing_prompt: &str,
+    poll_interval: Duration,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    mut read_fn: F,
+) -> Result<String, PollError>
+where
+    F: FnMut() -> io::Result<String>,
+{
+    let start = Instant::now();
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(PollError::Cancelled {
+                step_id: step_id.to_string(),
+            });
+        }
+
+        let current = read_fn().map_err(|e| PollError::Io(e.to_string()))?;
+        if let Some(reply) = parse_clipboard_reply(step_id, outgoing_prompt, &current) {
+            return Ok(reply);
+        }
+
+        if start.elapsed() >= timeout {
+            return Err(PollError::Timeout {
+                step_id: step_id.to_string(),
+                timeout_secs: timeout.as_secs(),
+            });
+        }
+
+        std::thread::sleep(poll_interval);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use synod_core::RunnerKind;
+
+    #[test]
+    fn format_prompt_appends_reply_header_and_verifier_verdict_rule() {
+        let plan = StepNode::new(
+            "plan",
+            "Plan",
+            RoleKind::Planner,
+            RunnerKind::BrowserHandoff,
+            "Make plan",
+        );
+        let plan_prompt = format_browser_handoff_prompt(&plan, "## Goal\nShip it\n");
+        assert!(plan_prompt.contains("Start your response on line 1 with: SYNOD_REPLY:plan"));
+        assert!(!plan_prompt.contains("VERDICT: APPROVE"));
+
+        let verify = StepNode::new(
+            "verify",
+            "Verify",
+            RoleKind::Verifier,
+            RunnerKind::BrowserHandoff,
+            "Verify diff",
+        );
+        let verify_prompt = format_browser_handoff_prompt(&verify, "## Diff\n+ok");
+        assert!(verify_prompt.contains("Start your response on line 1 with: SYNOD_REPLY:verify"));
+        assert!(verify_prompt.contains(
+            "Include either VERDICT: APPROVE or VERDICT: REJECT <concrete reason> on its own line."
+        ));
+    }
+
+    #[test]
+    fn parse_clipboard_reply_ignores_prompt_and_handles_whitespace_and_fences() {
+        let step = StepNode::new(
+            "plan",
+            "Plan",
+            RoleKind::Planner,
+            RunnerKind::BrowserHandoff,
+            "Make plan",
+        );
+        let outgoing = format_browser_handoff_prompt(&step, "Base prompt");
+
+        // 1. Outgoing prompt itself (echo) must be ignored
+        assert_eq!(parse_clipboard_reply("plan", &outgoing, &outgoing), None);
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, &format!("  \n{outgoing}\n  ")),
+            None
+        );
+
+        // 2. Wrong step_id or prefix mismatch must be ignored
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, "SYNOD_REPLY:plan_b\nOther body"),
+            None
+        );
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, "Random clipboard text"),
+            None
+        );
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, "SYNOD_REPLY:plan\n   "),
+            None
+        );
+
+        // 3. Leading whitespace + clean strip
+        let with_ws = "\n\n   SYNOD_REPLY:plan   \r\nStep 1: Add module\r\nStep 2: Add test\r\n";
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, with_ws),
+            Some("Step 1: Add module\nStep 2: Add test".to_string())
+        );
+
+        // 4. Outer markdown fence wrapping SYNOD_REPLY
+        let fenced = "```markdown\nSYNOD_REPLY:plan\n1. Refactor foo\n2. Run cargo test\n```\n";
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, fenced),
+            Some("1. Refactor foo\n2. Run cargo test".to_string())
+        );
+
+        // 5. Inner markdown block inside body stays intact
+        let inner_fence = "SYNOD_REPLY:plan\nSummary:\n```rust\nfn ok() {}\n```\nDone";
+        assert_eq!(
+            parse_clipboard_reply("plan", &outgoing, inner_fence),
+            Some("Summary:\n```rust\nfn ok() {}\n```\nDone".to_string())
+        );
+    }
+
+    #[test]
+    fn poll_clipboard_reply_handles_retry_timeout_and_cancellation() {
+        let attempts = RefCell::new(0usize);
+        let outgoing = "Prompt text\nStart your response on line 1 with: SYNOD_REPLY:plan";
+        let res = poll_clipboard_reply_with(
+            "plan",
+            outgoing,
+            Duration::from_millis(5),
+            Duration::from_secs(1),
+            None,
+            || {
+                let mut count = attempts.borrow_mut();
+                *count += 1;
+                if *count < 3 {
+                    Ok(outgoing.to_string())
+                } else {
+                    Ok("SYNOD_REPLY:plan\nApproved plan".to_string())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(res, "Approved plan");
+        assert_eq!(*attempts.borrow(), 3);
+
+        // Cancellation
+        let cancel = AtomicBool::new(true);
+        let cancel_err = poll_clipboard_reply_with(
+            "plan",
+            outgoing,
+            Duration::from_millis(5),
+            Duration::from_secs(1),
+            Some(&cancel),
+            || Ok(outgoing.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            cancel_err,
+            PollError::Cancelled {
+                step_id: "plan".to_string()
+            }
+        );
+
+        // Timeout
+        let timeout_err = poll_clipboard_reply_with(
+            "plan",
+            outgoing,
+            Duration::from_millis(5),
+            Duration::from_millis(15),
+            None,
+            || Ok("still unrelated".to_string()),
+        )
+        .unwrap_err();
+        assert!(matches!(timeout_err, PollError::Timeout { .. }));
+    }
+}

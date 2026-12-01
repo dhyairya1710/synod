@@ -37,6 +37,9 @@ pub enum RunnerError {
     #[error("manual handoff aborted: {0}")]
     ManualHandoffAborted(String),
 
+    #[error("browser clipboard handoff failed: {0}")]
+    BrowserHandoffFailed(String),
+
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -627,21 +630,145 @@ pub fn run_manual_handoff(
     })
 }
 
-/// Parses a Verifier bot's textual verdict (`VERDICT: PASS` vs `VERDICT: FAIL`).
-pub fn parse_verifier_verdict(text: &str) -> bool {
-    for line in text.lines().rev() {
-        let upper = line.trim().to_ascii_uppercase();
-        if upper.starts_with("VERDICT:") {
-            let rest = upper.trim_start_matches("VERDICT:").trim();
-            if rest.starts_with("FAIL") || rest.starts_with("REJECT") || rest.starts_with("NO") {
-                return false;
+/// Executes a Smart Clipboard Handoff turn for a `BrowserHandoff` step.
+pub fn run_browser_handoff(
+    step: &StepNode,
+    prompt: &str,
+    handoff_file: Option<&Path>,
+    on_chunk: Option<ChunkCallback<'_>>,
+) -> Result<RunnerOutput> {
+    run_browser_handoff_with_cancel(step, prompt, handoff_file, on_chunk, None)
+}
+
+/// Executes a Smart Clipboard Handoff turn with optional cancellation flag.
+pub fn run_browser_handoff_with_cancel(
+    step: &StepNode,
+    prompt: &str,
+    handoff_file: Option<&Path>,
+    mut on_chunk: Option<ChunkCallback<'_>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<RunnerOutput> {
+    if let Some(path) = handoff_file {
+        let raw = fs::read_to_string(path)?;
+        let outgoing = crate::clipboard::format_browser_handoff_prompt(step, prompt);
+        let body = crate::clipboard::parse_clipboard_reply(&step.id, &outgoing, &raw)
+            .unwrap_or_else(|| raw.trim().to_string());
+        if body.is_empty() {
+            return Err(RunnerError::BrowserHandoffFailed(format!(
+                "handoff response file '{}' is empty",
+                path.display()
+            )));
+        }
+        if let Some(cb) = on_chunk.as_deref_mut() {
+            cb(StreamKind::Stdout, &body);
+        }
+        return Ok(RunnerOutput {
+            text: body,
+            session_id: step.session_id.clone(),
+            raw_events: Vec::new(),
+        });
+    }
+
+    let outgoing = crate::clipboard::format_browser_handoff_prompt(step, prompt);
+    crate::clipboard::write_clipboard(&outgoing)?;
+    crate::clipboard::notify_desktop(&format!(
+        "Prompt for `{}` ({}) copied to clipboard. Paste into AI and copy reply starting with SYNOD_REPLY:{}",
+        step.id, step.role, step.id
+    ));
+
+    let waiting_msg = format!(
+        "[browser_handoff] Prompt for step `{}` copied to clipboard. Waiting for reply starting with `SYNOD_REPLY:{}`...",
+        step.id, step.id
+    );
+    if let Some(cb) = on_chunk.as_deref_mut() {
+        cb(StreamKind::Stdout, &waiting_msg);
+    } else {
+        eprintln!("{waiting_msg}");
+    }
+
+    let timeout = crate::clipboard::clipboard_timeout();
+    let body = crate::clipboard::poll_clipboard_reply_with(
+        &step.id,
+        &outgoing,
+        crate::clipboard::DEFAULT_POLL_INTERVAL,
+        timeout,
+        cancel,
+        crate::clipboard::read_clipboard,
+    )
+    .map_err(|err| match err {
+        crate::clipboard::PollError::Timeout {
+            step_id,
+            timeout_secs,
+        } => RunnerError::BrowserHandoffFailed(format!(
+            "timed out after {timeout_secs}s waiting for `SYNOD_REPLY:{step_id}`"
+        )),
+        crate::clipboard::PollError::Cancelled { step_id } => {
+            RunnerError::BrowserHandoffFailed(format!(
+                "cancelled while waiting for `SYNOD_REPLY:{step_id}`"
+            ))
+        }
+        crate::clipboard::PollError::Io(msg) => RunnerError::BrowserHandoffFailed(msg),
+    })?;
+
+    if let Some(cb) = on_chunk {
+        cb(StreamKind::Stdout, &body);
+    }
+
+    Ok(RunnerOutput {
+        text: body,
+        session_id: step.session_id.clone(),
+        raw_events: Vec::new(),
+    })
+}
+
+/// Structured outcome parsed from a Verifier bot's response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifierVerdict {
+    Approve,
+    Reject(Option<String>),
+}
+
+/// Parses `VERDICT: APPROVE` / `PASS` vs `VERDICT: REJECT <reason>` / `FAIL <reason>`
+/// (case-insensitive line match, preferring the final verdict line in the response).
+pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
+    for raw_line in text.lines().rev() {
+        let cleaned = raw_line
+            .trim()
+            .trim_start_matches(['-', '*', '>', '`', ' '])
+            .trim_end_matches(['*', '`', ' ']);
+        let Some(prefix) = cleaned.get(..8) else {
+            continue;
+        };
+        if !prefix.eq_ignore_ascii_case("verdict:") {
+            continue;
+        }
+        let rest = cleaned[8..].trim();
+        let first_token = rest
+            .split(|c: char| c.is_whitespace() || c == ':' || c == '-')
+            .next()
+            .unwrap_or("");
+        let token_upper = first_token.to_ascii_uppercase();
+        let after_token = rest[first_token.len()..]
+            .trim_start_matches(|c: char| c == ':' || c == '-' || c.is_whitespace())
+            .trim();
+
+        match token_upper.as_str() {
+            "REJECT" | "REJECTED" | "FAIL" | "FAILED" | "NO" => {
+                let reason = (!after_token.is_empty()).then(|| after_token.to_string());
+                return VerifierVerdict::Reject(reason);
             }
-            if rest.starts_with("PASS") || rest.starts_with("APPROVE") || rest.starts_with("YES") {
-                return true;
+            "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "YES" => {
+                return VerifierVerdict::Approve;
             }
+            _ => {}
         }
     }
-    true
+    VerifierVerdict::Approve
+}
+
+/// Parses a Verifier bot's textual verdict (`VERDICT: PASS`/`APPROVE` vs `VERDICT: FAIL`/`REJECT`).
+pub fn parse_verifier_verdict(text: &str) -> bool {
+    matches!(parse_verifier_verdict_detail(text), VerifierVerdict::Approve)
 }
 
 fn is_git_repo(repo_path: &Path) -> bool {
@@ -1251,5 +1378,33 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
 
         let args = fs::read_to_string(args_log).unwrap();
         assert!(args.contains("--output-format stream-json --verbose"));
+    }
+
+    #[test]
+    fn verdict_detail_parser_handles_approve_and_reject_with_reason() {
+        assert_eq!(
+            parse_verifier_verdict_detail("Looks great!\nVERDICT: APPROVE"),
+            VerifierVerdict::Approve
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("  **verdict: approve**  "),
+            VerifierVerdict::Approve
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("Issues found:\nverdict: reject Missing null check in parser"),
+            VerifierVerdict::Reject(Some("Missing null check in parser".to_string()))
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("- VERDICT: REJECT: Return type mismatch"),
+            VerifierVerdict::Reject(Some("Return type mismatch".to_string()))
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("Check failed\nVERDICT: FAIL - Exit code 1"),
+            VerifierVerdict::Reject(Some("Exit code 1".to_string()))
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("Earlier said VERDICT: REJECT old issue\nFixed\nVERDICT: APPROVE"),
+            VerifierVerdict::Approve
+        );
     }
 }

@@ -446,7 +446,7 @@ impl WorkflowEngine {
     /// In-Place Bug Fix Protocol + Loop Circuit Breaker.
     /// Re-queues only the offending step in place while leaving upstream steps `Approved`
     /// and flipping downstream dependent steps to `Stale`.
-    pub fn request_bug_fix(&mut self, target_step_id: &str, _reason: &str) -> Result<u32> {
+    pub fn request_bug_fix(&mut self, target_step_id: &str, reason: &str) -> Result<u32> {
         let active: Vec<String> = self
             .run
             .steps
@@ -489,6 +489,10 @@ impl WorkflowEngine {
         step.retry_count += 1;
         step.revision += 1;
         step.status = StepStatus::Ready;
+        let trimmed = reason.trim();
+        if !trimmed.is_empty() {
+            step.pending_directive = Some(trimmed.to_string());
+        }
         let retries = step.retry_count;
 
         self.mark_downstream_stale(target_step_id);

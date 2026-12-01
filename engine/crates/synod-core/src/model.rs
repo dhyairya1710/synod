@@ -55,6 +55,8 @@ pub enum RunnerKind {
     CodexCli,
     ClaudeCli,
     ManualHandoff,
+    #[serde(alias = "clipboard", alias = "browser")]
+    BrowserHandoff,
 }
 
 impl fmt::Display for RunnerKind {
@@ -63,6 +65,7 @@ impl fmt::Display for RunnerKind {
             Self::CodexCli => f.write_str("codex_cli"),
             Self::ClaudeCli => f.write_str("claude_cli"),
             Self::ManualHandoff => f.write_str("manual_handoff"),
+            Self::BrowserHandoff => f.write_str("browser_handoff"),
         }
     }
 }
@@ -424,6 +427,7 @@ impl CustomRunnerSpec {
                     "codex" | "codex_cli" => Ok(RunnerKind::CodexCli),
                     "claude" | "claude_cli" => Ok(RunnerKind::ClaudeCli),
                     "manual" | "manual_handoff" => Ok(RunnerKind::ManualHandoff),
+                    "browser" | "browser_handoff" | "clipboard" => Ok(RunnerKind::BrowserHandoff),
                     _ => Err(SynodError::InvalidData(format!(
                         "unknown runner '{raw}' in DAG spec"
                     ))),
@@ -578,16 +582,18 @@ mod tests {
         let raw = r#"[
             {"id": "plan_a", "role": "planner", "prompt_override": "Plan A"},
             {"id": "plan_b", "role": "planner", "runner": "claude"},
-            {"id": "impl", "role": "implementer", "deps": ["plan_a", "plan_b"]}
+            {"id": "plan_c", "role": "planner", "runner": "clipboard"},
+            {"id": "impl", "role": "implementer", "deps": ["plan_a", "plan_b", "plan_c"]}
         ]"#;
         let parsed = parse_dag_json(raw, RunnerKind::CodexCli, 3, None).unwrap();
-        assert_eq!(parsed.steps.len(), 3);
+        assert_eq!(parsed.steps.len(), 4);
         assert_eq!(parsed.steps[0].runner, RunnerKind::CodexCli);
         assert_eq!(parsed.steps[0].instructions, "Plan A");
         assert_eq!(parsed.steps[1].runner, RunnerKind::ClaudeCli);
-        assert_eq!(parsed.steps[2].depends_on, vec!["plan_a", "plan_b"]);
-        assert_eq!(parsed.steps[2].max_retries, 3);
-        assert!(!parsed.steps[2].requires_verification);
+        assert_eq!(parsed.steps[2].runner, RunnerKind::BrowserHandoff);
+        assert_eq!(parsed.steps[3].depends_on, vec!["plan_a", "plan_b", "plan_c"]);
+        assert_eq!(parsed.steps[3].max_retries, 3);
+        assert!(!parsed.steps[3].requires_verification);
 
         let obj_raw = r#"{
             "goal": "From file",
