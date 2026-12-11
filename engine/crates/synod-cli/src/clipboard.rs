@@ -2,7 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,18 +88,15 @@ fn select_system_backend() -> io::Result<ClipboardBackend> {
 fn run_command_write(bin: &str, args: &[&str], text: &str, detach_stdio: bool) -> io::Result<()> {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::piped());
-    if detach_stdio {
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    } else {
-        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-    }
-
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(text.as_bytes())?;
-    }
-
-    let status = child.wait()?;
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = crate::process::spawn(&mut cmd)?;
+    let mut pipe = child.stdin.take().expect("piped stdin");
+    let status = std::thread::scope(|scope| -> io::Result<_> {
+        let writer = scope.spawn(move || pipe.write_all(text.as_bytes()));
+        let status = crate::process::wait(&mut child, Some(command_timeout()), detach_stdio)?;
+        writer.join().expect("clipboard writer panicked")?;
+        Ok(status)
+    })?;
     if status.success() {
         Ok(())
     } else {
@@ -110,19 +107,25 @@ fn run_command_write(bin: &str, args: &[&str], text: &str, detach_stdio: bool) -
 }
 
 fn run_command_read(bin: &str, args: &[&str], allow_empty_failure: bool) -> io::Result<String> {
-    let out = Command::new(bin).args(args).output()?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = crate::process::spawn(&mut cmd)?;
+    let mut pipe = child.stdout.take().expect("piped stdout");
+    let mut bytes = Vec::new();
+    let status = std::thread::scope(|scope| -> io::Result<_> {
+        let reader = scope.spawn(|| pipe.read_to_end(&mut bytes));
+        let status = crate::process::wait(&mut child, Some(command_timeout()), false)?;
+        reader.join().expect("clipboard reader panicked")?;
+        Ok(status)
+    })?;
+    if status.success() || (allow_empty_failure && bytes.is_empty()) {
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
-    if allow_empty_failure && out.stdout.is_empty() {
-        return Ok(String::new());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    Err(io::Error::other(format!(
-        "clipboard command `{bin}` failed ({}): {}",
-        out.status,
-        stderr.trim()
-    )))
+    Err(io::Error::other(format!("clipboard command `{bin}` failed ({status})")))
+}
+
+fn command_timeout() -> Duration {
+    clipboard_timeout().min(Duration::from_secs(5))
 }
 
 fn write_clipboard_file(path: &Path, text: &str) -> io::Result<()> {
@@ -188,12 +191,11 @@ pub fn notify_desktop(message: &str) {
     if !command_exists("notify-send") {
         return;
     }
-    let _ = Command::new("notify-send")
-        .args(["Synod", message])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut command = Command::new("notify-send");
+    command.args(["Synod", message]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = crate::process::spawn(&mut command) {
+        let _ = crate::process::wait(&mut child, Some(Duration::from_millis(500)), false);
+    }
 }
 
 /// Appends browser handoff instructions to an outgoing step prompt.
@@ -225,21 +227,8 @@ fn text_hash(input: &str) -> u64 {
 fn strip_reply_header<'a>(step_id: &str, text: &'a str) -> Option<&'a str> {
     let trimmed = text.trim_start();
     let expected_prefix = format!("SYNOD_REPLY:{step_id}");
-    let after_prefix = trimmed.strip_prefix(&expected_prefix)?;
-
-    // Reject partial prefix matches such as `SYNOD_REPLY:plan` vs `SYNOD_REPLY:plan_b`.
-    if after_prefix
-        .chars()
-        .next()
-        .is_some_and(|ch| !ch.is_whitespace() && ch != ':')
-    {
-        return None;
-    }
-
-    match after_prefix.find('\n') {
-        Some(nl) => Some(&after_prefix[nl + 1..]),
-        None => Some(""),
-    }
+    let (header, body) = trimmed.split_once('\n')?;
+    (header.trim_end() == expected_prefix).then_some(body)
 }
 
 /// Validates and extracts a browser handoff reply from clipboard text.

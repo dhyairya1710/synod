@@ -41,8 +41,20 @@ export function parseAgentOutput(raw: string): AgentOutput {
     } catch { /* It may be NDJSON, a partial event, or a normal Markdown link. */ }
   }
   const prose: string[] = [];
+  let fence = '';
   for (const line of raw.split('\n')) {
     const value = line.trim();
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      prose.push(line);
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+      continue;
+    }
+    if (marker) {
+      fence = marker[1];
+      prose.push(line);
+      continue;
+    }
     const transportLine = /^(?:\{|\[(?:\s*\{|\s*")|"[^"\n]+"\s*:|[}\]]\s*,?\s*$)/.test(value);
     if (transportLine) {
       try { consume(JSON.parse(value)); } catch { /* Incomplete records belong only in raw Stream. */ }

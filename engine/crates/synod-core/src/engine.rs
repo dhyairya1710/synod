@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use chrono::Utc;
 
 use crate::error::{Result, SynodError};
-use crate::model::{BotTurn, RoleKind, StepNode, StepStatus, VerifierReport, WorkflowRun};
+use crate::model::{BotTurn, RoleKind, RunnerKind, StepNode, StepStatus, VerifierReport, WorkflowRun};
 
 /// Validates a set of DAG steps and returns a deterministic topological ordering of step IDs.
 pub fn validate_dag(steps: &[StepNode]) -> Result<Vec<String>> {
@@ -152,7 +152,8 @@ pub fn select_ready_batch(run: &WorkflowRun) -> Vec<String> {
         .steps
         .iter()
         .any(|s| s.status.is_running() && s.role.is_write_capable());
-    let mut selected = Vec::with_capacity(available);
+    let mut has_handoff = run.steps.iter().any(|s| s.status.is_running() && matches!(s.runner, RunnerKind::BrowserHandoff | RunnerKind::ManualHandoff));
+    let mut selected = Vec::with_capacity(available.min(run.steps.len()));
 
     for step in &run.steps {
         if selected.len() >= available {
@@ -161,12 +162,15 @@ pub fn select_ready_batch(run: &WorkflowRun) -> Vec<String> {
         if step.status != StepStatus::Ready || !deps_satisfied_for_batch(run, step) {
             continue;
         }
+        let handoff = matches!(step.runner, RunnerKind::BrowserHandoff | RunnerKind::ManualHandoff);
+        if handoff && has_handoff { continue; }
         if step.role.is_write_capable() {
             if has_write_capable {
                 continue;
             }
             has_write_capable = true;
         }
+        has_handoff |= handoff;
         selected.push(step.id.clone());
     }
 
@@ -227,23 +231,7 @@ impl WorkflowEngine {
     /// Returns currently `Ready` steps whose dependencies are satisfied under `can_schedule`,
     /// capped by remaining `max_concurrency` capacity.
     pub fn next_schedulable_steps(&self) -> Vec<&StepNode> {
-        let running = self
-            .run
-            .steps
-            .iter()
-            .filter(|s| s.status.is_running())
-            .count();
-        let available = self.run.max_concurrency.saturating_sub(running);
-        if available == 0 {
-            return Vec::new();
-        }
-
-        self.run
-            .steps
-            .iter()
-            .filter(|s| s.status == StepStatus::Ready && self.can_schedule(s))
-            .take(available)
-            .collect()
+        select_ready_batch(&self.run).iter().filter_map(|id| self.run.step(id)).collect()
     }
 
     /// Transitions a `Ready` step to `Running`, enforcing `max_concurrency` and dependency approval.
@@ -321,7 +309,7 @@ impl WorkflowEngine {
         }
         step.pending_directive = None;
 
-        if step.requires_verification {
+        if step.requires_verification || (step.role.is_write_capable() && step.verify_command.is_some()) {
             step.status = StepStatus::NeedsVerification;
         } else {
             step.status = StepStatus::NeedsApproval;
@@ -369,6 +357,11 @@ impl WorkflowEngine {
         let exit_code = report.exit_code;
 
         let is_verifier_role = step.role == RoleKind::Verifier;
+        let pending_review = !is_verifier_role && self.run.steps.iter().any(|candidate| {
+            candidate.role == RoleKind::Verifier
+                && candidate.depends_on.iter().any(|dep| dep == step_id)
+                && !candidate.status.is_approved()
+        });
         let target_ids: Vec<String> = if is_verifier_role {
             step.depends_on.clone()
         } else {
@@ -388,12 +381,21 @@ impl WorkflowEngine {
             if is_verifier_role {
                 step.status = StepStatus::Approved;
                 for tid in &target_ids {
+                    let all_passed = self.run.steps.iter().filter(|s| {
+                        s.role == RoleKind::Verifier && s.depends_on.contains(tid)
+                    }).all(|s| s.status.is_approved());
                     if let Some(target) = self.run.step_mut(tid) {
-                        target.status = StepStatus::NeedsApproval;
-                        target.last_verifier_log = Some(formatted_log.clone());
-                        target.last_verifier_exit_code = exit_code;
+                        if all_passed && target.status == StepStatus::NeedsVerification {
+                            target.status = StepStatus::NeedsApproval;
+                        }
+                        if all_passed {
+                            target.last_verifier_log = Some(formatted_log.clone());
+                            target.last_verifier_exit_code = exit_code;
+                        }
                     }
                 }
+            } else if pending_review {
+                step.status = StepStatus::NeedsVerification;
             } else {
                 step.status = StepStatus::NeedsApproval;
             }
@@ -607,7 +609,7 @@ impl WorkflowEngine {
     }
 
     pub fn next_turn_index(&self) -> u32 {
-        self.run.turns.len() as u32 + 1
+        self.run.turns.iter().map(|turn| turn.turn_index).max().unwrap_or(0) + 1
     }
 
     /// Builds a prompt with verbatim injection of approved plans, upstream outputs,
@@ -773,32 +775,7 @@ impl WorkflowEngine {
     }
 
     fn can_schedule(&self, step: &StepNode) -> bool {
-        if step.depends_on.is_empty() {
-            return true;
-        }
-        if step.role == RoleKind::Verifier {
-            let all_deps_ready = step.depends_on.iter().all(|dep_id| {
-                self.run.step(dep_id).is_some_and(|dep| {
-                    dep.status == StepStatus::NeedsVerification || dep.status.is_approved()
-                })
-            });
-            let has_target_to_verify = step.depends_on.iter().any(|dep_id| {
-                self.run.step(dep_id).is_some_and(|dep| {
-                    dep.status == StepStatus::NeedsVerification
-                })
-            });
-            all_deps_ready && has_target_to_verify
-        } else {
-            self.all_deps_approved(step)
-        }
-    }
-
-    fn all_deps_approved(&self, step: &StepNode) -> bool {
-        step.depends_on.iter().all(|dep_id| {
-            self.run
-                .step(dep_id)
-                .is_some_and(|dep| dep.status.is_approved())
-        })
+        deps_satisfied_for_batch(&self.run, step)
     }
 
     fn unmet_dependencies(&self, step: &StepNode) -> Vec<String> {
@@ -1510,4 +1487,63 @@ mod tests {
         );
         assert!(select_ready_batch(&run_unmet).is_empty());
     }
+    #[test]
+    fn batch_reserves_single_handoff_and_bounds_capacity_by_steps() {
+        let make = |id, runner| StepNode::new(id, id, RoleKind::Planner, runner, "");
+        let run = WorkflowRun::new("goal", ".", RunnerKind::CodexCli, None, usize::MAX, vec![
+            make("a", RunnerKind::BrowserHandoff), make("b", RunnerKind::BrowserHandoff),
+            make("c", RunnerKind::CodexCli),
+        ]);
+        let engine = WorkflowEngine::new(run).unwrap();
+        assert_eq!(select_ready_batch(engine.run()), ["a", "c"]);
+    }
+
+    #[test]
+    fn sibling_reviews_must_all_pass_before_target_can_be_approved() {
+        for results in [[true, false], [false, true], [true, true]] {
+            let worker = StepNode::new("work", "Work", RoleKind::Implementer, RunnerKind::CodexCli, "")
+                .with_requires_verification(true);
+            let review = |id| StepNode::new(id, id, RoleKind::Verifier, RunnerKind::ClaudeCli, "")
+                .with_depends_on(["work"]);
+            let run = WorkflowRun::new("goal", ".", RunnerKind::CodexCli, None, 2,
+                                       vec![worker, review("a"), review("b")]);
+            let mut engine = WorkflowEngine::new(run).unwrap();
+            engine.start_step("work", None).unwrap();
+            engine.complete_worker_step("work", "done".into(), None, None).unwrap();
+            for (id, passed) in ["a", "b"].into_iter().zip(results) {
+                engine.start_step(id, None).unwrap();
+                engine.submit_verification(id, VerifierReport {
+                    command: None, exit_code: Some(0), log: String::new(),
+                    llm_verdict_passed: passed, notes: String::new(),
+                }, None).unwrap();
+                if id == "a" { assert!(engine.approve_step("work").is_err()); }
+            }
+            assert_eq!(engine.approve_step("work").is_ok(), results.iter().all(|v| *v));
+        }
+    }
+
+    #[test]
+    fn configured_inline_command_cannot_be_bypassed_by_optional_review() {
+        let step = StepNode::new("work", "Work", RoleKind::Implementer, RunnerKind::CodexCli, "")
+            .with_verify_command("false").with_requires_verification(false);
+        let mut e = WorkflowEngine::new(WorkflowRun::new("test", ".", RunnerKind::CodexCli, None, 1, vec![step])).unwrap();
+        e.start_step("work", None).unwrap();
+        e.complete_worker_step("work", "output".into(), None, None).unwrap();
+        assert!(e.approve_step("work").is_err());
+        assert!(!e.submit_verification("work", VerifierReport {
+            command: Some("false".into()), exit_code: Some(1),
+            log: String::new(), notes: String::new(), llm_verdict_passed: true,
+        }, None).unwrap());
+        assert!(e.approve_step("work").is_err());
+    }
+
+    #[test]
+    fn next_turn_index_preserves_gaps_from_partial_batches() {
+        let mut e = WorkflowEngine::new(sample_plan_impl_verify()).unwrap();
+        let turn = BotTurn::new(e.run().id.clone(), "plan", 2, 1, RoleKind::Planner,
+            RunnerKind::CodexCli, "prompt", "output");
+        e.record_turn(turn).unwrap();
+        assert_eq!(e.next_turn_index(), 3);
+    }
+
 }

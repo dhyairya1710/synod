@@ -52,6 +52,10 @@ pub struct GitSnapshot {
     pub stash_commit: Option<String>,
     pub ref_name: Option<String>,
     pub pre_existing_untracked: Vec<String>,
+    #[serde(default)]
+    pub work_tree: Option<String>,
+    #[serde(default)]
+    pub index_tree: Option<String>,
 }
 
 /// Result of a deterministic shell verification command.
@@ -122,162 +126,130 @@ impl Default for ClaudeConfig {
     }
 }
 
-/// Creates a reversible snapshot of the repository before running an Implementer or UI Bot.
-pub fn create_git_snapshot(repo_path: &Path, label: &str) -> Result<GitSnapshot> {
-    if !is_git_repo(repo_path) {
-        return Ok(GitSnapshot {
-            is_git_repo: false,
-            head_commit: None,
-            stash_commit: None,
-            ref_name: None,
-            pre_existing_untracked: Vec::new(),
-        });
-    }
-
-    let head_commit = git_rev_parse_head(repo_path)?;
-    let pre_existing_untracked = list_untracked_files(repo_path)?;
-
-    let stash_out = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["stash", "create", label])
-        .output()?;
-
-    if !stash_out.status.success() {
+fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo).args(args);
+    if let Some(index) = index { cmd.env("GIT_INDEX_FILE", index); }
+    let out = cmd.output()?;
+    if !out.status.success() {
         return Err(RunnerError::GitFailed {
-            command: "git stash create".into(),
-            stderr: String::from_utf8_lossy(&stash_out.stderr).into_owned(),
+            command: args.join(" "), stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         });
     }
-
-    let stash_sha = String::from_utf8_lossy(&stash_out.stdout)
-        .trim()
-        .to_string();
-    let (stash_commit, ref_name) = if stash_sha.is_empty() {
-        (None, None)
-    } else {
-        let ref_path = format!("refs/synod/snapshots/{}", Uuid::new_v4());
-        let update = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .args(["update-ref", &ref_path, &stash_sha])
-            .output()?;
-        if update.status.success() {
-            (Some(stash_sha), Some(ref_path))
-        } else {
-            (Some(stash_sha), None)
-        }
-    };
-
-    Ok(GitSnapshot {
-        is_git_repo: true,
-        head_commit,
-        stash_commit,
-        ref_name,
-        pre_existing_untracked,
-    })
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Captures the real verbatim `git diff` produced since `snapshot` (or against `HEAD`).
-pub fn capture_git_diff(repo_path: &Path, snapshot: Option<&GitSnapshot>) -> Result<String> {
-    if !is_git_repo(repo_path) {
-        return Ok(String::new());
-    }
-
-    let base_ref = snapshot
-        .and_then(|s| s.stash_commit.as_deref().or(s.head_commit.as_deref()))
-        .map(str::to_string)
-        .or_else(|| git_rev_parse_head(repo_path).ok().flatten());
-
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_path).arg("diff");
-    if let Some(base) = &base_ref {
-        cmd.arg(base);
-    }
-
-    let output = cmd.output()?;
-    if !output.status.success() {
-        return Err(RunnerError::GitFailed {
-            command: "git diff".into(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
-
-    let mut diff = String::from_utf8_lossy(&output.stdout).into_owned();
-
-    // Include newly created untracked files so the Verifier can inspect new files too.
-    let current_untracked = list_untracked_files(repo_path)?;
-    let pre_existing: std::collections::HashSet<&str> = snapshot
-        .map(|s| s.pre_existing_untracked.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-
-    for file in current_untracked {
-        if !pre_existing.contains(file.as_str()) {
-            let new_file_diff = Command::new("git")
-                .arg("-C")
-                .arg(repo_path)
-                .args(["diff", "--no-index", "/dev/null", &file])
-                .output()?;
-            // `git diff --no-index` returns exit code 1 when files differ.
-            if !new_file_diff.stdout.is_empty() {
-                if !diff.is_empty() && !diff.ends_with('\n') {
-                    diff.push('\n');
-                }
-                diff.push_str(&String::from_utf8_lossy(&new_file_diff.stdout));
-            }
+// A user-selected database can live in the worktree. Never stage, diff or
+// restore its live state, SQLite sidecars or ownership locks.
+fn workspace_paths(repo: &Path, database: Option<&Path>) -> Result<Vec<String>> {
+    let mut paths = vec![".".to_owned()];
+    if let Some(db) = database
+        && let (Ok(db_canon), Ok(repo_canon)) = (db.canonicalize(), repo.canonicalize())
+        && let Ok(relative) = db_canon.strip_prefix(&repo_canon)
+    {
+        let name = relative.to_str().ok_or_else(|| io::Error::other("database path is not UTF-8"))?;
+        for suffix in ["", "-wal", "-shm", "-journal", ".locks"] {
+            paths.push(format!(":(exclude,literal){name}{suffix}"));
         }
     }
+    Ok(paths)
+}
 
-    Ok(diff)
+fn git_paths(repo: &Path, index: Option<&Path>, args: &[&str], paths: &[String]) -> Result<String> {
+    let mut command = args.to_vec();
+    command.push("--");
+    command.extend(paths.iter().map(String::as_str));
+    git(repo, index, &command)
+}
+
+// Ask Git to handle path bytes, rename detection, binary blobs and file modes.
+// The real index is never used for staging the working copy.
+fn working_index(repo: &Path, index: &Path, paths: &[String]) -> Result<String> {
+    let staged = git(repo, None, &["write-tree"])?;
+    git(repo, Some(index), &["read-tree", staged.trim()])?;
+    git_paths(repo, Some(index), &["add", "-A"], paths)?;
+    Ok(staged.trim().to_owned())
+}
+
+pub fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSnapshot> {
+    let mut snap = GitSnapshot {
+        is_git_repo: is_git_repo(repo), head_commit: None, stash_commit: None,
+        ref_name: None, pre_existing_untracked: Vec::new(), work_tree: None, index_tree: None,
+    };
+    if snap.is_git_repo {
+        let tmp = tempfile::tempdir()?;
+        let index = tmp.path().join("index");
+        let staged = working_index(repo, &index, &workspace_paths(repo, database)?)?;
+        let work = git(repo, Some(&index), &["write-tree"])?;
+        let reference = format!("refs/synod/snapshots/{}", Uuid::new_v4());
+        git(repo, None, &["update-ref", &format!("{reference}/work"), work.trim()])?;
+        git(repo, None, &["update-ref", &format!("{reference}/index"), &staged])?;
+        snap.head_commit = git_rev_parse_head(repo)?;
+        snap.ref_name = Some(format!("{reference}/work"));
+        snap.work_tree = Some(work.trim().to_owned());
+        snap.index_tree = Some(staged);
+    }
+    Ok(snap)
+}
+
+pub fn capture_git_diff(repo: &Path, snapshot: Option<&GitSnapshot>, database: Option<&Path>) -> Result<String> {
+    if !is_git_repo(repo) { return Ok(String::new()); }
+    let tmp = tempfile::tempdir()?;
+    let index = tmp.path().join("index");
+    let paths = workspace_paths(repo, database)?;
+    working_index(repo, &index, &paths)?;
+    let mut args = vec!["diff", "--no-ext-diff", "--cached"];
+    let base = match snapshot {
+        Some(s) => s.work_tree.clone().or_else(|| s.stash_commit.clone()).or_else(|| s.head_commit.clone()),
+        None => git_rev_parse_head(repo)?,
+    };
+    if let Some(base) = base.as_deref() { args.push(base); }
+    git_paths(repo, Some(&index), &args, &paths)
 }
 
 /// Rolls the repository back to a previously captured `GitSnapshot`.
-pub fn rollback_git_snapshot(repo_path: &Path, snapshot: &GitSnapshot) -> Result<()> {
+pub fn rollback_git_snapshot(repo_path: &Path, snapshot: &GitSnapshot, database: Option<&Path>) -> Result<()> {
     if !snapshot.is_git_repo {
         return Ok(());
     }
 
-    // Remove untracked files created after the snapshot was taken.
-    let pre_existing: std::collections::HashSet<&str> = snapshot
-        .pre_existing_untracked
-        .iter()
-        .map(String::as_str)
-        .collect();
-    for file in list_untracked_files(repo_path)? {
-        if !pre_existing.contains(file.as_str()) {
-            let full_path = repo_path.join(&file);
-            if full_path.exists() {
-                fs::remove_file(full_path)?;
+    if git_rev_parse_head(repo_path)? != snapshot.head_commit {
+        return Err(io::Error::other("HEAD moved since this snapshot; restore the original checkout before rollback").into());
+    }
+
+    let mut paths = workspace_paths(repo_path, database)?;
+    let (work, staged) = match (&snapshot.work_tree, &snapshot.index_tree) {
+        (Some(work), Some(staged)) => (work.clone(), staged.clone()),
+        (None, None) => {
+            // Older versions stored only the names of untracked files, with
+            // Git quoting and whitespace trimming. Never guess a path to delete.
+            let files = list_untracked_files(repo_path)?;
+            if files.iter().any(|f| f.trim() != f || !f.is_ascii() || f.contains(['"', '\\', '\t', '\n', '\r']))
+                || snapshot.pre_existing_untracked.iter().any(|f| f.starts_with('"'))
+            {
+                return Err(io::Error::other("legacy snapshot cannot safely identify these untracked paths").into());
             }
+            paths.extend(snapshot.pre_existing_untracked.iter().map(|file| format!(":(exclude,literal){file}")));
+            let head = snapshot.head_commit.as_deref().ok_or_else(|| io::Error::other("legacy snapshot has no base commit"))?;
+            let work = snapshot.stash_commit.as_deref().unwrap_or(head);
+            let staged = snapshot.stash_commit.as_ref().map_or_else(|| head.to_owned(), |stash| format!("{stash}^2"));
+            (work.to_owned(), staged)
         }
-    }
+        _ => return Err(io::Error::other("incomplete snapshot tree pair").into()),
+    };
 
-    if let Some(head) = &snapshot.head_commit {
-        let reset = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .args(["reset", "--hard", head])
-            .output()?;
-        if !reset.status.success() {
-            return Err(RunnerError::GitFailed {
-                command: format!("git reset --hard {head}"),
-                stderr: String::from_utf8_lossy(&reset.stderr).into_owned(),
-            });
-        }
+    // Resolve both saved trees before modifying either the worktree or index.
+    let work = git(repo_path, None, &["rev-parse", "--verify", "--end-of-options", &format!("{work}^{{tree}}")])?;
+    let staged = git(repo_path, None, &["rev-parse", "--verify", "--end-of-options", &format!("{staged}^{{tree}}")])?;
+    let tmp = tempfile::tempdir()?;
+    let index = tmp.path().join("index");
+    let current_staged = working_index(repo_path, &index, &paths)?;
+    let current_work = git(repo_path, Some(&index), &["write-tree"])?;
+    if current_work.trim() != work.trim() {
+        git_paths(repo_path, Some(&index), &["restore", "--source", work.trim(), "--staged", "--worktree"], &paths)?;
     }
-
-    if let Some(stash_sha) = &snapshot.stash_commit {
-        let apply = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .args(["stash", "apply", "--index", stash_sha])
-            .output()?;
-        if !apply.status.success() {
-            return Err(RunnerError::GitFailed {
-                command: format!("git stash apply --index {stash_sha}"),
-                stderr: String::from_utf8_lossy(&apply.stderr).into_owned(),
-            });
-        }
+    if current_staged != staged.trim() {
+        git_paths(repo_path, None, &["restore", "--source", staged.trim(), "--staged"], &paths)?;
     }
 
     Ok(())
@@ -315,18 +287,14 @@ fn spawn_and_stream(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn()?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes)?;
-    }
-
+    let mut child = crate::process::spawn(&mut cmd)?;
+    let input = child.stdin.take().zip(stdin_bytes);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = std::sync::mpsc::channel::<(StreamKind, String)>();
 
     std::thread::scope(|scope| {
+        let writer = input.map(|(mut pipe, bytes)| scope.spawn(move || pipe.write_all(bytes)));
         if let Some(out) = stdout {
             let tx_out = tx.clone();
             scope.spawn(move || read_stream_lines(out, StreamKind::Stdout, tx_out));
@@ -335,6 +303,7 @@ fn spawn_and_stream(
             let tx_err = tx.clone();
             scope.spawn(move || read_stream_lines(err, StreamKind::Stderr, tx_err));
         }
+        let waiter = scope.spawn(move || crate::process::wait(&mut child, None, false));
         drop(tx);
 
         let mut stdout_buf = String::new();
@@ -349,7 +318,11 @@ fn spawn_and_stream(
             }
         }
 
-        let status = child.wait()?;
+        let status = waiter.join().expect("process waiter panicked")?;
+        if let Some(writer) = writer {
+            let result = writer.join().expect("stdin writer panicked");
+            if status.success() { result?; }
+        }
         Ok((status, stdout_buf, stderr_buf))
     })
 }
@@ -601,21 +574,35 @@ pub fn run_manual_handoff(
         });
     }
 
-    println!("\n========== SYNOD MANUAL HANDOFF: `{}` ({}) ==========", step.id, step.role);
-    println!("{prompt}");
-    println!("========== END PROMPT ==========");
-    println!("Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):");
+    eprintln!("\n========== SYNOD MANUAL HANDOFF: `{}` ({}) ==========", step.id, step.role);
+    eprintln!("{prompt}");
+    eprintln!("========== END PROMPT ==========");
+    eprintln!("Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):");
 
-    let stdin = io::stdin();
-    let mut lines = Vec::new();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim() == "<<<END_SYNOD>>>" {
-            break;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> io::Result<Vec<String>> {
+            let stdin = io::stdin();
+            let mut lines = Vec::new();
+            for line in stdin.lock().lines() {
+                let line = line?;
+                if line.trim() == "<<<END_SYNOD>>>" {
+                    break;
+                }
+                lines.push(line);
+            }
+            Ok(lines)
+        })();
+        let _ = tx.send(result);
+    });
+    let lines = loop {
+        crate::process::check_cancelled()?;
+        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(result) => break result?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err(RunnerError::ManualHandoffAborted("stdin reader exited".into())),
         }
-        lines.push(line);
-    }
-
+    };
     let text = lines.join("\n").trim().to_string();
     if text.is_empty() {
         return Err(RunnerError::ManualHandoffAborted(
@@ -637,7 +624,7 @@ pub fn run_browser_handoff(
     handoff_file: Option<&Path>,
     on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
-    run_browser_handoff_with_cancel(step, prompt, handoff_file, on_chunk, None)
+    run_browser_handoff_with_cancel(step, prompt, handoff_file, on_chunk, Some(&crate::process::CANCELLED))
 }
 
 /// Executes a Smart Clipboard Handoff turn with optional cancellation flag.
@@ -734,15 +721,13 @@ pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
     for raw_line in text.lines().rev() {
         let cleaned = raw_line
             .trim()
-            .trim_start_matches(['-', '*', '>', '`', ' '])
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
             .trim_end_matches(['*', '`', ' ']);
-        let Some(prefix) = cleaned.get(..8) else {
-            continue;
-        };
-        if !prefix.eq_ignore_ascii_case("verdict:") {
+        let lower = cleaned.to_ascii_lowercase();
+        if !lower.starts_with("verdict:") {
             continue;
         }
-        let rest = cleaned[8..].trim();
+        let rest = cleaned["verdict:".len()..].trim();
         let first_token = rest
             .split(|c: char| c.is_whitespace() || c == ':' || c == '-')
             .next()
@@ -760,10 +745,10 @@ pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
             "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "YES" => {
                 return VerifierVerdict::Approve;
             }
-            _ => {}
+            _ => break,
         }
     }
-    VerifierVerdict::Approve
+    VerifierVerdict::Reject(Some("Missing or invalid verifier verdict".into()))
 }
 
 /// Parses a Verifier bot's textual verdict (`VERDICT: PASS`/`APPROVE` vs `VERDICT: FAIL`/`REJECT`).
@@ -801,7 +786,7 @@ fn list_untracked_files(repo_path: &Path) -> Result<Vec<String>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args(["ls-files", "--others", "--exclude-standard"])
+        .args(["ls-files", "-z", "--others", "--exclude-standard"])
         .output()?;
     if !out.status.success() {
         return Err(RunnerError::GitFailed {
@@ -809,9 +794,8 @@ fn list_untracked_files(repo_path: &Path) -> Result<Vec<String>> {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         });
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
+    Ok(std::str::from_utf8(&out.stdout).map_err(|_| io::Error::other("legacy snapshot has non-UTF-8 paths"))?
+        .split('\0')
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
@@ -990,7 +974,7 @@ mod tests {
         let dir = tempdir().unwrap();
         init_git_repo(dir.path());
 
-        let snap = create_git_snapshot(dir.path(), "before-impl").unwrap();
+        let snap = create_git_snapshot(dir.path(), None).unwrap();
         assert!(snap.is_git_repo);
         assert!(snap.head_commit.is_some());
 
@@ -998,11 +982,11 @@ mod tests {
         fs::write(dir.path().join("lib.rs"), "pub fn x() -> i32 { 999 }\n").unwrap();
         fs::write(dir.path().join("extra.rs"), "pub fn y() {}\n").unwrap();
 
-        let diff = capture_git_diff(dir.path(), Some(&snap)).unwrap();
+        let diff = capture_git_diff(dir.path(), Some(&snap), None).unwrap();
         assert!(diff.contains("+pub fn x() -> i32 { 999 }"));
         assert!(diff.contains("extra.rs"));
 
-        rollback_git_snapshot(dir.path(), &snap).unwrap();
+        rollback_git_snapshot(dir.path(), &snap, None).unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join("lib.rs")).unwrap(),
             "pub fn x() -> i32 { 1 }\n"
@@ -1407,4 +1391,100 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
             VerifierVerdict::Approve
         );
     }
+    #[test]
+    fn full_duplex_runner_drains_stderr_during_large_prompt_and_closes_descendant_pipes() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 262144 /dev/zero >&2; wc -c; sleep 15 &"]);
+        let start = Instant::now();
+        let (status, stdout, stderr) = spawn_and_stream(cmd, Some(&vec![b'x'; 262144]), None).unwrap();
+        assert!(status.success());
+        assert_eq!(stdout.trim(), "262144");
+        assert_eq!(stderr.len(), 262144);
+        assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn verdict_requires_an_explicit_valid_final_verdict() {
+        for reply in ["", "Review stopped", "VERDICT: PASS\nVERDICT: unknown", "🐛🐛🐛"] {
+            assert!(!parse_verifier_verdict(reply));
+        }
+    }
+
+    #[test]
+    fn dirty_snapshot_restores_index_untracked_bytes_and_symlinks_without_touching_database() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path();
+        init_git_repo(repo);
+        let odd = repo.join(" -file\n名 ");
+        let db = repo.join("state [1].sqlite");
+        fs::write(&db, "previous db").unwrap();
+        fs::write(&odd, [0, 255, 23]).unwrap();
+        fs::write(repo.join("lib.rs"), "staged").unwrap();
+        git(repo, None, &["add", "lib.rs"]).unwrap();
+        fs::write(repo.join("lib.rs"), "unstaged").unwrap();
+        let snapshot = create_git_snapshot(repo, Some(&db)).unwrap();
+        fs::write(&db, "current db").unwrap();
+        fs::write(&odd, [0, 42]).unwrap();
+        fs::rename(repo.join("lib.rs"), repo.join("-renamed")).unwrap();
+        std::os::unix::fs::symlink("missing", repo.join("dangling")).unwrap();
+        let diff = capture_git_diff(repo, Some(&snapshot), Some(&db)).unwrap();
+        assert!(diff.contains("Binary files") && diff.contains("-renamed"));
+        assert!(!diff.contains("current db"));
+        rollback_git_snapshot(repo, &snapshot, Some(&db)).unwrap();
+        assert_eq!(fs::read(odd).unwrap(), [0, 255, 23]);
+        assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap(), "unstaged");
+        assert_eq!(git(repo, None, &["show", ":lib.rs"]).unwrap(), "staged");
+        assert!(repo.join("dangling").symlink_metadata().is_err());
+        assert_eq!(fs::read_to_string(db).unwrap(), "current db");
+    }
+
+    #[test]
+    fn verdict_handles_multibyte_prefixes_and_snapshot_handles_missing_db_path() {
+        assert_eq!(
+            parse_verifier_verdict_detail("• VERDICT: PASS"),
+            VerifierVerdict::Approve
+        );
+        assert_eq!(
+            parse_verifier_verdict_detail("✅ VERDICT: REJECT broken test"),
+            VerifierVerdict::Reject(Some("broken test".to_string()))
+        );
+
+        let tmp = tempdir().unwrap();
+        init_git_repo(tmp.path());
+        let missing_db = tmp.path().join("does-not-exist.db");
+        let snap = create_git_snapshot(tmp.path(), Some(&missing_db)).unwrap();
+        assert!(snap.is_git_repo);
+        let diff = capture_git_diff(tmp.path(), Some(&snap), Some(&missing_db)).unwrap();
+        assert!(diff.is_empty());
+    }
+
+    #[test]
+    fn legacy_rollback_is_scoped_to_workspace_and_rejects_moved_head_before_modifying_files() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path();
+        init_git_repo(repo);
+        let sub = repo.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("inside"), "baseline").unwrap();
+        git(repo, None, &["add", "sub"]).unwrap();
+        git(repo, None, &["commit", "-m", "nested workspace"]).unwrap();
+        let snap = GitSnapshot {
+            is_git_repo: true, head_commit: git_rev_parse_head(repo).unwrap(), stash_commit: None,
+            ref_name: None, pre_existing_untracked: vec!["draft".into()], work_tree: None, index_tree: None,
+        };
+        fs::write(repo.join("lib.rs"), "outside edit").unwrap();
+        fs::write(sub.join("inside"), "runner edit").unwrap();
+        fs::write(sub.join("draft"), "preserve").unwrap();
+        fs::write(sub.join("extra"), "remove").unwrap();
+        rollback_git_snapshot(&sub, &snap, None).unwrap();
+        assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap(), "outside edit");
+        assert_eq!(fs::read_to_string(sub.join("inside")).unwrap(), "baseline");
+        assert_eq!(fs::read_to_string(sub.join("draft")).unwrap(), "preserve");
+        assert!(!sub.join("extra").exists());
+        git(repo, None, &["commit", "--allow-empty", "-m", "new head"]).unwrap();
+        fs::write(sub.join("later"), "keep").unwrap();
+        assert!(rollback_git_snapshot(&sub, &snap, None).is_err());
+        assert!(sub.join("later").exists());
+    }
+
 }

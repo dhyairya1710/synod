@@ -4,6 +4,17 @@ import { createSynodPreviewApi, getPreviewEvents } from './synodPreview';
 afterEach(() => { vi.useRealTimers(); });
 
 describe('browser preview workflow', () => {
+  it.each(['clipboard', 'browser_handoff'] as const)('normalizes %s runners and accepts auto run options', async (runner) => {
+    vi.useFakeTimers();
+    const api = createSynodPreviewApi();
+    const run = await api.initRun({ goal: 'Review via browser', runner, planRunner: runner, implementRunner: runner, verifyRunner: runner });
+    expect(run.default_runner).toBe('browser_handoff');
+    expect(run.steps.map((node) => node.runner)).toEqual(['browser_handoff', 'browser_handoff', 'browser_handoff']);
+    const { streamId } = await api.startRun({ runId: run.id, auto: true, maxTurns: 6 });
+    expect((await api.getStatus(run.id)).steps[0].status.state).toBe('running');
+    await api.cancelRun(streamId);
+  });
+
   it('provides isolated snapshots and accurate approval counts', async () => {
     const api = createSynodPreviewApi();
     const runs = await api.listRuns();

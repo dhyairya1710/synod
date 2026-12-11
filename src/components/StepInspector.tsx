@@ -1,7 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Activity, ArrowUpRight, Check, CheckCheck, ChevronDown, Circle, CircleCheck, Clock3, FileCode2, GitPullRequest, PanelRightClose, RotateCcw, Search, ShieldCheck, Terminal, Wrench, X } from 'lucide-react';
+import { Activity, ArrowUpRight, Check, CheckCheck, ChevronDown, Circle, CircleCheck, Clipboard, Clock3, FileCode2, GitPullRequest, PanelRightClose, RotateCcw, Search, ShieldCheck, Terminal, Wrench, X } from 'lucide-react';
 import type { EngineEvent, SynodStepNode, SynodStepStatus } from '../types';
 import { formatShortTimestamp } from '../utils/synodOrchestrator';
 import { parseAgentOutput as parseOutput } from '../utils/synodOutput';
@@ -13,6 +13,7 @@ export type InspectorTab = 'summary' | 'stream' | 'diff' | 'verify';
 interface Props {
   active?: boolean;
   step: SynodStepNode | null;
+  verification: boolean | null;
   events: EngineEvent[];
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
@@ -51,21 +52,20 @@ function describeEvent(event: EngineEvent): { label: string; detail: string; ton
   }
 }
 
-function VerificationGate({ step, expanded = false }: { step: SynodStepNode; expanded?: boolean }) {
-  const verified = step.last_verifier_exit_code !== null;
-  const passed = step.last_verifier_exit_code === 0;
+function VerificationGate({ step, passed, expanded = false }: { step: SynodStepNode; passed: boolean | null; expanded?: boolean }) {
+  const verified = passed !== null;
   const summary = step.last_verifier_log?.split('\n').filter(line => /tests?|\d+\s*m?s\b|passed/i.test(line)).at(-1);
   return <section className="inspector-gate" aria-label="Verification gate">
     <div className="inspector-section-heading"><span><ShieldCheck size={16} aria-hidden="true" /> Verification gate</span><span className={`inspector-gate-status ${passed ? 'is-pass' : verified ? 'is-fail' : ''}`}>{passed ? <Check size={11} /> : <Circle size={9} />}{passed ? 'PASS' : verified ? 'FAIL' : 'WAITING'}</span></div>
     <code className="inspector-verify-command">{step.verify_command || 'No verification command configured'}</code>
-    <div className="inspector-gate-result">{verified ? <><CircleCheck size={13} aria-hidden="true" /><span>{summary || `Exited with code ${step.last_verifier_exit_code}`}</span></> : <><Clock3 size={13} aria-hidden="true" /><span>{step.requires_verification ? 'Runs before this step can be approved.' : 'No verification required for this step.'}</span></>}</div>
+    <div className="inspector-gate-result">{verified ? <>{passed ? <CircleCheck size={13} /> : <X size={13} />}<span>{passed ? summary || 'Verification passed.' : step.status.state === 'failed' ? step.status.reason : 'Verification failed.'}</span></> : <><Clock3 size={13} aria-hidden="true" /><span>{step.requires_verification ? 'Runs before this step can be approved.' : 'No verification required for this step.'}</span></>}</div>
     {expanded && step.last_verifier_log && <pre className="inspector-verifier-log">{step.last_verifier_log}</pre>}
   </section>;
 }
 
 const tabs: { id: InspectorTab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'stream', label: 'Stream' }, { id: 'diff', label: 'Diff' }, { id: 'verify', label: 'Verify' }];
 
-export function StepInspector({ active = true, step, events, tab, onTabChange, busy, streaming, onApprove, onFix, onRerun, onClose }: Props) {
+export function StepInspector({ active = true, step, verification, events, tab, onTabChange, busy, streaming, onApprove, onFix, onRerun, onClose }: Props) {
   const [fixOpen, setFixOpen] = useState(false);
   const [fixReason, setFixReason] = useState('');
   const [fixError, setFixError] = useState('');
@@ -92,8 +92,7 @@ export function StepInspector({ active = true, step, events, tab, onTabChange, b
     const pane = body.current;
     if (pane && tab === 'stream' && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 180) pane.scrollTop = pane.scrollHeight;
   }, [selectedEvents.length, tab]);
-  useEffect(() => {
-    const keydown = (event: globalThis.KeyboardEvent) => {
+  const keydown = useEffectEvent((event: globalThis.KeyboardEvent) => {
       if (!active || document.querySelector('dialog[open], [role="dialog"]')) return;
       if (event.key === 'Escape' && fixOpen) { event.preventDefault(); setFixOpen(false); fixButton.current?.focus(); return; }
       const target = event.target as HTMLElement;
@@ -102,10 +101,11 @@ export function StepInspector({ active = true, step, events, tab, onTabChange, b
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.toLowerCase() === 'f' && canFix) { event.preventDefault(); setFixOpen(true); }
       if (event.key.toLowerCase() === 'r' && canRerun) { event.preventDefault(); onRerun(); }
-    };
+    });
+  useEffect(() => {
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [active, canApprove, canFix, canRerun, fixOpen, onApprove, onRerun]);
+  }, []);
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, current: number) {
     let next = current;
@@ -118,6 +118,9 @@ export function StepInspector({ active = true, step, events, tab, onTabChange, b
   }
 
   const isWaiting = step && ['pending', 'ready', 'running'].includes(step.status.state) && !parsed.answer;
+  const stepTitle = step?.title?.trim() || '';
+  const heading = step ? stepTitle || step.id : 'Select a step';
+  const showStepId = Boolean(step && heading !== step.id);
   const diffLines = step?.last_diff?.split('\n') || [];
   const additions = diffLines.filter(line => line.startsWith('+') && !line.startsWith('+++')).length;
   const removals = diffLines.filter(line => line.startsWith('-') && !line.startsWith('---')).length;
@@ -125,7 +128,7 @@ export function StepInspector({ active = true, step, events, tab, onTabChange, b
   return <aside className="synod-inspector synod-island" aria-label="Step inspector">
     <header className="inspector-header">
       <div className="inspector-eyebrow"><span><GitPullRequest size={15} aria-hidden="true" /> Step inspector</span>{onClose && <button className="synod-icon-button inspector-close" onClick={onClose} aria-label="Close step inspector"><PanelRightClose size={15} /></button>}</div>
-      <div key={step?.id || 'empty'} className="inspector-title-enter"><h2>{step?.id || 'Select a step'}</h2>{step && <div className="inspector-header-meta"><StepStatusBadge status={step.status} /><span className="inspector-runner"><Terminal size={12} aria-hidden="true" />{step.runner}<span className="inspector-meta-dot">·</span>rev {step.revision}</span></div>}</div>
+      <div key={step?.id || 'empty'} className="inspector-title-enter"><h2 title={step ? heading : undefined}>{heading}</h2>{step && <div className="inspector-header-meta"><StepStatusBadge status={step.status} />{showStepId && <code className="inspector-step-id">{step.id}</code>}<span className="inspector-runner"><Terminal size={12} aria-hidden="true" />{step.runner}<span className="inspector-meta-dot">·</span>rev {step.revision}</span></div>}</div>
     </header>
     <div className="inspector-tabs" role="tablist" aria-label="Step details"><span className="inspector-tab-indicator" style={{ transform: `translateX(${tabs.findIndex(item => item.id === tab) * 100}%)` }} aria-hidden="true" />{tabs.map((item, index) => <button key={item.id} ref={node => { tabButtons.current[index] = node; }} id={`${id}-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`${id}-panel`} tabIndex={tab === item.id ? 0 : -1} onKeyDown={event => moveTab(event, index)} onClick={() => onTabChange(item.id)}>{item.label}</button>)}</div>
     <div className="inspector-body" ref={body}>
@@ -134,14 +137,15 @@ export function StepInspector({ active = true, step, events, tab, onTabChange, b
           {tab === 'summary' && <>
             <div className="inspector-section-heading inspector-activity-heading"><span>Activity</span><span className="inspector-quiet">{step.status.state === 'running' ? 'In progress' : selectedEvents.length ? `${selectedEvents.length} events` : 'Step overview'}</span></div>
             {calls.map((call, index) => <details className="inspector-tool" key={`${call.command}-${index}`}><summary><span className="inspector-tool-icon"><Search size={15} aria-hidden="true" /></span><span className="inspector-tool-label">Ran <code>{call.command}</code><span className="inspector-tool-meta">{call.duration !== undefined ? `${(call.duration / 1000).toFixed(2)}s` : 'Command completed'}{files.length > 0 ? ` · ${files.length} files` : ''}</span></span><ChevronDown size={14} className="inspector-tool-chevron" aria-hidden="true" /></summary><pre>{call.output || 'No command output recorded.'}</pre></details>)}
-            {parsed.answer ? <section className="inspector-answer"><div className="inspector-answer-heading"><span className={`inspector-agent-icon ${step.runner === 'claude_cli' ? 'is-claude' : ''}`}>{step.runner === 'claude_cli' ? '✳' : <span aria-hidden="true">⌘</span>}</span><span>{step.runner === 'claude_cli' ? 'Claude' : step.runner === 'codex_cli' ? 'Codex' : 'Agent'}<span className="inspector-answer-caption">{step.status.state === 'running' ? 'Working' : 'Summary'}</span></span><CheckCheck size={15} aria-hidden="true" /></div><div className="inspector-markdown"><ReactMarkdown>{parsed.answer}</ReactMarkdown></div></section> : <div className="inspector-empty inspector-empty-compact"><Clock3 size={24} /><h3>{isWaiting ? step.status.state === 'running' ? 'Working on this step' : step.status.state === 'ready' ? 'Ready when you are' : 'Waiting for dependencies' : 'No summary recorded'}</h3><p>{isWaiting ? step.status.state === 'pending' ? `Approve ${step.depends_on.join(' and ') || 'the preceding steps'} to unlock this step.` : step.status.state === 'running' ? 'Follow the Stream tab for live activity.' : 'Run this step to see the agent’s findings here.' : 'Open Stream to inspect the runner’s activity.'}</p></div>}
+            {parsed.answer ? <section className="inspector-answer"><div className="inspector-answer-heading"><span className={`inspector-agent-icon ${step.runner === 'claude_cli' ? 'is-claude' : ''}`}>{step.runner === 'browser_handoff' ? <Clipboard size={16} aria-hidden="true" /> : step.runner === 'claude_cli' ? '✳' : <span aria-hidden="true">⌘</span>}</span><span>{step.runner === 'browser_handoff' ? 'Browser (Clipboard)' : step.runner === 'claude_cli' ? 'Claude' : step.runner === 'codex_cli' ? 'Codex' : 'Agent'}<span className="inspector-answer-caption">{step.status.state === 'running' ? 'Working' : 'Summary'}</span></span><CheckCheck size={15} aria-hidden="true" /></div><div className="inspector-markdown"><ReactMarkdown>{parsed.answer}</ReactMarkdown></div></section> : <div className="inspector-empty inspector-empty-compact"><Clock3 size={24} /><h3>{isWaiting ? step.status.state === 'running' ? 'Working on this step' : step.status.state === 'ready' ? 'Ready when you are' : 'Waiting for dependencies' : 'No summary recorded'}</h3><p>{isWaiting ? step.status.state === 'pending' ? `Approve ${step.depends_on.join(' and ') || 'the preceding steps'} to unlock this step.` : step.status.state === 'running' ? 'Follow the Stream tab for live activity.' : 'Run this step to see the agent’s findings here.' : 'Open Stream to inspect the runner’s activity.'}</p></div>}
+            {step.runner === 'browser_handoff' && step.status.state === 'running' && <p className="inspector-review-hint" role="status" aria-live="polite"><Clipboard size={14} aria-hidden="true" /><span>Prompt copied to clipboard — paste into Gemini, then copy the reply starting with <code>SYNOD_REPLY:{step.id}</code>.</span></p>}
             {(step.status.state === 'failed' || step.status.state === 'blocked') && <div className="inspector-error-note"><X size={15} /><div><strong>{step.status.state === 'failed' ? 'Execution stopped' : 'Step blocked'}</strong><p>{step.status.reason}</p>{canFix && <span>Request a fix or re-run this step to continue.</span>}</div></div>}
-            {(step.verify_command || step.last_verifier_log || step.requires_verification) && <VerificationGate step={step} />}
+            {(step.verify_command || step.last_verifier_log || step.requires_verification) && <VerificationGate step={step} passed={verification} />}
             {step.status.state === 'needs_approval' && <p className="inspector-review-hint"><CircleCheck size={14} aria-hidden="true" /> Ready for your review. You’re in control.</p>}
           </>}
           {tab === 'stream' && <><div className="inspector-section-heading inspector-stream-heading"><span><Activity size={15} /> Live stream <span className="inspector-count">{selectedEvents.length}</span></span><button className="inspector-raw-toggle" type="button" aria-pressed={rawStream} onClick={() => setRawStream(value => !value)}>{rawStream ? 'Readable' : 'Raw NDJSON'}</button></div>{selectedEvents.length === 0 ? <div className="inspector-empty"><Activity size={25} /><h3>No events yet</h3><p>Run this step to follow its activity here.</p></div> : rawStream ? <pre className="inspector-raw-stream">{selectedEvents.map(event => JSON.stringify(event)).join('\n')}</pre> : <ol className="inspector-timeline">{selectedEvents.map((event, index) => { const description = describeEvent(event); return <li key={`${event.timestamp}-${index}`} className={`inspector-event is-${description.tone}`}><span className="inspector-event-mark" aria-hidden="true">{description.tone === 'success' ? <Check size={10} /> : description.tone === 'error' ? <X size={10} /> : <Circle size={7} />}</span><div><div className="inspector-event-header"><strong>{description.label}</strong><time dateTime={event.timestamp}>{formatShortTimestamp(event.timestamp)}</time></div><p>{description.detail}</p></div></li>; })}</ol>}<div className="inspector-stream-state" role="status">{streaming ? 'Receiving live events…' : 'All caught up'}</div></>}
           {tab === 'diff' && <><div className="inspector-section-heading"><span><FileCode2 size={15} /> Changes</span>{diffLines.length > 0 && <span className="inspector-diff-stats"><span>+{additions}</span><span>−{removals}</span></span>}</div>{step.last_diff ? <div className="inspector-diff" aria-label="Unified diff">{diffLines.map((line, index) => <div key={index} className={line.startsWith('+') && !line.startsWith('+++') ? 'is-added' : line.startsWith('-') && !line.startsWith('---') ? 'is-removed' : line.startsWith('@@') ? 'is-hunk' : line.startsWith('diff ') || line.startsWith('+++') || line.startsWith('---') ? 'is-file' : ''}><span className="inspector-diff-line-number" aria-hidden="true">{index + 1}</span><code>{line || ' '}</code></div>)}</div> : <div className="inspector-empty"><FileCode2 size={25} /><h3>No file changes</h3><p>{step.status.state === 'pending' || step.status.state === 'ready' ? 'Changes will appear after this step runs.' : 'This step has no recorded diff. Review its findings in Summary.'}</p></div>}</>}
-          {tab === 'verify' && <><div className="inspector-section-heading"><span>Quality checks</span><ShieldCheck size={15} /></div><p className="inspector-tab-description">Review the verification result before approving this step.</p><VerificationGate step={step} expanded /><div className="inspector-verification-facts"><div><span>Revision</span><code>{step.revision}</code></div><div><span>Retries used</span><code>{step.retry_count} / {step.max_retries}</code></div><div><span>Verification required</span><span>{step.requires_verification ? 'Yes' : 'No'}</span></div></div></>}
+          {tab === 'verify' && <><div className="inspector-section-heading"><span>Quality checks</span><ShieldCheck size={15} /></div><p className="inspector-tab-description">Review the verification result before approving this step.</p><VerificationGate step={step} passed={verification} expanded /><div className="inspector-verification-facts"><div><span>Revision</span><code>{step.revision}</code></div><div><span>Retries used</span><code>{step.retry_count} / {step.max_retries}</code></div><div><span>Verification required</span><span>{step.requires_verification ? 'Yes' : 'No'}</span></div></div></>}
         </>}
       </div>
     </div>

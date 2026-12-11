@@ -1,5 +1,6 @@
 mod clipboard;
 mod runner;
+mod process;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,20 +35,6 @@ fn default_db_path() -> PathBuf {
             .join("synod.db");
     }
     PathBuf::from(".synod").join("synod.db")
-}
-
-fn ensure_db_parent_dir(db_path: &Path) -> Result<(), std::io::Error> {
-    if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Parser)]
@@ -265,7 +252,6 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_db_parent_dir(&cli.db)?;
     let mut store = SqliteStore::open(&cli.db)?;
 
     match cli.command {
@@ -286,7 +272,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             verify_instructions,
             json,
         } => {
-            let abs_repo = fs_canonical_or_raw(&repo);
+            let abs_repo = std::fs::canonicalize(&repo)?;
+            if !abs_repo.is_dir() { return Err("workspace must be a directory".into()); }
             let default_runner_kind: RunnerKind = runner.into();
             let run = if let Some(ref dag_path) = dag_file {
                 let raw = std::fs::read_to_string(dag_path)?;
@@ -306,7 +293,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     abs_repo.to_string_lossy().into_owned(),
                     default_runner_kind,
                     model,
-                    max_concurrency,
+                    parsed.max_concurrency.unwrap_or(max_concurrency),
                     parsed.steps,
                 )
             } else {
@@ -434,13 +421,16 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             json,
             stream_json,
         } => {
-            let run = load_target_run(&store, run_id.as_deref())?;
+            #[cfg(unix)]
+            process::install_signal_handlers()?;
+            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
             let mut executed_step_ids = Vec::new();
             let sink = stream_json.then(NdjsonSink::stdout);
             let turn_limit = if auto { max_turns } else { 1 };
 
             for _turn in 0..turn_limit {
+                process::check_cancelled()?;
                 let batch = if let Some(ref specific) = step {
                     vec![specific.clone()]
                 } else {
@@ -502,7 +492,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let target_run = load_target_run(&store, run.as_deref())?;
+            let (_lock, target_run) = lock_target_run(&store, run.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(target_run)?;
             engine.approve_step(&target_step_id)?;
             let updated = engine.into_run();
@@ -526,7 +516,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
             let res = engine.request_bug_fix(&target_step_id, &reason);
             let updated = engine.into_run();
@@ -562,7 +552,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
             let rev = engine.steer_step(&target_step_id, &directive)?;
             let updated = engine.into_run();
@@ -586,7 +576,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
             let step_node = run
                 .step(&target_step_id)
                 .ok_or_else(|| format!("step '{target_step_id}' not found"))?;
@@ -597,8 +587,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let snapshot: GitSnapshot = serde_json::from_str(snap_json)?;
             let repo_path = run.repo_path.clone();
             let mut engine = WorkflowEngine::from_existing(run)?;
-            rollback_git_snapshot(Path::new(&repo_path), &snapshot)?;
             engine.rollback_step(&target_step_id)?;
+            rollback_git_snapshot(Path::new(&repo_path), &snapshot, Some(store.path()))?;
             let updated = engine.into_run();
             store.save_run(&updated)?;
             println!(
@@ -638,13 +628,13 @@ struct PreparedStep {
     run_id: String,
     step: StepNode,
     repo_path: PathBuf,
+    database: PathBuf,
     effective_model: Option<String>,
     effective_directive: Option<String>,
     prompt: String,
     snapshot: Option<GitSnapshot>,
     snapshot_json: Option<String>,
     turn_index: u32,
-    has_downstream_verifier: bool,
 }
 
 enum WorkerOutcome {
@@ -711,7 +701,7 @@ fn run_prepared_step(
             None
         };
 
-        let live_diff = capture_git_diff(&prep.repo_path, None)?;
+        let live_diff = capture_git_diff(&prep.repo_path, None, Some(&prep.database))?;
         if !live_diff.trim().is_empty() && !prep.prompt.contains("```diff") {
             prep.prompt.push_str(&format!(
                 "\n\n## Verbatim Live Working Tree Diff\n```diff\n{}\n```",
@@ -788,7 +778,7 @@ fn run_prepared_step(
         )?;
 
         let diff = if prep.step.role.is_write_capable() {
-            let captured = capture_git_diff(&prep.repo_path, prep.snapshot.as_ref())?;
+            let captured = capture_git_diff(&prep.repo_path, prep.snapshot.as_ref(), Some(&prep.database))?;
             if captured.trim().is_empty() {
                 None
             } else {
@@ -799,7 +789,6 @@ fn run_prepared_step(
         };
 
         let shell_check = if prep.step.role.is_write_capable()
-            && !prep.has_downstream_verifier
             && let Some(ref cmd) = prep.step.verify_command
         {
             if let Some(s) = sink {
@@ -908,7 +897,7 @@ fn execute_batch(
         };
 
         let snapshot = if step_snapshot_needed {
-            Some(create_git_snapshot(&repo_path, &format!("synod-{step_id}"))?)
+            Some(create_git_snapshot(&repo_path, Some(store.path()))?)
         } else {
             None
         };
@@ -926,23 +915,17 @@ fn execute_batch(
             .effective_model(&step)
             .map(str::to_string);
 
-        let has_downstream_verifier = engine.run().steps.iter().any(|candidate| {
-            candidate.id != *step_id
-                && candidate.role == RoleKind::Verifier
-                && candidate.depends_on.iter().any(|dep| dep == step_id)
-        });
-
         prepared.push(PreparedStep {
             run_id: engine.run().id.clone(),
             step,
             repo_path: repo_path.clone(),
+            database: store.path().to_owned(),
             effective_model,
             effective_directive,
             prompt,
             snapshot,
             snapshot_json,
             turn_index: base_turn_index + idx as u32,
-            has_downstream_verifier,
         });
     }
 
@@ -1077,15 +1060,7 @@ fn execute_batch(
                     };
                     turn.verifier_exit_code = Some(check.exit_code);
                     turn.verifier_log = Some(report.formatted_log());
-                    if engine
-                        .run()
-                        .step(&step_id)
-                        .is_some_and(|s| s.requires_verification)
-                    {
-                        engine.submit_verification(&step_id, report, turn.session_id.clone())?
-                    } else {
-                        check.exit_code == 0
-                    }
+                    engine.submit_verification(&step_id, report, turn.session_id.clone())?
                 } else {
                     true
                 };
@@ -1407,8 +1382,22 @@ fn load_target_run(
     }
 }
 
-fn fs_canonical_or_raw(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+// Keep a run's read/execute/save sequence exclusive without holding a SQLite
+// write transaction while waiting for a model or a human.
+fn lock_target_run(store: &SqliteStore, run_id: Option<&str>)
+    -> Result<(std::fs::File, WorkflowRun), Box<dyn std::error::Error>> {
+    let id = match run_id {
+        Some(id) => id.to_owned(),
+        None => load_target_run(store, None)?.id,
+    };
+    let suffix = uuid::Uuid::parse_str(&id)?;
+    let mut lock_path = store.path().canonicalize()?.into_os_string();
+    lock_path.push(".locks");
+    std::fs::create_dir_all(&lock_path)?;
+    let lock_path = PathBuf::from(lock_path).join(suffix.to_string());
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path)?;
+    file.try_lock().map_err(|err| format!("cannot lock workflow {id}: {err}"))?;
+    Ok((file, store.load_run(&id)?))
 }
 
 fn verifier_verdict_label(status: &StepStatus) -> &'static str {
@@ -1756,5 +1745,37 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn init_with_dag_file_honors_dag_max_concurrency() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let dag_path = dir.path().join("dag.json");
+        std::fs::write(
+            &dag_path,
+            r#"{"goal":"From DAG","max_concurrency":3,"steps":[{"id":"plan","role":"planner"}]}"#,
+        )
+        .unwrap();
+
+        let cli = Cli::try_parse_from([
+            "synod",
+            "--db",
+            db_path.to_str().unwrap(),
+            "init",
+            "--goal",
+            "",
+            "--repo",
+            dir.path().to_str().unwrap(),
+            "--dag-file",
+            dag_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        dispatch(cli).unwrap();
+
+        let store = SqliteStore::open(&db_path).unwrap();
+        let run = store.latest_run().unwrap().unwrap();
+        assert_eq!(run.goal, "From DAG");
+        assert_eq!(run.max_concurrency, 3);
     }
 }

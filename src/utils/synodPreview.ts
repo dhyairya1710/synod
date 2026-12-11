@@ -152,6 +152,7 @@ export function getPreviewEvents(runId: string): EngineEvent[] {
 }
 
 function runnerKind(runner: SynodCliRunner | undefined): SynodRunnerKind {
+  if (runner === 'clipboard' || runner === 'browser_handoff') return 'browser_handoff';
   if (runner === 'claude' || runner === 'claude_cli') return 'claude_cli';
   if (runner === 'manual' || runner === 'manual_handoff') return 'manual_handoff';
   return 'codex_cli';

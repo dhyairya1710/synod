@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::{Result, SynodError};
 use crate::model::{BotTurn, RoleKind, RunnerKind, StepNode, StepStatus, WorkflowRun};
@@ -39,20 +39,36 @@ impl SqliteStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)?;
+            let mut dirs = fs::DirBuilder::new();
+            dirs.recursive(true);
             #[cfg(unix)]
-            {
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
+            std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+            dirs.create(parent)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new().create(true).truncate(false).write(true)
+                .mode(0o600).open(&path)?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
 
         let conn = Connection::open(&path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Concurrent first opens can receive BUSY immediately during the WAL
+        // mode transition even with an installed SQLite busy handler.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match conn.pragma_update(None, "journal_mode", "WAL") {
+                Err(err) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                result => { result?; break; }
+            }
+        }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
 
-        let store = Self { conn, path };
+        let mut store = Self { conn, path };
         store.migrate()?;
         store.enforce_private_permissions()?;
         Ok(store)
@@ -88,8 +104,9 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(
+    fn migrate(&mut self) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS workflow_runs (
                 id TEXT PRIMARY KEY,
@@ -158,11 +175,14 @@ impl SqliteStore {
             "#,
         )?;
 
-        // Migrate pending_directive column if opening an existing database
-        let _ = self
-            .conn
-            .execute("ALTER TABLE workflow_steps ADD COLUMN pending_directive TEXT;", []);
-
+        let has_directive: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workflow_steps') WHERE name = 'pending_directive')",
+            [], |row| row.get(0),
+        )?;
+        if !has_directive {
+            tx.execute("ALTER TABLE workflow_steps ADD COLUMN pending_directive TEXT", [])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -191,7 +211,7 @@ impl SqliteStore {
                 run.repo_path,
                 default_runner_json,
                 run.default_model,
-                run.max_concurrency as i64,
+                i64::try_from(run.max_concurrency).map_err(|_| SynodError::InvalidData("max_concurrency exceeds SQLite integer range".into()))?,
                 run.created_at.to_rfc3339(),
                 run.updated_at.to_rfc3339(),
             ],
@@ -295,6 +315,7 @@ impl SqliteStore {
 
     /// Loads a `WorkflowRun` by ID along with its ordered steps and turns.
     pub fn load_run(&self, run_id: &str) -> Result<WorkflowRun> {
+        let _snapshot = self.conn.unchecked_transaction()?;
         let row = self
             .conn
             .query_row(
@@ -379,6 +400,7 @@ impl SqliteStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        let _snapshot = self.conn.unchecked_transaction()?;
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
             r#"
@@ -783,4 +805,13 @@ mod tests {
 
         assert!(store.list_runs(0).unwrap().is_empty());
     }
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_db_preserves_existing_parent_directory_permissions() {
+        let dir = tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o750)).unwrap();
+        SqliteStore::open(dir.path().join("state.db")).unwrap();
+        assert_eq!(fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o750);
+    }
+
 }

@@ -48,6 +48,8 @@ export function formatRunnerLabel(runner: SynodRunnerKind): string {
       return 'claude_cli';
     case 'manual_handoff':
       return 'manual_handoff';
+    case 'browser_handoff':
+      return 'Browser (Clipboard)';
   }
 }
 
@@ -85,6 +87,17 @@ export function formatShortTimestamp(iso: string): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+export function verificationResult(run: SynodWorkflowRun | null, step: SynodStepNode | null): boolean | null {
+  if (!run || !step || ['pending', 'ready', 'running', 'stale'].includes(step.status.state)) return null;
+  const check = run.turns.findLast(turn => turn.verifier_log != null
+    && turn.verifier_log === step.last_verifier_log
+    && (turn.step_id === step.id || run.steps.some(node => node.id === turn.step_id
+      && node.role.kind === 'verifier' && node.depends_on.includes(step.id))));
+  if (check?.passed != null) return check.passed;
+  if (step.last_verifier_exit_code !== null) return step.last_verifier_exit_code === 0 && step.status.state !== 'failed';
+  return null;
+}
+
 export function getActionAvailability(
   run: SynodWorkflowRun | null,
   selectedStep: SynodStepNode | null,
@@ -110,7 +123,8 @@ export function getActionAvailability(
     selectedStep !== null &&
     selectedStep.status.state !== 'pending' &&
     selectedStep.status.state !== 'running' &&
-    selectedStep.status.state !== 'blocked';
+    selectedStep.status.state !== 'blocked' &&
+    selectedStep.retry_count < selectedStep.max_retries;
 
   return {
     canRunBatch: !isStreaming && hasReady,
@@ -134,6 +148,9 @@ export function applyEngineEventToRun(
     return run;
   }
 
+  // Log-only events do not change the graph or the persisted step snapshot.
+  if (event.type === 'runner_chunk' || event.type === 'verify_shell_started' || event.type === 'verify_shell_finished') return run;
+
   const steps = run.steps.map((step) => {
     if (step.id !== event.step_id) {
       return step;
@@ -152,17 +169,13 @@ export function applyEngineEventToRun(
           status: event.status,
           revision: event.revision,
           retry_count: event.retries,
-          last_output: step.last_output ?? event.output_preview,
+          last_output: event.output_preview,
         };
       case 'step_failed':
         return {
           ...step,
           status: { state: 'failed' as const, reason: event.error },
         };
-      case 'runner_chunk':
-      case 'verify_shell_started':
-      case 'verify_shell_finished':
-        return step;
     }
   });
 
@@ -227,4 +240,88 @@ export function engineEventToLogEntry(
         text: event.error,
       };
   }
+}
+
+export type SynodDefaultRunner = 'claude' | 'codex';
+
+export interface SynodWorkspaceDefaults {
+  defaultRepoPath: string;
+  defaultPlanRunner: SynodDefaultRunner;
+  defaultImplementRunner: SynodDefaultRunner;
+  defaultVerifyRunner: SynodDefaultRunner;
+  defaultMaxConcurrency: number;
+  defaultVerifyCommand: string;
+}
+
+export const DEFAULT_WORKSPACE_DEFAULTS: SynodWorkspaceDefaults = {
+  defaultRepoPath: '',
+  defaultPlanRunner: 'claude',
+  defaultImplementRunner: 'codex',
+  defaultVerifyRunner: 'claude',
+  defaultMaxConcurrency: 2,
+  defaultVerifyCommand: 'npx tsc --noEmit && npx vitest run',
+};
+
+function normalizeDefaultRunner(
+  raw: string | undefined,
+  fallback: SynodDefaultRunner,
+): SynodDefaultRunner {
+  if (!raw) return fallback;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'claude' || trimmed === 'claude_cli') return 'claude';
+  if (trimmed === 'codex' || trimmed === 'codex_cli') return 'codex';
+  return fallback;
+}
+
+export function parseWorkspaceDefaults(
+  config: Record<string, string>,
+): SynodWorkspaceDefaults {
+  const parsedConcurrency = Number.parseInt(
+    config.default_max_concurrency ?? '',
+    10,
+  );
+  const clampedConcurrency =
+    Number.isFinite(parsedConcurrency) &&
+    parsedConcurrency >= 1 &&
+    parsedConcurrency <= 4
+      ? parsedConcurrency
+      : DEFAULT_WORKSPACE_DEFAULTS.defaultMaxConcurrency;
+
+  return {
+    defaultRepoPath: config.default_repo_path?.trim() ?? '',
+    defaultPlanRunner: normalizeDefaultRunner(
+      config.default_plan_runner,
+      DEFAULT_WORKSPACE_DEFAULTS.defaultPlanRunner,
+    ),
+    defaultImplementRunner: normalizeDefaultRunner(
+      config.default_implement_runner,
+      DEFAULT_WORKSPACE_DEFAULTS.defaultImplementRunner,
+    ),
+    defaultVerifyRunner: normalizeDefaultRunner(
+      config.default_verify_runner,
+      DEFAULT_WORKSPACE_DEFAULTS.defaultVerifyRunner,
+    ),
+    defaultMaxConcurrency: clampedConcurrency,
+    defaultVerifyCommand:
+      config.default_verify_command !== undefined
+        ? config.default_verify_command
+        : DEFAULT_WORKSPACE_DEFAULTS.defaultVerifyCommand,
+  };
+}
+
+export function workspaceDefaultsToConfig(
+  defaults: SynodWorkspaceDefaults,
+): Record<string, string> {
+  const clamped = Math.min(
+    4,
+    Math.max(1, Math.round(defaults.defaultMaxConcurrency || 2)),
+  );
+  return {
+    default_repo_path: defaults.defaultRepoPath.trim(),
+    default_plan_runner: defaults.defaultPlanRunner,
+    default_implement_runner: defaults.defaultImplementRunner,
+    default_verify_runner: defaults.defaultVerifyRunner,
+    default_max_concurrency: String(clamped),
+    default_verify_command: defaults.defaultVerifyCommand.trim(),
+  };
 }

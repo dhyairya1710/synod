@@ -172,3 +172,77 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
         StepStatus::Ready
     );
 }
+
+#[test]
+fn interrupted_writer_releases_run_lock_reaps_runner_and_persists_failure() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("state.db");
+    let runner = tmp.path().join("runner");
+    std::fs::write(&runner, "#!/bin/sh\necho $$ > runner.pid\nexec sleep 20\n").unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_synod"));
+        cmd.arg("--db").arg(&db);
+        cmd
+    };
+    assert!(cli().args(["init", "--goal", "interrupt test", "--runner", "claude", "--repo"])
+        .arg(tmp.path()).output().unwrap().status.success());
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let mut first = cli().args(["run", "--stream-json"]).env("SYNOD_CLAUDE_BIN", &runner)
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(first.stdout.take().unwrap()).lines();
+        assert!(lines.next().unwrap().unwrap().contains("step_started"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pidfile = tmp.path().join("runner.pid");
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) { break pid; }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let second = cli().args(["run", "--step", "plan"]).output().unwrap();
+        assert!(!second.status.success());
+        assert!(String::from_utf8_lossy(&second.stderr).contains("cannot lock workflow"));
+        assert!(cli().args(["status", "--json"]).output().unwrap().status.success());
+        unsafe { libc::kill(first.id() as i32, signal); }
+        while first.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        let run = SqliteStore::open(&db).unwrap().latest_run().unwrap().unwrap();
+        assert!(matches!(&run.steps[0].status, StepStatus::Failed(msg) if msg.contains("cancel")));
+        assert!(cli().args(["fix", "--step", "plan", "--reason", "retry"]).output().unwrap().status.success());
+        std::fs::remove_file(pidfile).unwrap();
+    }
+}
+
+#[test]
+fn writer_runs_its_own_check_before_a_downstream_reviewer_can_release_it() {
+    for (exit, expected, reviewer_ready) in [(23, "failed", false), (0, "needs_verification", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let response = dir.path().join("response");
+        let dag = dir.path().join("dag.json");
+        std::fs::write(&response, "Completed.").unwrap();
+        std::fs::write(&dag, serde_json::json!([
+            {"id":"write","role":"implementer","verify_command":format!("exit {exit}")},
+            {"id":"check","role":"verifier","deps":["write"]}
+        ]).to_string()).unwrap();
+        let cli = || {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_synod"));
+            cmd.arg("--db").arg(&db);
+            cmd
+        };
+        assert!(cli().args(["init", "--goal", "inline and reviewer checks", "--repo"])
+            .arg(dir.path()).args(["--runner", "manual", "--dag-file"]).arg(dag).output().unwrap().status.success());
+        assert!(cli().args(["run", "--step", "write", "--handoff-file"]).arg(response).output().unwrap().status.success());
+        let run = SqliteStore::open(db).unwrap().latest_run().unwrap().unwrap();
+        let writer = run.step("write").unwrap();
+        assert_eq!(writer.last_verifier_exit_code, Some(exit));
+        assert_eq!(serde_json::to_value(&writer.status).unwrap()["state"], expected);
+        assert_eq!(run.step("check").unwrap().status == StepStatus::Ready, reviewer_ready);
+    }
+}

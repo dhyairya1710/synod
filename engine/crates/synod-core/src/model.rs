@@ -267,6 +267,50 @@ impl StepNode {
     }
 }
 
+/// Number of steps in a run, overall and by current status.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunProgress {
+    pub total: usize,
+    pub pending: usize,
+    pub ready: usize,
+    pub running: usize,
+    pub needs_verification: usize,
+    pub needs_approval: usize,
+    pub approved: usize,
+    pub stale: usize,
+    pub blocked: usize,
+    pub failed: usize,
+}
+
+impl RunProgress {
+    /// Returns true when the run contains at least one step and all steps are approved.
+    pub fn is_complete(&self) -> bool {
+        self.total > 0 && self.approved == self.total
+    }
+}
+
+/// Counts each step under its current status.
+pub fn summarize_progress(steps: &[StepNode]) -> RunProgress {
+    let mut progress = RunProgress {
+        total: steps.len(),
+        ..RunProgress::default()
+    };
+    for step in steps {
+        match &step.status {
+            StepStatus::Pending => progress.pending += 1,
+            StepStatus::Ready => progress.ready += 1,
+            StepStatus::Running => progress.running += 1,
+            StepStatus::NeedsVerification => progress.needs_verification += 1,
+            StepStatus::NeedsApproval => progress.needs_approval += 1,
+            StepStatus::Approved => progress.approved += 1,
+            StepStatus::Stale => progress.stale += 1,
+            StepStatus::Blocked(_) => progress.blocked += 1,
+            StepStatus::Failed(_) => progress.failed += 1,
+        }
+    }
+    progress
+}
+
 /// Recorded execution/review/steering turn for auditability and replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotTurn {
@@ -576,6 +620,77 @@ pub fn parse_dag_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step_with_status(status: StepStatus) -> StepNode {
+        let mut step = StepNode::new("step", "Step", RoleKind::Planner, RunnerKind::CodexCli, "");
+        step.status = status;
+        step
+    }
+
+    fn non_approved_statuses() -> [StepStatus; 8] {
+        [
+            StepStatus::Pending,
+            StepStatus::Ready,
+            StepStatus::Running,
+            StepStatus::NeedsVerification,
+            StepStatus::NeedsApproval,
+            StepStatus::Stale,
+            StepStatus::Blocked("waiting on dependency".into()),
+            StepStatus::Failed("command failed".into()),
+        ]
+    }
+
+    #[test]
+    fn empty_run_has_zero_counts_and_is_incomplete() {
+        let progress = summarize_progress(&[]);
+        assert_eq!(progress, RunProgress::default());
+        assert!(!progress.is_complete());
+    }
+
+    #[test]
+    fn progress_counts_one_step_of_each_status() {
+        let mut steps = Vec::from(non_approved_statuses().map(step_with_status));
+        steps.push(step_with_status(StepStatus::Approved));
+        let progress = summarize_progress(&steps);
+        assert_eq!(
+            progress,
+            RunProgress {
+                total: 9,
+                pending: 1,
+                ready: 1,
+                running: 1,
+                needs_verification: 1,
+                needs_approval: 1,
+                approved: 1,
+                stale: 1,
+                blocked: 1,
+                failed: 1,
+            }
+        );
+        assert!(!progress.is_complete());
+    }
+
+    #[test]
+    fn all_approved_steps_complete_a_nonempty_run() {
+        let steps = [StepStatus::Approved, StepStatus::Approved].map(step_with_status);
+        let progress = summarize_progress(&steps);
+        assert_eq!(progress.total, 2);
+        assert_eq!(progress.approved, 2);
+        assert!(progress.is_complete());
+    }
+
+    #[test]
+    fn each_non_approved_status_prevents_completion() {
+        for status in non_approved_statuses() {
+            let steps = [StepStatus::Approved, status].map(step_with_status);
+            let progress = summarize_progress(&steps);
+            assert!(
+                !progress.is_complete(),
+                "mixed run with {}",
+                steps[1].status
+            );
+        }
+    }
 
     #[test]
     fn parse_dag_json_supports_array_and_object_with_defaults() {

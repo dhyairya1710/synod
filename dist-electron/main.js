@@ -1,577 +1,416 @@
-import { BrowserWindow, app, dialog, ipcMain, safeStorage } from "electron";
-import path from "path";
-import fs from "fs/promises";
-import * as fsSync from "fs";
-import { exec, execFile } from "child_process";
-import { fileURLToPath } from "url";
-import * as pty from "node-pty";
-//#region src/utils/payload.ts
-function buildCloudPayload(toolId, userModel, history) {
-	const systemPrompt = "You are a powerful AI Agent running on the user's local machine. You have access to a local terminal. If you need to run a shell command to list directories, read files, or check system state, output your command wrapped exactly in <execute>command</execute> tags. Only output one command at a time. The system will run it and return the output to you.";
-	if (toolId === "gemini") {
-		const model = userModel || "gemini-1.5-flash";
-		const contents = history.map((m) => ({
-			role: m.role === "assistant" || m.role === "system" ? "model" : "user",
-			parts: [{ text: m.content }]
-		}));
-		return {
-			model,
-			body: {
-				system_instruction: { parts: [{ text: systemPrompt }] },
-				contents
-			}
-		};
+import { BrowserWindow as e, app as t, dialog as n, ipcMain as r, safeStorage as i } from "electron";
+import a from "path";
+import o from "fs/promises";
+import { randomUUID as s } from "node:crypto";
+import { fileURLToPath as c, pathToFileURL as l } from "url";
+import * as u from "node-pty";
+import d from "fs";
+import f from "os";
+import { StringDecoder as p } from "node:string_decoder";
+import { execFile as m, spawn as h } from "child_process";
+import { randomUUID as g } from "crypto";
+//#region electron/rendererAccess.ts
+function _(e, t) {
+	if (!e) return !1;
+	try {
+		let n = new URL(e), r = new URL(t);
+		return n.hash = "", r.hash = "", n.href === r.href;
+	} catch {
+		return !1;
 	}
-	if (toolId === "anthropic") {
-		const model = userModel || "claude-3-5-sonnet-20240620";
-		return {
-			model,
-			body: {
-				model,
-				max_tokens: 1024,
-				system: systemPrompt,
-				messages: history,
-				stream: true
-			}
-		};
-	}
-	const enrichedHistory = [{
-		role: "system",
-		content: systemPrompt
-	}, ...history];
-	if (toolId === "ollama") {
-		const model = userModel || "llama3";
-		return {
-			model,
-			body: {
-				model,
-				messages: enrichedHistory,
-				stream: true
-			}
-		};
-	}
-	let defaultModel = "gpt-3.5-turbo";
-	if (toolId === "openrouter") defaultModel = "meta-llama/llama-3.1-8b-instruct:free";
-	else if (toolId === "nim") defaultModel = "meta/llama3-8b-instruct";
-	else if (toolId === "openai") defaultModel = "gpt-4o-mini";
-	else if (toolId === "groq") defaultModel = "llama3-8b-8192";
-	const model = userModel || defaultModel;
+}
+//#endregion
+//#region electron/synodEngine.ts
+function v(e) {
+	let t = "", n = new p("utf8"), r = (t) => {
+		let n = t.trim();
+		if (n) try {
+			let t = JSON.parse(n);
+			e.onEvent(t);
+		} catch (t) {
+			let r = t instanceof Error ? t : Error(String(t));
+			e.onMalformedLine?.(n, r);
+		}
+	};
 	return {
-		model,
-		body: {
-			model,
-			messages: enrichedHistory,
-			stream: true
+		push(e) {
+			t += typeof e == "string" ? n.end() + e : n.write(e), t = t.replace(/\r\n/g, "\n");
+			let i = t.split("\n");
+			t = i.pop() ?? "";
+			for (let e of i) r(e);
+		},
+		flush() {
+			let e = t + n.end();
+			t = "", e.trim() && r(e);
 		}
 	};
 }
-//#endregion
-//#region electron/main.ts
-async function fetchWithRetry(url, options, maxRetries = 2) {
-	let attempt = 0;
-	while (attempt <= maxRetries) {
-		try {
-			const res = await fetch(url, options);
-			if (res.ok || res.status < 500 && res.status !== 429) return res;
-			if (attempt === maxRetries) return res;
-		} catch (error) {
-			if (attempt === maxRetries) throw error;
-		}
-		const backoff = Math.pow(2, attempt) * 500;
-		await new Promise((r) => setTimeout(r, backoff));
-		attempt++;
+function y(e = [process.cwd()], t = process.env, n = d.existsSync, r = process.platform, i) {
+	let o = t.SYNOD_BIN?.trim();
+	if (o) return o.includes("/") || r === "win32" && o.includes("\\") ? a.resolve(o) : o;
+	let s = r === "win32" ? "synod.exe" : "synod";
+	if (i) for (let e of ["bin", ""]) {
+		let t = a.join(i, e, s);
+		if (n(t)) return t;
 	}
-	throw new Error("fetchWithRetry failed");
-}
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-var mainWindow = null;
-var getConfigPath = () => path.join(app.getPath("userData"), "synod-config.json");
-async function readConfig() {
-	try {
-		const data = await fs.readFile(getConfigPath(), "utf-8");
-		const parsed = JSON.parse(data);
-		if (safeStorage.isEncryptionAvailable() && parsed.encrypted && parsed.data) try {
-			return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, "base64")));
-		} catch (e) {
-			console.error("Failed to decrypt config. Backing up corrupted file.", e);
-			await fs.copyFile(getConfigPath(), getConfigPath() + ".bak").catch(() => {});
-			return {};
+	let c = /* @__PURE__ */ new Set();
+	for (let t of e) {
+		if (!t) continue;
+		let e = a.resolve(t);
+		if (!c.has(e)) {
+			c.add(e);
+			for (let t of ["debug", "release"]) {
+				let r = a.join(e, "engine", "target", t, s);
+				if (n(r)) return r;
+			}
 		}
-		return parsed;
+	}
+	return s;
+}
+function b(e = process.env) {
+	if (process.platform === "win32") return e;
+	let t = e.HOME || f.homedir(), n = new Set((e.PATH ?? "/usr/bin:/bin").split(a.delimiter).filter(Boolean));
+	for (let r of [
+		e.NVM_BIN,
+		a.join(t, ".local/bin"),
+		a.join(t, ".cargo/bin"),
+		"/usr/local/bin"
+	]) r && a.isAbsolute(r) && n.add(r);
+	return {
+		...e,
+		PATH: Array.from(n).join(a.delimiter)
+	};
+}
+function x(e, t) {
+	return e ? [
+		"--db",
+		e,
+		...t
+	] : t;
+}
+function S(e, t, n) {
+	n !== void 0 && n !== "" && e.push(t, String(n));
+}
+function C(e, t) {
+	let n = ["runs"];
+	return S(n, "--limit", e), n.push("--json"), x(t, n);
+}
+function w(e, t) {
+	let n = ["status"];
+	return S(n, "--run-id", e), n.push("--json"), x(t, n);
+}
+function T(e) {
+	let t = [
+		"init",
+		"--goal",
+		e.goal
+	];
+	return S(t, "--repo", e.repo), S(t, "--runner", e.runner), S(t, "--plan-runner", e.planRunner), S(t, "--implement-runner", e.implementRunner), S(t, "--verify-runner", e.verifyRunner), S(t, "--model", e.model), S(t, "--max-concurrency", e.maxConcurrency), S(t, "--max-retries", e.maxRetries), S(t, "--verify-cmd", e.verifyCmd), S(t, "--dag-file", e.dagFile), S(t, "--plan-instructions", e.planInstructions), S(t, "--implement-instructions", e.implementInstructions), S(t, "--verify-instructions", e.verifyInstructions), t.push("--json"), x(e.dbPath, t);
+}
+function E(e, t, n) {
+	let r = [
+		"approve",
+		"--step",
+		e
+	];
+	return S(r, "--run", t), r.push("--json"), x(n, r);
+}
+function D(e, t, n, r) {
+	let i = [
+		"fix",
+		"--step",
+		e,
+		"--reason",
+		t
+	];
+	return S(i, "--run-id", n), i.push("--json"), x(r, i);
+}
+function O(e) {
+	let t = ["run"];
+	return S(t, "--run-id", e.runId), S(t, "--step", e.step), S(t, "--directive", e.directive), S(t, "--handoff-file", e.handoffFile), e.auto === !0 && t.push("--auto"), typeof e.maxTurns == "number" && e.maxTurns > 0 && t.push("--max-turns", String(e.maxTurns)), t.push("--stream-json"), x(e.dbPath, t);
+}
+var k = class {
+	resourcesPath;
+	searchRoots;
+	defaultDbPath;
+	activeRuns = /* @__PURE__ */ new Map();
+	constructor(e = {}) {
+		this.resourcesPath = e.resourcesPath, this.searchRoots = e.searchRoots ?? [process.cwd()], this.defaultDbPath = e.defaultDbPath;
+	}
+	resolveBinary() {
+		return y(this.searchRoots, process.env, void 0, process.platform, this.resourcesPath);
+	}
+	activeRunCount() {
+		return this.activeRuns.size;
+	}
+	execJson(e, t) {
+		let n = this.resolveBinary();
+		return new Promise((r, i) => {
+			m(n, e, {
+				cwd: t,
+				env: b(),
+				maxBuffer: 20 * 1024 * 1024
+			}, (e, t, n) => {
+				if (e) {
+					let r = n.trim() || t.trim() || e.message;
+					i(Error(r));
+					return;
+				}
+				try {
+					r(JSON.parse(t));
+				} catch (e) {
+					let t = e instanceof Error ? e.message : String(e);
+					i(/* @__PURE__ */ Error(`Invalid JSON output from synod CLI: ${t}`));
+				}
+			});
+		});
+	}
+	listRuns(e) {
+		return this.execJson(C(e, this.defaultDbPath));
+	}
+	getStatus(e) {
+		return this.execJson(w(e, this.defaultDbPath));
+	}
+	initRun(e) {
+		let t = {
+			...e,
+			dbPath: e.dbPath ?? this.defaultDbPath
+		};
+		return (t.repo === "~" || t.repo?.startsWith("~/")) && (t.repo = a.join(f.homedir(), t.repo.slice(1))), this.execJson(T(t));
+	}
+	approveStep(e, t) {
+		return this.execJson(E(e, t, this.defaultDbPath));
+	}
+	fixStep(e, t, n) {
+		return this.execJson(D(e, t, n, this.defaultDbPath));
+	}
+	startRun(e, t) {
+		let n = g(), r = {
+			...e,
+			dbPath: e.dbPath ?? this.defaultDbPath
+		}, i = h(this.resolveBinary(), O(r), {
+			cwd: e.cwd,
+			env: b(),
+			stdio: [
+				"ignore",
+				"pipe",
+				"pipe"
+			],
+			detached: process.platform !== "win32"
+		}), a = {
+			child: i,
+			cancelled: !1,
+			closed: new Promise((e) => i.once("close", () => e()))
+		};
+		this.activeRuns.set(n, a);
+		let o = "", s = !1, c = (e, r) => {
+			s || (s = !0, a.killTimer &&= (clearTimeout(a.killTimer), void 0), this.activeRuns.delete(n), t.onStreamEnd(n, e, r));
+		}, l = v({
+			onEvent: (e) => {
+				t.onEvent(n, e);
+			},
+			onMalformedLine: (e, t) => {
+				console.warn(`[synod:${n}] malformed NDJSON line (${t.message}): ${e}`);
+			}
+		});
+		return i.stdout?.on("data", (e) => {
+			l.push(e);
+		}), i.stderr?.on("data", (e) => {
+			o.length < 64 * 1024 && (o += e.toString("utf8"));
+		}), i.on("error", (e) => {
+			c(null, e.message);
+		}), i.on("close", (e) => {
+			if (l.flush(), a.cancelled) c(e, "Cancelled by user");
+			else if (e !== 0) {
+				let t = o.trim() || `synod exited with status ${e ?? "null"}`;
+				c(e, t);
+			} else c(e);
+		}), { streamId: n };
+	}
+	signalEntry(e, t) {
+		try {
+			if (process.platform !== "win32" && e.child.pid) {
+				process.kill(-e.child.pid, t);
+				return;
+			}
+			e.child.kill(t);
+		} catch {
+			try {
+				e.child.kill(t);
+			} catch {}
+		}
+	}
+	terminateEntry(e) {
+		e.cancelled = !0, this.signalEntry(e, "SIGTERM"), e.killTimer = setTimeout(() => this.signalEntry(e, "SIGKILL"), 2e3);
+	}
+	cancel(e) {
+		let t = this.activeRuns.get(e);
+		return !t || t.cancelled ? !1 : (this.terminateEntry(t), !0);
+	}
+	async cancelAll() {
+		let e = [...this.activeRuns.values()];
+		for (let t of e) t.cancelled || this.terminateEntry(t);
+		await Promise.all(e.map((e) => e.closed));
+	}
+}, A = c(import.meta.url), j = a.dirname(A), M = null, N = !t.isPackaged && process.env.VITE_DEV_SERVER_URL, P = N || l(a.join(j, "../dist/index.html")).href;
+function F(e) {
+	return !!M && !M.isDestroyed() && e.sender === M.webContents && e.senderFrame === e.sender.mainFrame && _(e.senderFrame?.url, P);
+}
+function I(e, t) {
+	r.handle(e, (e, ...n) => {
+		if (!F(e)) throw Error("Untrusted IPC sender");
+		return t(e, ...n);
+	});
+}
+function L(e, t) {
+	r.on(e, (e, ...n) => {
+		F(e) && t(e, ...n);
+	});
+}
+var R = () => a.join(t.getPath("userData"), "synod-config.json");
+async function z() {
+	try {
+		let e = await o.readFile(R(), "utf-8"), t = JSON.parse(e);
+		if (i.isEncryptionAvailable() && t.encrypted && t.data) try {
+			return JSON.parse(i.decryptString(Buffer.from(t.data, "base64")));
+		} catch (e) {
+			return console.error("Failed to decrypt config. Backing up corrupted file.", e), await o.copyFile(R(), R() + ".bak").catch(() => {}), {};
+		}
+		return t;
 	} catch {
 		return {};
 	}
 }
-ipcMain.handle("get-config", async () => {
-	const safeConfig = { ...await readConfig() };
-	for (const key of Object.keys(safeConfig)) if (key.endsWith("_key") && safeConfig[key]) safeConfig[key] = "***";
-	return safeConfig;
-});
-ipcMain.handle("save-config", async (_, config) => {
+I("get-config", async () => {
+	let e = { ...await z() };
+	for (let t of Object.keys(e)) t.endsWith("_key") && e[t] && (e[t] = "***");
+	return e;
+}), I("save-config", async (e, t) => {
 	try {
-		const oldConfig = await readConfig();
-		for (const key of Object.keys(config)) if (key.endsWith("_key") && config[key] === "***") config[key] = oldConfig[key];
-		let outData = JSON.stringify(config, null, 2);
-		if (safeStorage.isEncryptionAvailable()) {
-			const encrypted = safeStorage.encryptString(outData);
-			outData = JSON.stringify({
-				encrypted: true,
-				data: encrypted.toString("base64")
+		let e = await z();
+		for (let n of Object.keys(t)) n.endsWith("_key") && t[n] === "***" && (t[n] = e[n]);
+		let n = JSON.stringify(t, null, 2);
+		if (i.isEncryptionAvailable()) {
+			let e = i.encryptString(n);
+			n = JSON.stringify({
+				encrypted: !0,
+				data: e.toString("base64")
 			}, null, 2);
 		}
-		const tempPath = getConfigPath() + ".tmp";
-		await fs.writeFile(tempPath, outData, "utf-8");
-		await fs.rename(tempPath, getConfigPath());
-		return true;
+		let r = R() + "." + s() + ".tmp";
+		return await o.writeFile(r, n, {
+			mode: 384,
+			flag: "wx"
+		}), await o.rename(r, R()), !0;
 	} catch (e) {
-		console.error("Failed to save config", e);
-		return false;
+		return console.error("Failed to save config", e), !1;
 	}
-});
-var getThreadsPath = () => path.join(app.getPath("userData"), "synod-threads.json");
-ipcMain.handle("get-threads", async () => {
-	try {
-		const data = await fs.readFile(getThreadsPath(), "utf-8");
-		const parsed = JSON.parse(data);
-		if (safeStorage.isEncryptionAvailable() && parsed.encrypted && parsed.data) try {
-			return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, "base64")));
-		} catch (e) {
-			console.error("Failed to decrypt threads. Backing up corrupted file.", e);
-			await fs.copyFile(getThreadsPath(), getThreadsPath() + ".bak").catch(() => {});
-			return [];
-		}
-		return parsed;
-	} catch {
-		return [];
-	}
-});
-ipcMain.handle("save-threads", async (_, threads) => {
-	try {
-		let outData = JSON.stringify(threads, null, 2);
-		if (safeStorage.isEncryptionAvailable()) {
-			const encrypted = safeStorage.encryptString(outData);
-			outData = JSON.stringify({
-				encrypted: true,
-				data: encrypted.toString("base64")
-			}, null, 2);
-		}
-		const tempPath = getThreadsPath() + ".tmp";
-		await fs.writeFile(tempPath, outData, "utf-8");
-		await fs.rename(tempPath, getThreadsPath());
-		return true;
-	} catch (e) {
-		console.error("Failed to save threads", e);
-		return false;
-	}
-});
-var providerModelsCache = /* @__PURE__ */ new Map();
-var MODEL_CACHE_TTL_MS = 3600 * 1e3;
-ipcMain.handle("get-provider-models", async (_, toolId) => {
-	try {
-		const config = await readConfig();
-		const toolStr = config.tools;
-		if (!toolStr) return [];
-		let tools = [];
-		try {
-			tools = JSON.parse(toolStr);
-		} catch {
-			return [];
-		}
-		const tool = tools.find((t) => t.id === toolId);
-		if (!tool) return [];
-		const apiKey = tool.requiresKey ? config[`${tool.id}_key`] : null;
-		if (tool.requiresKey && !apiKey) return [];
-		let url = tool.command;
-		url = url.endsWith("/") ? url.slice(0, -1) : url;
-		const cacheKey = `${toolId}_${apiKey || ""}_${url}`;
-		const cached = providerModelsCache.get(cacheKey);
-		if (cached && Date.now() - cached.timestamp < MODEL_CACHE_TTL_MS) return cached.models;
-		const headers = { "Content-Type": "application/json" };
-		let fetchedModels = [];
-		if (tool.id === "gemini") {
-			const getUrl = `${url}/v1beta/models`;
-			headers["x-goog-api-key"] = apiKey;
-			const res = await fetch(getUrl, {
-				headers,
-				signal: AbortSignal.timeout(5e3)
-			});
-			if (res.ok) {
-				const data = await res.json();
-				fetchedModels = data.models ? data.models.map((m) => m.name.replace("models/", "")) : [];
-			}
-		} else if (tool.id === "ollama") {
-			const ollamaUrl = `${url}/api/tags`;
-			const oRes = await fetch(ollamaUrl, { signal: AbortSignal.timeout(3e3) });
-			if (oRes.ok) {
-				const oData = await oRes.json();
-				fetchedModels = oData.models ? oData.models.map((m) => m.name) : [];
-			}
-		} else {
-			const modelsUrl = `${url}/models`;
-			if (tool.id === "anthropic") {
-				headers["x-api-key"] = apiKey;
-				headers["anthropic-version"] = "2023-06-01";
-			} else headers["Authorization"] = `Bearer ${apiKey}`;
-			const res = await fetch(modelsUrl, {
-				headers,
-				signal: AbortSignal.timeout(5e3)
-			});
-			if (res.ok) {
-				const data = await res.json();
-				if (Array.isArray(data.data)) fetchedModels = data.data.map((m) => m.id);
-				else if (Array.isArray(data.models)) fetchedModels = data.models.map((m) => m.name || m.id);
-			}
-		}
-		if (fetchedModels.length > 0) providerModelsCache.set(cacheKey, {
-			models: fetchedModels,
-			timestamp: Date.now()
-		});
-		return fetchedModels;
-	} catch (e) {
-		console.error(`Failed to fetch models for ${toolId}:`, e);
-	}
-	return [];
-});
-var scannedToolsCache = null;
-ipcMain.handle("scan-tools", async () => {
-	if (scannedToolsCache) return scannedToolsCache;
-	const tools = [
-		"ollama",
-		"cursor",
-		"codex",
-		"opencode",
-		"zcode",
-		"hermes"
-	];
-	return new Promise((resolve) => {
-		execFile(process.platform === "win32" ? "where.exe" : "which", tools, { timeout: 3e3 }, (error, stdout) => {
-			const paths = stdout ? stdout.split("\n").map((p) => p.trim()).filter((p) => p) : [];
-			const results = {};
-			for (const tool of tools) {
-				const sep = path.sep;
-				const matchedPath = paths.find((p) => p.toLowerCase().includes(`${sep}${tool}.`) || p.toLowerCase().endsWith(`${sep}${tool}`));
-				if (matchedPath) results[tool] = matchedPath;
-			}
-			scannedToolsCache = results;
-			resolve(results);
-		});
-	});
-});
-ipcMain.handle("check-ollama-local", async () => {
-	try {
-		return (await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(1500) })).ok;
-	} catch {
-		return false;
-	}
-});
-ipcMain.handle("open-project-folder", async (event) => {
-	const win = BrowserWindow.fromWebContents(event.sender);
-	if (!win) return null;
-	const result = await dialog.showOpenDialog(win, {
+}), I("open-project-folder", async (t) => {
+	let r = e.fromWebContents(t.sender);
+	if (!r) return null;
+	let i = await n.showOpenDialog(r, {
 		properties: ["openDirectory"],
 		title: "Select Project Directory"
 	});
-	if (result.canceled || result.filePaths.length === 0) return null;
-	return result.filePaths[0];
+	return i.canceled || i.filePaths.length === 0 ? null : i.filePaths[0];
 });
-ipcMain.handle("execute-agent-command", async (_, command) => {
-	return new Promise((resolve) => {
-		exec(command, { timeout: 3e4 }, (error, stdout, stderr) => {
-			resolve({
-				stdout,
-				stderr,
-				error: error ? error.message : null
-			});
-		});
-	});
-});
-async function scanDirectory(dir, baseDir = dir, maxDepth = 3, currentDepth = 0, state = { count: 0 }) {
-	if (currentDepth > maxDepth || state.count >= 1e3) return [];
-	const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-	let files = [];
-	const ignored = /* @__PURE__ */ new Set([
-		"node_modules",
-		".git",
-		"dist",
-		"dist-electron",
-		".gemini",
-		"build",
-		".idea",
-		".vscode"
-	]);
-	for (const entry of entries) {
-		if (state.count >= 1e3) break;
-		if (ignored.has(entry.name)) continue;
-		const fullPath = path.join(dir, entry.name);
-		const relPath = path.relative(baseDir, fullPath).replace(/\\/g, "/");
-		if (entry.isDirectory()) {
-			const subFiles = await scanDirectory(fullPath, baseDir, maxDepth, currentDepth + 1, state);
-			files.push(...subFiles);
-		} else {
-			state.count++;
-			files.push(relPath);
-		}
-	}
-	return files;
+var B = /* @__PURE__ */ new Map();
+function V() {
+	for (let e of B.values()) e.kill();
+	B.clear();
 }
-ipcMain.handle("list-workspace-files", async (_, projectRoot) => {
-	return await scanDirectory(projectRoot && path.isAbsolute(projectRoot) ? path.resolve(projectRoot) : process.cwd());
-});
-ipcMain.handle("read-workspace-file", async (_, relPath, projectRoot) => {
+L("terminal-create", (e, n, r) => {
+	if (B.has(n)) return;
+	let i = process.env[process.platform === "win32" ? "COMSPEC" : "SHELL"] || (process.platform === "win32" ? "powershell.exe" : "bash"), a = e.sender, o = (e) => {
+		a.isDestroyed() || a.send("terminal-on-data", n, e);
+	};
 	try {
-		const root = projectRoot && path.isAbsolute(projectRoot) ? path.resolve(projectRoot) : path.resolve(process.cwd());
-		const targetPath = path.resolve(root, relPath);
-		const relative = path.relative(root, targetPath);
-		if (!(!relative.startsWith("..") && !path.isAbsolute(relative))) return "Access denied: Path outside workspace root.";
-		const data = await fs.readFile(targetPath, "utf-8");
-		return data.length > 5e4 ? data.slice(0, 5e4) + "\n...[TRUNCATED]" : data;
+		let e = u.spawn(i, [], {
+			name: "xterm-color",
+			cols: 80,
+			rows: 30,
+			cwd: r || t.getPath("home"),
+			env: process.env
+		});
+		B.set(n, e), e.onData(o), e.onExit(({ exitCode: t }) => {
+			B.get(n) === e && (B.delete(n), o(`\r\nShell exited (${t}).\r\n`));
+		});
 	} catch (e) {
-		return `Error reading file: ${e.message}`;
+		o(`Could not start terminal: ${String(e)}\r\n`);
 	}
-});
-var toolCheckCache = /* @__PURE__ */ new Map();
-var TOOL_CHECK_TTL = 300 * 1e3;
-ipcMain.handle("check-tool", async (_, command, isHttp) => {
-	const cacheKey = `${command}_${isHttp}`;
-	const cached = toolCheckCache.get(cacheKey);
-	if (cached && Date.now() - cached.time < TOOL_CHECK_TTL) return cached.status;
-	if (isHttp) try {
-		const isOk = (await fetch(command, {
-			method: "HEAD",
-			signal: AbortSignal.timeout(1e3)
-		}).catch(() => fetch(command, { signal: AbortSignal.timeout(1e3) }))).ok;
-		toolCheckCache.set(cacheKey, {
-			status: isOk,
-			time: Date.now()
-		});
-		return isOk;
-	} catch {
-		toolCheckCache.set(cacheKey, {
-			status: false,
-			time: Date.now()
-		});
-		return false;
+}), L("terminal-write", (e, t, n) => B.get(t)?.write(n)), L("terminal-resize", (e, t, n, r) => {
+	if (!(!Number.isInteger(n) || !Number.isInteger(r) || n < 1 || r < 1)) try {
+		B.get(t)?.resize(n, r);
+	} catch (e) {
+		console.warn("Could not resize terminal", e);
 	}
-	return new Promise(async (resolve) => {
-		if (path.isAbsolute(command)) {
-			try {
-				await fs.access(command);
-				toolCheckCache.set(cacheKey, {
-					status: true,
-					time: Date.now()
-				});
-				resolve(true);
-			} catch {
-				toolCheckCache.set(cacheKey, {
-					status: false,
-					time: Date.now()
-				});
-				resolve(false);
-			}
-			return;
-		}
-		execFile(command, ["--version"], { timeout: 1500 }, (error, stdout, stderr) => {
-			const isOk = !error || stdout.length > 0 || stderr.length > 0;
-			toolCheckCache.set(cacheKey, {
-				status: isOk,
-				time: Date.now()
+}), L("terminal-kill", (e, t) => {
+	let n = B.get(t);
+	B.delete(t), n?.kill();
+}), I("window-minimize", () => M && !M.isDestroyed() ? (M.minimize(), "Success: Minimized") : "Error: Window not found"), I("window-maximize", () => M && !M.isDestroyed() ? M.isMaximized() ? (M.unmaximize(), "Success: Unmaximized") : (M.maximize(), "Success: Maximized") : "Error: Window not found"), I("window-close", () => (M && !M.isDestroyed() && M.close(), process.platform !== "darwin" && t.quit(), "Success: Closed"));
+var H = null;
+function U() {
+	return H ||= new k({
+		searchRoots: t.isPackaged ? [] : [t.getAppPath(), a.resolve(j, "..")],
+		resourcesPath: t.isPackaged ? process.resourcesPath : void 0
+	}), H;
+}
+I("synod:list-runs", async (e, t) => U().listRuns(t)), I("synod:status", async (e, t) => U().getStatus(t)), I("synod:init", async (e, t) => U().initRun(t)), I("synod:approve", async (e, t, n) => U().approveStep(t, n)), I("synod:fix", async (e, t, n, r) => U().fixStep(t, n, r)), I("synod:start-run", (e, t) => {
+	let n = e.sender;
+	return U().startRun(t, {
+		onEvent: (e, t) => {
+			n.isDestroyed() || n.send("synod:event", {
+				streamId: e,
+				event: t
 			});
-			resolve(isOk);
-		});
-	});
-});
-ipcMain.handle("execute-tool", async (_, command, isHttp, history) => {
-	const prompt = history[history.length - 1].content;
-	return new Promise((resolve) => {
-		execFile(command, [prompt], { timeout: 6e4 }, (error, stdout, stderr) => {
-			if (error) resolve(`Error: ${stderr || error.message}`);
-			else resolve(stdout || "Command executed successfully.");
-		});
-	});
-});
-var ptyProcesses = {};
-ipcMain.on("terminal-create", (event, id, cwd) => {
-	const shell = process.env[process.platform === "win32" ? "COMSPEC" : "SHELL"] || (process.platform === "win32" ? "powershell.exe" : "bash");
-	const targetCwd = cwd && fsSync.existsSync(cwd) ? cwd : process.env.HOME || process.cwd();
-	const ptyProcess = pty.spawn(shell, [], {
-		name: "xterm-color",
-		cols: 80,
-		rows: 30,
-		cwd: targetCwd,
-		env: process.env
-	});
-	ptyProcess.onData((data) => {
-		event.sender.send("terminal-on-data", id, data);
-	});
-	ptyProcesses[id] = ptyProcess;
-});
-ipcMain.on("terminal-write", (event, id, data) => {
-	if (ptyProcesses[id]) ptyProcesses[id].write(data);
-});
-ipcMain.on("terminal-resize", (event, id, cols, rows) => {
-	if (ptyProcesses[id]) try {
-		ptyProcesses[id].resize(cols, rows);
-	} catch (e) {
-		console.error("Failed to resize pty", e);
-	}
-});
-ipcMain.on("terminal-kill", (event, id) => {
-	const ptyProcess = ptyProcesses[id];
-	if (ptyProcess) {
-		ptyProcess.kill();
-		delete ptyProcesses[id];
-	}
-});
-var activeStreams = /* @__PURE__ */ new Map();
-ipcMain.on("cancel-stream", (event, reqId) => {
-	const controller = activeStreams.get(reqId);
-	if (controller) {
-		controller.abort();
-		activeStreams.delete(reqId);
-	}
-});
-ipcMain.on("stream-tool", async (event, tool, history, reqId) => {
-	const controller = new AbortController();
-	activeStreams.set(reqId, controller);
-	const config = await readConfig();
-	const apiKey = tool.requiresKey ? config[`${tool.id}_key`] : null;
-	if (tool.requiresKey && !apiKey) {
-		event.sender.send("stream-end", reqId, `Error: Missing API Key for ${tool.name}`);
-		return;
-	}
-	const userModel = config[`${tool.id}_model`];
-	try {
-		const payloadInfo = buildCloudPayload(tool.id, userModel, history);
-		let url = tool.command;
-		url = url.endsWith("/") ? url.slice(0, -1) : url;
-		if (tool.id === "gemini") url = `${url}/v1beta/models/${payloadInfo.model}:streamGenerateContent?alt=sse&key=${apiKey}`;
-		else if (tool.id === "ollama") {
-			if (!url.endsWith("/api/chat")) url = `${url}/api/chat`;
-		} else if (tool.id === "anthropic") {
-			if (!url.endsWith("/messages")) url = `${url}/messages`;
-		} else if (!url.endsWith("/chat/completions")) url = `${url}/chat/completions`;
-		const headers = { "Content-Type": "application/json" };
-		if (tool.requiresKey) {
-			if (tool.id === "anthropic") {
-				headers["x-api-key"] = apiKey;
-				headers["anthropic-version"] = "2023-06-01";
-			} else headers["Authorization"] = `Bearer ${apiKey}`;
-			headers["HTTP-Referer"] = "app://synod";
-			headers["X-Title"] = "Synod App";
+		},
+		onStreamEnd: (e, t, r) => {
+			n.isDestroyed() || n.send("synod:stream-end", {
+				streamId: e,
+				exitCode: t,
+				error: r
+			});
 		}
-		const res = await fetchWithRetry(url, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(payloadInfo.body),
-			signal: controller.signal
-		});
-		if (!res.ok) {
-			let errorDetail = "";
-			if (res.status === 429) errorDetail = "Rate limit reached (HTTP 429). Please wait a moment before trying again.";
-			else if (res.status === 401 || res.status === 403) errorDetail = `Authentication failed (HTTP ${res.status}). Please check your API key in Settings.`;
-			else try {
-				const errJson = await res.json();
-				errorDetail = errJson.error?.message || JSON.stringify(errJson);
-			} catch {
-				errorDetail = await res.text();
-			}
-			event.sender.send("stream-end", reqId, `Error: Provider API Error (${res.status}): ${errorDetail}`);
-			return;
-		}
-		const reader = res.body.getReader();
-		const decoder = new TextDecoder("utf-8");
-		let buffer = "";
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
-			buffer = buffer.replace(/\r\n/g, "\n");
-			const lines = buffer.split("\n");
-			buffer = lines.pop() || "";
-			for (let line of lines) {
-				line = line.trim();
-				if (!line) continue;
-				if (tool.id === "ollama") try {
-					const data = JSON.parse(line);
-					if (data.message?.content) event.sender.send("stream-chunk", reqId, data.message.content);
-				} catch {}
-				else if (line.startsWith("data: ") && !line.includes("data: [DONE]")) {
-					const jsonStr = line.slice(6).trim();
-					if (!jsonStr) continue;
-					try {
-						const data = JSON.parse(jsonStr);
-						if (tool.id === "gemini") {
-							if (data.candidates?.[0]?.content?.parts?.[0]?.text) event.sender.send("stream-chunk", reqId, data.candidates[0].content.parts[0].text);
-						} else if (tool.id === "anthropic") {
-							if (data.type === "content_block_delta" && data.delta?.type === "text_delta") event.sender.send("stream-chunk", reqId, data.delta.text);
-						} else if (data.choices?.[0]?.delta?.content) event.sender.send("stream-chunk", reqId, data.choices[0].delta.content);
-					} catch {}
-				}
-			}
-		}
-		event.sender.send("stream-end", reqId);
-	} catch (e) {
-		if (e.name === "AbortError") event.sender.send("stream-end", reqId, "Error: Aborted by user");
-		else event.sender.send("stream-end", reqId, `Error: ${e.message}`);
-	} finally {
-		activeStreams.delete(reqId);
-	}
-});
-ipcMain.handle("window-minimize", (event) => {
-	if (mainWindow) {
-		mainWindow.minimize();
-		return "Success: Minimized";
-	}
-	return "Error: Window not found";
-});
-ipcMain.handle("window-maximize", (event) => {
-	if (mainWindow) if (mainWindow.isMaximized()) {
-		mainWindow.unmaximize();
-		return "Success: Unmaximized";
-	} else {
-		mainWindow.maximize();
-		return "Success: Maximized";
-	}
-	return "Error: Window not found";
-});
-ipcMain.handle("window-close", (event) => {
-	if (mainWindow) mainWindow.close();
-	app.quit();
-	return "Success: Closed";
-});
-function createWindow() {
-	mainWindow = new BrowserWindow({
-		width: 1200,
-		height: 800,
-		frame: false,
-		backgroundColor: "#0a0a0a",
-		autoHideMenuBar: true,
+	});
+}), I("synod:cancel-run", (e, t) => U().cancel(t));
+function W() {
+	M = new e({
+		width: 1440,
+		height: 900,
+		frame: !1,
+		backgroundColor: "#090a0d",
+		autoHideMenuBar: !0,
 		webPreferences: {
-			preload: path.join(__dirname, "preload.cjs"),
-			nodeIntegration: false,
-			contextIsolation: true
+			preload: a.join(j, "preload.cjs"),
+			nodeIntegration: !1,
+			contextIsolation: !0
 		}
 	});
-	if (process.env.VITE_DEV_SERVER_URL) {
-		mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-		mainWindow.webContents.openDevTools();
-	} else mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
-	mainWindow.on("maximize", () => {
-		mainWindow?.webContents.send("window-maximized", true);
+	let t = M.webContents;
+	t.setWindowOpenHandler(() => ({ action: "deny" })), t.on("will-frame-navigate", (e) => {
+		(!e.isMainFrame || !_(e.url, P)) && e.preventDefault();
+	}), t.on("will-redirect", (e) => {
+		_(e.url, P) || e.preventDefault();
 	});
-	mainWindow.on("unmaximize", () => {
-		mainWindow?.webContents.send("window-maximized", false);
-	});
+	let n = () => {
+		V(), H?.cancelAll();
+	};
+	t.on("did-start-navigation", (e) => {
+		e.isMainFrame && !e.isSameDocument && _(e.url, P) && n();
+	}), t.on("render-process-gone", n), M.on("closed", () => {
+		M = null, n();
+	}), M.loadURL(P).catch((e) => console.error("Could not load workspace", e)), N && t.openDevTools();
 }
-app.commandLine.appendSwitch("enable-gpu-rasterization");
-app.commandLine.appendSwitch("enable-zero-copy");
-app.whenReady().then(createWindow);
-app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
-});
-app.on("activate", () => {
-	if (BrowserWindow.getAllWindows().length === 0) createWindow();
+t.commandLine.appendSwitch("enable-gpu-rasterization"), t.commandLine.appendSwitch("enable-zero-copy"), t.whenReady().then(W);
+var G = !1;
+t.on("before-quit", (e) => {
+	H?.activeRunCount() && (e.preventDefault(), !G && (G = !0, H.cancelAll().then(() => {
+		G = !1, t.quit();
+	})));
+}), t.on("window-all-closed", () => {
+	process.platform !== "darwin" && t.quit();
+}), t.on("activate", () => {
+	e.getAllWindows().length === 0 && W();
 });
 //#endregion
 export {};

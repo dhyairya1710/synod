@@ -5,11 +5,11 @@ import renderer from 'vite-plugin-electron-renderer'
 import tailwindcss from '@tailwindcss/vite'
 
 // https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     tailwindcss(),
     react(),
-    electron([
+    ...(mode === 'browser' ? [] : [electron([
       {
         entry: 'electron/main.ts',
         vite: {
@@ -39,6 +39,6 @@ export default defineConfig({
         },
       },
     ]),
-    renderer(),
+    renderer()]),
   ],
-})
+}))

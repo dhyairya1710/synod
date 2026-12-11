@@ -31,3 +31,8 @@ describe('human-readable runner output', () => {
     expect(parseAgentOutput('{"type":"system","session_id":"internal"}').answer).toBe('');
   });
 });
+
+it('keeps the contents of fenced source examples intact in a readable answer', () => {
+  const reply = 'Result\n~~~~json\n{\n  "value": 3\n}\n~~~~\n\n```js\nfunction run() {\n}\n```';
+  expect(parseAgentOutput(reply).answer).toBe(reply);
+});

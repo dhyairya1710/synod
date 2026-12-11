@@ -316,3 +316,30 @@ echo '{{"type":"thread.started","thread_id":"codex-v-1"}}'
     assert!(prompts.contains("Missing edge case test"));
     assert_eq!(std::fs::read_to_string(&verify_calls_file).unwrap().trim(), "2");
 }
+
+#[test]
+fn hung_wayland_reader_is_killed_and_step_is_recoverable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, script) in [("wl-copy", "#!/bin/sh\n/bin/cat >/dev/null"), ("wl-paste", "#!/bin/sh\nexec /bin/sleep 15")] {
+        std::fs::write(bin.join(name), script).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let db = tmp.path().join("state.db");
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_synod"));
+        cmd.arg("--db").arg(&db);
+        cmd
+    };
+    assert!(cli().args(["init", "--goal", "clipboard test", "--runner", "clipboard", "--repo"])
+        .arg(tmp.path()).output().unwrap().status.success());
+    let start = Instant::now();
+    let run = cli().args(["run", "--stream-json"]).env("WAYLAND_DISPLAY", "fixture")
+        .env_remove("SYNOD_CLIPBOARD_FILE").env("PATH", &bin).env("SYNOD_CLIPBOARD_TIMEOUT_SECS", "1")
+        .output().unwrap();
+    assert!(!run.status.success());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let saved = SqliteStore::open(&db).unwrap().latest_run().unwrap().unwrap();
+    assert!(matches!(&saved.steps[0].status, StepStatus::Failed(msg) if msg.contains("timed out")));
+}

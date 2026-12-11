@@ -1,32 +1,41 @@
-# React + TypeScript + Vite
+# Synod
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A local-first engineering workspace for Claude CLI and Codex CLI. Inspect parallel workflow steps, review readable agent summaries and diffs, run verification, and approve each handoff.
 
-Currently, two official plugins are available:
+## Interactive browser preview
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev:web
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Open the local URL printed by Vite. The preview starts with three sample runs and supports execution, cancellation, approvals, fixes, search, and creating runs. Its data is isolated in memory and resets on reload; all execution is simulated.
+
+## Electron desktop
+
+Build the Rust engine and start the desktop app:
+
+```sh
+cargo build --manifest-path engine/Cargo.toml
+npm run dev
+```
+
+The desktop connects to the local engine through Electron IPC. The engine executable resolves from `SYNOD_BIN`, a local `engine/target/debug` or `engine/target/release` build, or `synod` on `PATH`. Install and authenticate the CLI runners you plan to use.
+
+## Workspace controls
+
+- Select a graph node to inspect Summary, Stream, Diff, or Verify.
+- Approve a completed step to release its dependencies.
+- Queue a fix or re-run within the step's retry limit.
+- Drag the canvas to pan; use the floating dock to zoom or fit.
+- Use `⌘/Ctrl N` for a new run, `⌘/Ctrl K` to search, `⌘/Ctrl R` to execute, and `⌘/Ctrl Enter` to approve. `F` opens a fix, `R` re-runs, and `?` lists shortcuts.
+
+## Validation
+
+```sh
+npx tsc -b
+npx vitest run
+npm run build
+```
+
+The interface respects reduced-motion preferences and keeps execution state when switching between the orchestrator and Chat.

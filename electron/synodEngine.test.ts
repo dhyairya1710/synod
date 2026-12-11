@@ -11,6 +11,7 @@ import {
   buildRunsArgs,
   buildStatusArgs,
   createNdjsonLineParser,
+  engineEnvironment,
   resolveSynodBinary,
 } from './synodEngine';
 import type { EngineEvent } from '../src/types';
@@ -155,6 +156,50 @@ describe('CLI argument builders', () => {
     ]);
   });
 
+  it('forwards clipboard runners for the default and each step', () => {
+    expect(
+      buildInitArgs({
+        goal: 'Review in the browser',
+        runner: 'clipboard',
+        planRunner: 'clipboard',
+        implementRunner: 'clipboard',
+        verifyRunner: 'clipboard',
+      }),
+    ).toEqual([
+      'init',
+      '--goal',
+      'Review in the browser',
+      '--runner',
+      'clipboard',
+      '--plan-runner',
+      'clipboard',
+      '--implement-runner',
+      'clipboard',
+      '--verify-runner',
+      'clipboard',
+      '--json',
+    ]);
+  });
+
+  it('builds run args with automatic execution and a turn limit', () => {
+    expect(buildRunStreamArgs({ auto: true, maxTurns: 6 })).toEqual([
+      'run',
+      '--auto',
+      '--max-turns',
+      '6',
+      '--stream-json',
+    ]);
+  });
+
+  it('omits automatic execution and turn limit flags when unset or disabled', () => {
+    expect(buildRunStreamArgs({})).toEqual(['run', '--stream-json']);
+    expect(buildRunStreamArgs({ auto: false })).toEqual(['run', '--stream-json']);
+  });
+
+  it.each([0, -1, Number.NaN])('omits a non-positive or invalid turn limit (%s)', (maxTurns) => {
+    expect(buildRunStreamArgs({ maxTurns })).toEqual(['run', '--stream-json']);
+  });
+
   it('builds approve, fix, and run --stream-json args', () => {
     expect(buildApproveArgs('plan')).toEqual(['approve', '--step', 'plan', '--json']);
     expect(buildApproveArgs('plan', 'run-1', '/tmp/synod.db')).toEqual([
@@ -275,3 +320,112 @@ sleep 5
     }
   });
 });
+
+it('decodes Unicode split at every byte, including an unterminated final record', () => {
+  const result: unknown[] = [];
+  const parser = createNdjsonLineParser({ onEvent: event => result.push(event) });
+  for (const byte of Buffer.from('{"text":"漢😺é"}\r\n{"text":"🪴"}')) parser.push(Buffer.from([byte]));
+  parser.flush();
+  expect(result).toEqual([{ text: '漢😺é' }, { text: '🪴' }]);
+});
+
+it('finds the packaged executable outside the asar archive', () => {
+  const bin = path.resolve('/resources/bin/synod');
+  expect(resolveSynodBinary([], {}, name => name === bin, 'linux', '/resources')).toBe(bin);
+});
+
+it('resolves relative repo and DAG arguments from the same invocation directory', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-args-'));
+  const binary = path.join(tmp, 'mock-synod');
+  const previous = process.env.SYNOD_BIN;
+  try {
+    fs.writeFileSync(binary, '#!/bin/sh\npwd | sed \'s/.*/"&"/\'\n', {mode: 0o700});
+    process.env.SYNOD_BIN = binary;
+    const result = await new SynodEngineManager().initRun({goal: 'test', repo: path.relative(process.cwd(), tmp), dagFile: 'plan.json'});
+    expect(result).toBe(process.cwd());
+  } finally {
+    if (previous === undefined) delete process.env.SYNOD_BIN;
+    else process.env.SYNOD_BIN = previous;
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+it('escalates to SIGKILL when a cancelled child ignores SIGTERM', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-sigkill-'));
+  const mockBin = path.join(tmpDir, 'mock-synod');
+  const prevSynodBin = process.env.SYNOD_BIN;
+
+  try {
+    fs.writeFileSync(
+      mockBin,
+      [
+        '#!/usr/bin/env bash',
+        'trap "" SIGTERM',
+        'echo \'{"type":"step_started","timestamp":"2026-11-30T10:00:00Z","run_id":"r1","step_id":"s1","role":{"kind":"planner"},"runner":"codex_cli","revision":1}\'',
+        'sleep 30',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.SYNOD_BIN = mockBin;
+
+    const manager = new SynodEngineManager();
+    let resolveEnd!: (res: { exitCode: number | null; error?: string }) => void;
+    const ended = new Promise<{ exitCode: number | null; error?: string }>((resolve) => {
+      resolveEnd = resolve;
+    });
+
+    const { streamId } = manager.startRun(
+      { runId: 'r1' },
+      {
+        onEvent: () => {
+          manager.cancel(streamId);
+        },
+        onStreamEnd: (_sid, exitCode, error) => {
+          resolveEnd({ exitCode, error });
+        },
+      },
+    );
+
+    const endResult = await ended;
+    expect(endResult.error).toBe('Cancelled by user');
+    expect(manager.activeRunCount()).toBe(0);
+  } finally {
+    if (prevSynodBin === undefined) delete process.env.SYNOD_BIN;
+    else process.env.SYNOD_BIN = prevSynodBin;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}, 10000);
+
+it.skipIf(process.platform === 'win32')('retains Wayland session settings and finds user installations with a minimal desktop PATH', () => {
+  const env = engineEnvironment({HOME: '/home/test', PATH: '/usr/bin', WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: '/run/user/1000'});
+  expect(env.PATH?.split(':').slice(0, 3)).toEqual(['/usr/bin', '/home/test/.local/bin', '/home/test/.cargo/bin']);
+  expect(env.WAYLAND_DISPLAY).toBe('wayland-1');
+  expect(env.XDG_RUNTIME_DIR).toBe('/run/user/1000');
+  expect(resolveSynodBinary([], { SYNOD_BIN: './bin/synod' })).toBe(path.resolve('bin/synod'));
+});
+
+it.skipIf(process.platform === 'win32')('waits for a descendant holding stdout after the cancelled group leader exits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-group-'));
+  const bin = path.join(dir, 'runner');
+  const previous = process.env.SYNOD_BIN;
+  const manager = new SynodEngineManager();
+  try {
+    // The leader exits on TERM. Its child ignores TERM and holds the output pipe.
+    fs.writeFileSync(bin, '#!/bin/sh\n(trap "" TERM; echo \'{}\'; exec sleep 12) &\nwait\n', {mode: 0o700});
+    process.env.SYNOD_BIN = bin;
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let ended = false;
+    manager.startRun({}, { onEvent: started, onStreamEnd: () => { ended = true; } });
+    await ready;
+    const cancellation = manager.cancelAll();
+    expect(manager.activeRunCount()).toBe(1);
+    await Promise.all([cancellation, manager.cancelAll()]);
+    expect(ended).toBe(true);
+    expect(manager.activeRunCount()).toBe(0);
+  } finally {
+    if (previous === undefined) delete process.env.SYNOD_BIN;
+    else process.env.SYNOD_BIN = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 7000);

@@ -1,4 +1,6 @@
 import fs from 'fs';
+import os from 'os';
+import { StringDecoder } from 'node:string_decoder';
 import path from 'path';
 import { execFile, spawn, type ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
@@ -28,6 +30,7 @@ export function createNdjsonLineParser<T = EngineEvent>(
   handlers: NdjsonParserHandlers<T>,
 ): NdjsonLineParser {
   let buffer = '';
+  const decoder = new StringDecoder('utf8');
 
   const processLine = (rawLine: string) => {
     const trimmed = rawLine.trim();
@@ -43,7 +46,7 @@ export function createNdjsonLineParser<T = EngineEvent>(
 
   return {
     push(chunk: string | Buffer) {
-      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      buffer += typeof chunk === 'string' ? decoder.end() + chunk : decoder.write(chunk);
       buffer = buffer.replace(/\r\n/g, '\n');
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
@@ -52,7 +55,7 @@ export function createNdjsonLineParser<T = EngineEvent>(
       }
     },
     flush() {
-      const remaining = buffer;
+      const remaining = buffer + decoder.end();
       buffer = '';
       if (remaining.trim()) {
         processLine(remaining);
@@ -72,13 +75,23 @@ export function resolveSynodBinary(
   env: NodeJS.ProcessEnv = process.env,
   existsSync: (filePath: string) => boolean = fs.existsSync,
   platform: NodeJS.Platform = process.platform,
+  resourcesPath?: string,
 ): string {
   const override = env.SYNOD_BIN?.trim();
   if (override) {
-    return override;
+    // A relative override belongs to the app's launch directory. The runner
+    // changes cwd to the selected workspace before spawning streaming commands.
+    return override.includes('/') || (platform === 'win32' && override.includes('\\'))
+      ? path.resolve(override) : override;
   }
 
   const exeName = platform === 'win32' ? 'synod.exe' : 'synod';
+  if (resourcesPath) {
+    for (const folder of ['bin', '']) {
+      const bundled = path.join(resourcesPath, folder, exeName);
+      if (existsSync(bundled)) return bundled;
+    }
+  }
   const seenRoots = new Set<string>();
 
   for (const rawRoot of searchRoots) {
@@ -96,6 +109,18 @@ export function resolveSynodBinary(
   }
 
   return exeName;
+}
+
+// Desktop sessions can omit user install directories from PATH. Preserve the
+// session's display, credentials, and search order when supplementing it.
+export function engineEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (process.platform === 'win32') return env;
+  const home = env.HOME || os.homedir();
+  const paths = new Set((env.PATH ?? '/usr/bin:/bin').split(path.delimiter).filter(Boolean));
+  for (const dir of [env.NVM_BIN, path.join(home, '.local/bin'), path.join(home, '.cargo/bin'), '/usr/local/bin']) {
+    if (dir && path.isAbsolute(dir)) paths.add(dir);
+  }
+  return { ...env, PATH: Array.from(paths).join(path.delimiter) };
 }
 
 function withGlobalDb(dbPath: string | undefined, args: string[]): string[] {
@@ -166,8 +191,11 @@ export function buildRunStreamArgs(options: SynodRunOptions): string[] {
   pushOpt(args, '--step', options.step);
   pushOpt(args, '--directive', options.directive);
   pushOpt(args, '--handoff-file', options.handoffFile);
-  if (options.auto) {
+  if (options.auto === true) {
     args.push('--auto');
+  }
+  if (typeof options.maxTurns === 'number' && options.maxTurns > 0) {
+    args.push('--max-turns', String(options.maxTurns));
   }
   args.push('--stream-json');
   return withGlobalDb(options.dbPath, args);
@@ -180,12 +208,15 @@ export interface SynodStreamCallbacks {
 
 export interface SynodEngineManagerOptions {
   searchRoots?: string[];
+  resourcesPath?: string;
   defaultDbPath?: string;
 }
 
 interface ActiveRunEntry {
   child: ChildProcess;
   cancelled: boolean;
+  closed: Promise<void>;
+  killTimer?: NodeJS.Timeout;
 }
 
 /**
@@ -193,17 +224,19 @@ interface ActiveRunEntry {
  * streaming `--stream-json` child processes for clean cancellation on shutdown.
  */
 export class SynodEngineManager {
+  private readonly resourcesPath?: string;
   private readonly searchRoots: string[];
   private readonly defaultDbPath?: string;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
 
   constructor(options: SynodEngineManagerOptions = {}) {
+    this.resourcesPath = options.resourcesPath;
     this.searchRoots = options.searchRoots ?? [process.cwd()];
     this.defaultDbPath = options.defaultDbPath;
   }
 
   resolveBinary(): string {
-    return resolveSynodBinary(this.searchRoots);
+    return resolveSynodBinary(this.searchRoots, process.env, undefined, process.platform, this.resourcesPath);
   }
 
   activeRunCount(): number {
@@ -216,7 +249,7 @@ export class SynodEngineManager {
       execFile(
         binary,
         args,
-        { cwd, maxBuffer: 20 * 1024 * 1024 },
+        { cwd, env: engineEnvironment(), maxBuffer: 20 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) {
             const detail = stderr.trim() || stdout.trim() || error.message;
@@ -247,7 +280,10 @@ export class SynodEngineManager {
       ...options,
       dbPath: options.dbPath ?? this.defaultDbPath,
     };
-    return this.execJson<SynodWorkflowRun>(buildInitArgs(merged), options.repo);
+    if (merged.repo === '~' || merged.repo?.startsWith('~/')) {
+      merged.repo = path.join(os.homedir(), merged.repo.slice(1));
+    }
+    return this.execJson<SynodWorkflowRun>(buildInitArgs(merged));
   }
 
   approveStep(stepId: string, runId?: string): Promise<SynodWorkflowRun> {
@@ -273,11 +309,16 @@ export class SynodEngineManager {
 
     const child = spawn(binary, args, {
       cwd: options.cwd,
+      env: engineEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
 
-    const entry: ActiveRunEntry = { child, cancelled: false };
+    const entry: ActiveRunEntry = {
+      child,
+      cancelled: false,
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
+    };
     this.activeRuns.set(streamId, entry);
 
     let stderrBuf = '';
@@ -286,6 +327,10 @@ export class SynodEngineManager {
     const finalize = (exitCode: number | null, error?: string) => {
       if (ended) return;
       ended = true;
+      if (entry.killTimer) {
+        clearTimeout(entry.killTimer);
+        entry.killTimer = undefined;
+      }
       this.activeRuns.delete(streamId);
       callbacks.onStreamEnd(streamId, exitCode, error);
     };
@@ -328,21 +373,28 @@ export class SynodEngineManager {
     return { streamId };
   }
 
-  private terminateEntry(entry: ActiveRunEntry): void {
-    entry.cancelled = true;
+  private signalEntry(entry: ActiveRunEntry, signal: NodeJS.Signals): void {
     try {
       if (process.platform !== 'win32' && entry.child.pid) {
-        process.kill(-entry.child.pid, 'SIGTERM');
+        process.kill(-entry.child.pid, signal);
         return;
       }
-      entry.child.kill('SIGTERM');
+      entry.child.kill(signal);
     } catch {
       try {
-        entry.child.kill('SIGTERM');
+        entry.child.kill(signal);
       } catch {
         // Child already exited
       }
     }
+  }
+
+  private terminateEntry(entry: ActiveRunEntry): void {
+    entry.cancelled = true;
+    this.signalEntry(entry, 'SIGTERM');
+    // A group member can retain stdout after the leader exits. The close
+    // event (which clears this timer) waits for those pipes to close too.
+    entry.killTimer = setTimeout(() => this.signalEntry(entry, 'SIGKILL'), 2000);
   }
 
   cancel(streamId: string): boolean {
@@ -352,10 +404,11 @@ export class SynodEngineManager {
     return true;
   }
 
-  cancelAll(): void {
-    for (const [streamId, entry] of this.activeRuns.entries()) {
-      this.activeRuns.delete(streamId);
-      this.terminateEntry(entry);
+  async cancelAll(): Promise<void> {
+    const entries = [...this.activeRuns.values()];
+    for (const entry of entries) {
+      if (!entry.cancelled) this.terminateEntry(entry);
     }
+    await Promise.all(entries.map(entry => entry.closed));
   }
 }

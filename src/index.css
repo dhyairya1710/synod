@@ -13,27 +13,27 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --font-serif: 'Instrument Serif', 'Georgia', serif;
 
-  --bg-deep: #16120E;
+  --bg-deep: var(--synod-canvas);
   --bg-glass: rgba(32, 27, 20, 0.85);
   --bg-glass-hover: rgba(42, 36, 27, 0.92);
-  --bg-elevated: #1A1610;
+  --bg-elevated: var(--synod-surface);
 
   --border-glass: rgba(255,255,255,0.07);
   --border-glass-hover: rgba(255,255,255,0.12);
   --border-accent: rgba(216,171,100,0.25);
   --border-glow: rgba(216,171,100,0.35);
 
-  --text-main: #E8E0D0;
-  --text-dim: #7A7060;
+  --text-main: var(--synod-text);
+  --text-dim: var(--synod-text-secondary);
   --text-muted: #4A4438;
 
-  --accent-color: #D8AB64; /* Ochre */
+  --accent-color: var(--synod-text);
   --accent-glow: rgba(216,171,100,0.15);
   --success-color: #7A9E78; /* Sage */
   --error-color: #C66843;   /* Terracotta */
 
   --radius-sm: 8px;
-  --radius-md: 16px;
+  --radius-md: var(--synod-radius-card);
   --radius-lg: 24px;
   --radius-pill: 9999px;
 
@@ -63,7 +63,7 @@
   --synod-dur-panel: 220ms;
   --synod-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --synod-radius-panel: 24px;
-  --synod-radius-card: 20px;
+  --synod-radius-card: 18px;
   --synod-radius-pill: 9999px;
   --synod-space-1: 4px;
   --synod-space-2: 8px;
@@ -123,49 +123,4 @@ html, body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-}
-
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-.cursor-blink {
-  animation: blink 1s step-start infinite;
-}
-
-@keyframes fadeUp {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-.fade-up {
-  animation: fadeUp 0.18s ease-out forwards;
-}
-
-/* Base button reset and micro-interactions */
-button {
-  background: none;
-  border: none;
-  font-family: inherit;
-  cursor: pointer;
-  transition: transform var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-button:hover {
-  border-color: var(--border-accent);
-}
-
-.glass-panel {
-  background: var(--bg-glass);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--border-glass);
-  box-shadow: 0 4px 24px rgba(0,0,0,0.28);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-  will-change: transform, opacity;
-  transform: translateZ(0);
-}
-
-.glass-panel:hover {
-  border-color: var(--border-accent);
-  box-shadow: 0 6px 30px rgba(0,0,0,0.35), 0 0 12px var(--accent-glow);
 }

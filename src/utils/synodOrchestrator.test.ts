@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { EngineEvent, SynodWorkflowRun } from '../types';
 import {
+  DEFAULT_WORKSPACE_DEFAULTS,
   applyEngineEventToRun,
   engineEventToLogEntry,
   formatRoleLabel,
+  formatRunnerLabel,
   formatStepStatusLabel,
   getActionAvailability,
+  parseWorkspaceDefaults,
+  workspaceDefaultsToConfig,
+  verificationResult,
 } from './synodOrchestrator';
 
 function makeRun(): SynodWorkflowRun {
@@ -192,8 +197,83 @@ describe('synodOrchestrator helpers', () => {
       'failed',
     ]);
     expect(formatRoleLabel({ kind: 'ui_bot' })).toBe('UI Bot');
+    expect(formatRunnerLabel('browser_handoff')).toBe('Browser (Clipboard)');
     expect(formatStepStatusLabel({ state: 'needs_verification' })).toBe(
       'Needs verification',
     );
   });
+
+  it('parses and serializes workspace defaults with safe fallbacks and clamping', () => {
+    expect(parseWorkspaceDefaults({})).toEqual(DEFAULT_WORKSPACE_DEFAULTS);
+
+    const serialized = workspaceDefaultsToConfig({
+      defaultRepoPath: '  /home/user/repo  ',
+      defaultPlanRunner: 'codex',
+      defaultImplementRunner: 'claude',
+      defaultVerifyRunner: 'codex',
+      defaultMaxConcurrency: 9,
+      defaultVerifyCommand: '  cargo test  ',
+    });
+    expect(serialized).toEqual({
+      default_repo_path: '/home/user/repo',
+      default_plan_runner: 'codex',
+      default_implement_runner: 'claude',
+      default_verify_runner: 'codex',
+      default_max_concurrency: '4',
+      default_verify_command: 'cargo test',
+    });
+
+    expect(parseWorkspaceDefaults(serialized)).toEqual({
+      defaultRepoPath: '/home/user/repo',
+      defaultPlanRunner: 'codex',
+      defaultImplementRunner: 'claude',
+      defaultVerifyRunner: 'codex',
+      defaultMaxConcurrency: 4,
+      defaultVerifyCommand: 'cargo test',
+    });
+  });
+});
+
+it('uses the persisted reviewer outcome even when the shell passes or no shell was configured', () => {
+  const run = makeRun();
+  const node = run.steps[1];
+  node.status = {state: 'needs_verification'};
+  node.last_verifier_exit_code = 0;
+  node.last_verifier_log = 'review';
+  run.steps.push({...node, id: 'verify', role: {kind: 'verifier'}, depends_on: [node.id]});
+  const turn = {
+    id: 'turn', run_id: run.id, step_id: 'verify', turn_index: 1, revision: 1,
+    role: run.steps[2].role, runner: node.runner, model: null, session_id: null,
+    boss_directive: null, prompt: '', output: '', git_snapshot: null, git_diff: null,
+    verifier_exit_code: 0, verifier_log: 'review', passed: false, created_at: run.updated_at,
+  };
+  run.turns.push(turn);
+  expect(verificationResult(run, node)).toBe(false);
+  turn.passed = true;
+  node.last_verifier_exit_code = null;
+  expect(verificationResult(run, node)).toBe(true);
+  node.status = {state: 'ready'};
+  expect(verificationResult(run, node)).toBeNull();
+});
+
+it('disables fix availability once retry_count reaches max_retries', () => {
+  const run = makeRun();
+  const step = {
+    ...run.steps[0],
+    status: { state: 'failed' as const, reason: 'tests failed' },
+    retry_count: 2,
+    max_retries: 2,
+  };
+  expect(getActionAvailability(run, step, false).canFixSelectedStep).toBe(false);
+  expect(getActionAvailability(run, { ...step, retry_count: 1 }, false).canFixSelectedStep).toBe(true);
+});
+
+it('keeps log chunks out of graph state and displays the latest completed attempt', () => {
+  const run = makeRun();
+  run.steps[0].last_output = 'previous attempt';
+  const base = { run_id: run.id, step_id: run.steps[0].id, timestamp: run.updated_at };
+  expect(applyEngineEventToRun(run, { ...base, type: 'runner_chunk', stream: 'stdout', text: 'working' })).toBe(run);
+  const finished = applyEngineEventToRun(run, { ...base, type: 'step_finished',
+    status: { state: 'needs_approval' }, revision: 2, retries: 1, output_preview: 'current attempt' });
+  expect(finished?.steps[0].last_output).toBe('current attempt');
 });
