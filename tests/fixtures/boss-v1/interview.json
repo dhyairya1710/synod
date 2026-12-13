@@ -1,0 +1,55 @@
+[
+  {
+    "id": "interview-binding",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","goal":"Hello!","greeting":"Hello! What would you like to work on?"},
+      {"action":"lock","error":"interview"},
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","override":{"models":{"triage_grill":"local","plan":"different","build":"manual","verify":"manual","compactor":"local"}},"error":"interview"},
+      {"action":"stop"},
+      {"action":"lock","error":"interview"}
+    ]
+  },
+  {
+    "id": "scope-and-undo",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","override":{"writes":["AGENTS.md"]},"error":"path"},
+      {"action":"lock","override":{"reads":["missing.txt"]},"error":"missing"},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"run","stage":"WAIT_APPROVAL","version":1,"events":[],"error":"approval"},
+      {"action":"undoLock","stage":"CANCELLED","version":2,"events":["RESTORE_BOUNDARY"],"writes":{"AGENTS.md":"Keep rules."},"session":{"restored":true}},
+      {"action":"open","stage":"CANCELLED","version":2,"events":[],"restart":true}
+    ]
+  },
+  {
+    "id": "exact-approval",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"WAIT_APPROVAL","version":1,"events":[],"error":"stale","digest":"wrong"},
+      {"action":"approve","stage":"WAIT_APPROVAL","version":1,"events":[],"error":"stale","requestVersion":2},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"approve","stage":"PLAN","version":2,"events":[],"error":"stale","requestVersion":1},
+      {"action":"cancel","stage":"CANCELLED","version":3,"events":["CANCEL"]},
+      {"action":"open","stage":"CANCELLED","version":3,"events":[],"restart":true},
+      {"action":"run","stage":"CANCELLED","version":3,"events":[],"error":"closed"}
+    ]
+  },
+  {
+    "id": "new-path-drift",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt","new.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"WAIT_APPROVAL","version":1,"events":[],"error":"presence","external":{"new.txt":"user"}}
+    ]
+  }
+]

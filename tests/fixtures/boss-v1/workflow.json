@@ -1,0 +1,118 @@
+[
+  {
+    "id": "obsolete-evidence",
+    "workspace": {"outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":[],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"PLAN","version":2,"events":[],"prompt":"PLAN"},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Edited\",\"files\":{}}","session":{"summary":"Edited","proposal":{}}},
+      {"action":"apply","stage":"VERIFY","version":5,"events":["APPLY"],"session":{"changed":[],"proposal":{}}},
+      {"action":"run","stage":"ACCEPT","version":6,"events":["VERIFY"],"reply":"{\"status\":\"pass\",\"evidence\":\"Readable\"}","session":{"report":"Readable","evidence":"$snapshot","checks":[]}},
+      {"action":"accept","stage":"ACCEPT","version":6,"events":[],"restart":true,"staleEvidence":true,"error":"unavailable"}
+    ]
+  },
+  {
+    "id": "routed-edit",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt","new.txt"],"ui":false,"models":{"triage_grill":"lead","plan":"planner","build":"builder","verify":"reviewer","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Stack?","Result?","Edges?","Which files may I read or change?","Which stage models and checks should I use?"],"call":{"route":"lead","output":"[\"Stack?\",\"Result?\",\"Edges?\"]"}},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"session":{"plan":"Read note"},"call":{"route":"planner","output":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"session":{"summary":"Edited","proposal":{"note.txt":"café ☕\n","new.txt":"new"}},"call":{"route":"builder","output":"{\"summary\":\"Edited\",\"files\":{\"note.txt\":\"café ☕\\n\",\"new.txt\":\"new\"}}"}},
+      {"action":"open","stage":"REVIEW","version":4,"events":[],"restart":true,"session":{"originals":{"note.txt":"old\r\n","new.txt":null},"proposal":{"note.txt":"café ☕\n","new.txt":"new"}}},
+      {"action":"apply","stage":"VERIFY","version":6,"events":["APPLY_STARTED","APPLY"],"writes":{"note.txt":"café ☕\n","new.txt":"new"},"session":{"proposal":{},"changed":["note.txt","new.txt"]}},
+      {"action":"run","stage":"ACCEPT","version":7,"events":["VERIFY"],"session":{"report":"Readable","evidence":"$snapshot","checks":[]},"call":{"route":"reviewer","output":"{\"status\":\"pass\",\"evidence\":\"Readable\"}"}},
+      {"action":"accept","stage":"DONE","version":8,"events":["ACCEPT"]},
+      {"action":"open","stage":"DONE","version":8,"events":[],"restart":true}
+    ]
+  },
+  {
+    "id": "manual-answer",
+    "workspace": {"outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":[],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"PLAN","version":2,"events":[],"prompt":"PLAN"},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Edited\",\"files\":{}}","session":{"summary":"Edited","proposal":{}}},
+      {"action":"apply","stage":"VERIFY","version":5,"events":["APPLY"],"session":{"changed":[],"proposal":{}}},
+      {"action":"run","stage":"ACCEPT","version":6,"events":["VERIFY"],"reply":"{\"status\":\"pass\",\"evidence\":\"Readable\"}","session":{"report":"Readable","evidence":"$snapshot","checks":[]}},
+      {"action":"accept","stage":"DONE","version":7,"events":["ACCEPT"]}
+    ]
+  },
+  {
+    "id": "reject-and-drift",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"BUILD","version":3,"events":[],"error":"json","reply":"not JSON"},
+      {"action":"run","stage":"BUILD","version":3,"events":[],"error":"scope","reply":"{\"summary\":\"Bad\",\"files\":{\"outside.txt\":\"edit\"}}"},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Edited\",\"files\":{\"note.txt\":\"old\\r\\n\"}}","session":{"summary":"Edited","proposal":{}}},
+      {"action":"apply","stage":"VERIFY","version":5,"events":["APPLY"],"session":{"changed":[],"proposal":{}}},
+      {"action":"run","stage":"ACCEPT","version":6,"events":["VERIFY"],"reply":"{\"status\":\"pass\",\"evidence\":\"Readable\"}","session":{"report":"Readable","evidence":"$snapshot","checks":[]}},
+      {"action":"accept","stage":"ACCEPT","version":6,"events":[],"error":"drift","external":{"note.txt":"user"}},
+      {"action":"accept","stage":"DONE","version":7,"events":["ACCEPT"],"external":{"note.txt":"old\r\n"}}
+    ]
+  },
+  {
+    "id": "review-drift",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt","new.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Edited\",\"files\":{\"note.txt\":\"café ☕\\n\",\"new.txt\":\"new\"}}","session":{"summary":"Edited","proposal":{"note.txt":"café ☕\n","new.txt":"new"}}},
+      {"action":"apply","stage":"REVIEW","version":4,"events":[],"error":"drift","external":{"note.txt":"external"}}
+    ]
+  },
+  {
+    "id": "blocked-verdict",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Edited\",\"files\":{}}","session":{"summary":"Edited","proposal":{}}},
+      {"action":"apply","stage":"VERIFY","version":5,"events":["APPLY"],"session":{"changed":[],"proposal":{}}},
+      {"action":"run","stage":"BLOCKED","version":6,"events":["VERIFY"],"reply":"{\"status\":\"blocked\",\"evidence\":\"Unavailable\"}","session":{"repairs":0,"report":"Unavailable"}},
+      {"action":"accept","stage":"BLOCKED","version":6,"events":[],"error":"closed"}
+    ]
+  },
+  {
+    "id": "repair-budget",
+    "workspace": {"AGENTS.md":"Keep rules.","note.txt":"old\r\n","outside.txt":"untouched"},
+    "brief": {"goal":"Fix note","repo":"$repo","stack":"Text","acceptance":"Readable","edge":"Keep accents","reads":[],"writes":["note.txt"],"ui":false,"models":{"triage_grill":"local","plan":"manual","build":"manual","verify":"manual","compactor":"local"}},
+    "steps": [
+      {"action":"ask","questions":["Which stack and steps reproduce the issue?","What should happen after the fix?","Which edge cases or compatibility constraints should I protect?","Which files may I read or change?","Which stage models and checks should I use?"]},
+      {"action":"lock","stage":"WAIT_APPROVAL","version":1,"events":["LOCK"],"writes":{"AGENTS.md":"$boundary"}},
+      {"action":"approve","stage":"PLAN","version":2,"events":["APPROVE"]},
+      {"action":"run","stage":"BUILD","version":3,"events":["PLAN"],"reply":"Read note","session":{"plan":"Read note"}},
+      {"action":"run","stage":"REVIEW","version":4,"events":["BUILD"],"reply":"{\"summary\":\"Attempt\",\"files\":{\"note.txt\":\"try0\"}}","session":{"proposal":{"note.txt":"try0"}}},
+      {"action":"apply","stage":"VERIFY","version":6,"events":["APPLY_STARTED","APPLY"],"writes":{"note.txt":"try0"},"session":{"proposal":{},"changed":["note.txt"]}},
+      {"action":"run","stage":"BUILD","version":7,"events":["VERIFY"],"reply":"{\"status\":\"fail\",\"evidence\":\"Unreadable\"}","session":{"repairs":1,"report":"Unreadable","evidence":"$snapshot"}},
+      {"action":"run","stage":"REVIEW","version":8,"events":["BUILD"],"reply":"{\"summary\":\"Attempt\",\"files\":{\"note.txt\":\"try1\"}}","session":{"proposal":{"note.txt":"try1"}}},
+      {"action":"apply","stage":"VERIFY","version":10,"events":["APPLY_STARTED","APPLY"],"writes":{"note.txt":"try1"},"session":{"proposal":{},"changed":["note.txt"]}},
+      {"action":"run","stage":"BUILD","version":11,"events":["VERIFY"],"reply":"{\"status\":\"fail\",\"evidence\":\"Unreadable\"}","session":{"repairs":2,"report":"Unreadable","evidence":"$snapshot"}},
+      {"action":"run","stage":"REVIEW","version":12,"events":["BUILD"],"reply":"{\"summary\":\"Attempt\",\"files\":{\"note.txt\":\"try2\"}}","session":{"proposal":{"note.txt":"try2"}}},
+      {"action":"apply","stage":"VERIFY","version":14,"events":["APPLY_STARTED","APPLY"],"writes":{"note.txt":"try2"},"session":{"proposal":{},"changed":["note.txt"]}},
+      {"action":"run","stage":"BLOCKED","version":15,"events":["VERIFY"],"reply":"{\"status\":\"fail\",\"evidence\":\"Unreadable\"}","session":{"repairs":2,"report":"Unreadable","evidence":"$snapshot"}},
+      {"action":"open","stage":"BLOCKED","version":15,"events":[],"restart":true}
+    ]
+  }
+]
