@@ -31,6 +31,8 @@ describe('browser preview workflow', () => {
     await api.approveStep('audit_utils', 'preview-audit');
     expect((await api.getStatus('preview-audit')).steps[2].status.state).toBe('pending');
     await expect(api.startRun({ runId: 'preview-audit', step: 'implement' })).rejects.toThrow('No steps are ready');
+    await expect(api.startRun({ runId: 'preview-audit' })).rejects.toThrow('No steps');
+    await api.fixStep('audit_electron','Retry','preview-audit');
     await api.startRun({ runId: 'preview-audit' });
     await vi.advanceTimersByTimeAsync(4000);
     const beforeApproval = await api.getStatus('preview-audit');
@@ -42,34 +44,35 @@ describe('browser preview workflow', () => {
     expect(approved.steps[3].status.state).toBe('pending');
   });
 
-  it('restores running steps on cancellation and emits no later events', async () => {
+  it('fails running steps on cancellation and emits no later events', async () => {
     vi.useFakeTimers();
     const api = createSynodPreviewApi();
     const events = vi.fn();
     const ended = vi.fn();
     api.onEvent(events);
     api.onStreamEnd(ended);
+    await api.fixStep('audit_electron','Retry','preview-audit');
     const { streamId } = await api.startRun({ runId: 'preview-audit' });
     await vi.advanceTimersByTimeAsync(1600);
     expect(events).toHaveBeenCalledTimes(3);
     expect(await api.cancelRun(streamId)).toBe(true);
     await vi.advanceTimersByTimeAsync(5000);
-    expect(events).toHaveBeenCalledTimes(3);
+    expect(events).toHaveBeenCalledTimes(4);
+    expect(events.mock.calls.at(-1)?.[0].event.type).toBe('step_failed');
     expect(ended).toHaveBeenCalledExactlyOnceWith({ streamId, exitCode: null, error: 'Cancelled by user' });
     const restored = (await api.getStatus('preview-audit')).steps[0];
     expect(restored.status.state).toBe('failed');
-    expect(restored.retry_count).toBe(0);
+    expect(restored.retry_count).toBe(1);
     expect(await api.cancelRun(streamId)).toBe(false);
   });
 
   it('invalidates all descendant approvals when a completed step is fixed', async () => {
     const api = createSynodPreviewApi();
     const revised = await api.fixStep('plan', 'Check the shared type import.', 'preview-history-type');
-    expect(revised.steps.map((node) => node.status.state)).toEqual(['ready', 'pending', 'pending']);
+    expect(revised.steps.map((node) => node.status.state)).toEqual(['ready', 'stale', 'stale']);
     expect(revised.steps[0].pending_directive).toBe('Check the shared type import.');
     expect(revised.steps[0].revision).toBe(2);
-    expect(revised.steps.every((node) => node.last_verifier_exit_code === null)).toBe(true);
-    expect(revised.steps.every((node) => node.last_output === null)).toBe(true);
+    expect(revised.steps[0].last_output).toBeTruthy();
     await expect(api.approveStep('implement', revised.id)).rejects.toThrow('Only a completed step');
   });
 
@@ -80,9 +83,11 @@ describe('browser preview workflow', () => {
     await api.fixStep('audit_utils', 'First change', 'preview-audit');
     await api.fixStep('audit_utils', 'Second change', 'preview-audit');
     await expect(api.fixStep('audit_utils', 'Third change', 'preview-audit')).rejects.toThrow('retry limit');
-    const { streamId } = await api.startRun({ runId: 'preview-audit', step: 'audit_utils' });
-    await expect(api.fixStep('audit_utils', 'More changes', 'preview-audit')).rejects.toThrow('active batch');
-    await expect(api.startRun({ runId: 'preview-audit' })).rejects.toThrow('active batch');
+    expect((await api.getStatus('preview-audit')).steps[1].status.state).toBe('blocked');
+    const run = await api.initRun({goal:'test'});
+    const { streamId } = await api.startRun({ runId: run.id });
+    await expect(api.fixStep('plan', 'More changes', run.id)).rejects.toThrow('active batch');
+    await expect(api.startRun({ runId: run.id })).rejects.toThrow('active batch');
     await api.cancelRun(streamId);
   });
 
@@ -103,4 +108,34 @@ describe('browser preview workflow', () => {
     expect((await api.getStatus(run.id)).steps[0].status.state).toBe('needs_approval');
     expect((await api.listRuns())[0].id).toBe(run.id);
   });
+});
+
+it('preserves the verifier gate, status priority, turn log and auto budget',async () => {
+  vi.useFakeTimers();
+  const api = createSynodPreviewApi();
+  expect((await api.listRuns())[0].active_status).toBe('audit_electron: failed');
+  const end = vi.fn();
+  api.onStreamEnd(end);
+  const run = await api.initRun({goal:'review', verifyCmd:'test'});
+  expect(run.steps.map(node => node.verify_command)).toEqual([null,null,'test']);
+  await api.startRun({runId:run.id,auto:true,maxTurns:2});
+  await vi.runAllTimersAsync();
+  const saved = await api.getStatus(run.id);
+  expect(saved.steps.map(s=>s.status.state)).toEqual(['approved','needs_verification','ready']);
+  expect(saved.turns).toHaveLength(2);
+  expect(end.mock.calls[0][0].exitCode).toBe(1);
+  await expect(api.approveStep('implement',run.id)).rejects.toThrow();
+  await api.startRun({runId:run.id,auto:true});
+  await vi.runAllTimersAsync();
+  expect((await api.getStatus(run.id)).steps.every(n=>n.status.state==='approved')).toBe(true);
+});
+
+it('revokes prior verification on reviewer retry and steers without spending retries',async ()=>{
+  const api = createSynodPreviewApi();
+  const revised = await api.fixStep('verify','repeat review','preview-history-type');
+  expect(revised.steps.map(s=>s.status.state)).toEqual(['approved','needs_verification','ready']);
+  const steered = await api.steerStep('implement','adjust',revised.id);
+  expect(steered.steps[1].retry_count).toBe(0);
+  expect(steered.steps[1].revision).toBe(2);
+  expect(steered.steps[2].status.state).toBe('stale');
 });

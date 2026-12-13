@@ -1,19 +1,18 @@
-.terminal-panel {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  background: var(--synod-surface);
-  border-left: 1px solid var(--synod-border);
-  display: flex;
-  flex-direction: column;
-  z-index: 5;
-  overflow: hidden;
-}
-
-.terminal-panel .xterm-viewport {
-  background-color: transparent !important;
-}
-
-.xterm {
-  height: 100%;
-}
+.terminal-panel { display: flex; flex-direction: column; width: 100%; height: 100%; border-color: var(--synod-border-strong); }
+.terminal-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--synod-space-2); padding: var(--synod-space-4); }
+.terminal-heading > div { min-width: 0; }
+.terminal-actions { flex-shrink: 0; }
+.terminal-heading h2, .terminal-actions, .terminal-tabs, .terminal-tab { display: flex; align-items: center; }
+.terminal-heading h2 { gap: var(--synod-space-2); font-weight: 600; font-size: var(--synod-reading); }
+.terminal-heading p { margin-top: var(--synod-space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--synod-text-muted); font-family: var(--font-mono); font-size: var(--synod-label); }
+.terminal-tabs { gap: var(--synod-space-1); padding: 0 var(--synod-space-4) var(--synod-space-2); border-bottom: 1px solid var(--synod-border); overflow-x: auto; flex-shrink: 0; }
+.terminal-tab { flex: 0 0 auto; border: 1px solid transparent; border-radius: var(--synod-radius-control); color: var(--synod-text-secondary); }
+.terminal-tab[data-active='true'] { background: var(--synod-surface-elevated); color: var(--synod-text); border-color: var(--synod-border-strong); }
+.terminal-tab button, .terminal-tab input { display: grid; place-items: center; min-width: 32px; min-height: 32px; border-radius: var(--synod-radius-control); font-size: var(--synod-small); padding: 0 var(--synod-space-2); }
+.terminal-tab button[aria-pressed] { display: block; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-tab input { width: 112px; }
+.terminal-tabs { padding-top: 4px; overscroll-behavior-x: contain; }
+@media (hover: hover) and (pointer: fine) { .terminal-tab button:hover { background: var(--synod-surface-hover); } }
+.terminal-content { flex: 1; min-height: 0; min-width: 0; padding: var(--synod-space-3); overflow: hidden; }
+.terminal-content .xterm { height: 100%; }
+.terminal-panel .xterm .xterm-scrollable-element > :is(.visible, .invisible.fade) { transition: opacity var(--synod-dur-micro) var(--synod-ease); }

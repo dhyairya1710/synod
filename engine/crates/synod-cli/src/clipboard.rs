@@ -40,19 +40,16 @@ fn command_exists(name: &str) -> bool {
     };
     env::split_paths(&path_os).any(|dir| {
         let candidate = dir.join(name);
-        if !candidate.is_file() {
-            return false;
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::metadata(&candidate)
-                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
                 .unwrap_or(false)
         }
         #[cfg(not(unix))]
         {
-            true
+            candidate.is_file()
         }
     })
 }
@@ -208,7 +205,7 @@ pub fn format_browser_handoff_prompt(step: &StepNode, prompt: &str) -> String {
     ));
     if step.role == RoleKind::Verifier {
         out.push_str(
-            "Include either VERDICT: APPROVE or VERDICT: REJECT <concrete reason> on its own line.\n",
+            "End with exactly one verdict on the final line: VERDICT: APPROVE or VERDICT: REJECT <concrete reason>.\n",
         );
     }
     out
@@ -352,7 +349,7 @@ mod tests {
         let verify_prompt = format_browser_handoff_prompt(&verify, "## Diff\n+ok");
         assert!(verify_prompt.contains("Start your response on line 1 with: SYNOD_REPLY:verify"));
         assert!(verify_prompt.contains(
-            "Include either VERDICT: APPROVE or VERDICT: REJECT <concrete reason> on its own line."
+            "End with exactly one verdict on the final line"
         ));
     }
 

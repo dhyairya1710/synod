@@ -272,9 +272,12 @@ impl WorkflowEngine {
 
         let step = self.run.step_mut(step_id).expect("checked above");
         step.status = StepStatus::Running;
-        if snapshot_ref.is_some() {
-            step.last_snapshot = snapshot_ref;
-        }
+        // Context was built from the previous attempt before starting this one.
+        step.last_snapshot = snapshot_ref;
+        step.last_output = None;
+        step.last_diff = None;
+        step.last_verifier_log = None;
+        step.last_verifier_exit_code = None;
         self.run.updated_at = Utc::now();
         Ok(())
     }
@@ -438,6 +441,11 @@ impl WorkflowEngine {
             });
         }
 
+        if step.requires_verification && self.run.steps.iter().any(|s|
+            s.role == RoleKind::Verifier && s.depends_on.contains(&step.id) && !s.status.is_approved()
+        ) {
+            return Err(SynodError::VerifierRequired { step_id: step_id.to_owned() });
+        }
         let step = self.run.step_mut(step_id).expect("checked above");
         step.status = StepStatus::Approved;
         self.recompute_readiness();
@@ -478,7 +486,7 @@ impl WorkflowEngine {
             let max_retries = step.max_retries;
             let step = self.run.step_mut(target_step_id).expect("checked above");
             step.status = StepStatus::Blocked("Max retries reached".to_string());
-            self.mark_downstream_stale(target_step_id);
+            self.invalidate_after_edit(target_step_id);
             self.run.updated_at = Utc::now();
             return Err(SynodError::MaxRetriesReached {
                 step_id: target_step_id.to_string(),
@@ -497,7 +505,7 @@ impl WorkflowEngine {
         }
         let retries = step.retry_count;
 
-        self.mark_downstream_stale(target_step_id);
+        self.invalidate_after_edit(target_step_id);
         self.run.updated_at = Utc::now();
         Ok(retries)
     }
@@ -542,7 +550,7 @@ impl WorkflowEngine {
         };
         let revision = step.revision;
 
-        self.mark_downstream_stale(step_id);
+        self.invalidate_after_edit(step_id);
         self.run.updated_at = Utc::now();
         Ok(revision)
     }
@@ -569,9 +577,31 @@ impl WorkflowEngine {
         step.status = StepStatus::Ready;
         step.last_diff = None;
 
-        self.mark_downstream_stale(step_id);
+        self.invalidate_after_edit(step_id);
         self.run.updated_at = Utc::now();
         Ok(())
+    }
+
+    /// Only the exclusive run owner may recover abandoned work. Never replay writes.
+    pub fn recover_interrupted_steps(&mut self) -> Result<usize> {
+        let mut interrupted = Vec::new();
+        for step in &mut self.run.steps {
+            if step.status.is_running() {
+                step.status = StepStatus::Failed(
+                    "Execution interrupted. Inspect workspace changes before retrying.".into(),
+                );
+                step.pending_directive = None;
+                interrupted.push(step.id.clone());
+            }
+        }
+        let count = interrupted.len();
+        if count > 0 {
+            // A damaged run can contain both a running parent and a running child.
+            // Seed all roots together so neither failure is overwritten as stale.
+            self.invalidate_descendants(interrupted);
+            self.run.updated_at = Utc::now();
+        }
+        Ok(count)
     }
 
     /// Marks a `Running` step as `Failed(error)`, clears `pending_directive`,
@@ -828,11 +858,30 @@ impl WorkflowEngine {
         }
     }
 
+    fn invalidate_after_edit(&mut self, id: &str) {
+        self.mark_downstream_stale(id);
+        let Some(review) = self.run.step(id).filter(|s| s.role == RoleKind::Verifier) else { return };
+        for parent_id in review.depends_on.clone() {
+            if let Some(parent) = self.run.step_mut(&parent_id)
+                && parent.requires_verification
+                && matches!(parent.status, StepStatus::Approved | StepStatus::NeedsApproval)
+            {
+                parent.status = StepStatus::NeedsVerification;
+                parent.last_verifier_exit_code = None;
+                parent.last_verifier_log = None;
+                self.mark_downstream_stale(&parent_id);
+            }
+        }
+        self.recompute_readiness();
+    }
+
     fn mark_downstream_stale(&mut self, root_step_id: &str) {
-        let mut queue = VecDeque::new();
-        let mut visited = HashSet::new();
-        queue.push_back(root_step_id.to_string());
-        visited.insert(root_step_id.to_string());
+        self.invalidate_descendants(vec![root_step_id.to_string()]);
+    }
+
+    fn invalidate_descendants(&mut self, roots: Vec<String>) {
+        let mut visited: HashSet<_> = roots.iter().cloned().collect();
+        let mut queue = VecDeque::from(roots);
 
         let mut to_mark = Vec::new();
         while let Some(current) = queue.pop_front() {
@@ -899,6 +948,31 @@ mod tests {
             1,
             vec![plan, implement, verify],
         )
+    }
+
+    #[test]
+    fn recovery_handles_interrupted_dependencies_in_either_storage_order() {
+        for reverse in [false, true] {
+            let mut run = sample_plan_impl_verify();
+            for node in &mut run.steps {
+                if node.id == "verify" {
+                    node.status = StepStatus::Approved;
+                } else {
+                    node.status = StepStatus::Running;
+                    node.pending_directive = Some("do not replay".into());
+                }
+            }
+            if reverse { run.steps.reverse(); }
+            let mut engine = WorkflowEngine::from_existing(run).unwrap();
+            assert_eq!(engine.recover_interrupted_steps().unwrap(), 2);
+            for id in ["plan", "implement"] {
+                let node = engine.run().step(id).unwrap();
+                assert!(matches!(node.status, StepStatus::Failed(_)));
+                assert!(node.pending_directive.is_none());
+            }
+            assert_eq!(engine.run().step("verify").unwrap().status, StepStatus::Stale);
+            assert_eq!(engine.recover_interrupted_steps().unwrap(), 0);
+        }
     }
 
     #[test]
@@ -1518,7 +1592,18 @@ mod tests {
                 }, None).unwrap();
                 if id == "a" { assert!(engine.approve_step("work").is_err()); }
             }
-            assert_eq!(engine.approve_step("work").is_ok(), results.iter().all(|v| *v));
+            if results == [true,true] {
+                engine.approve_step("work").unwrap();
+                engine.request_bug_fix("b","check again").unwrap();
+                assert_eq!(engine.run().step("work").unwrap().status,StepStatus::NeedsVerification);
+                assert!(engine.approve_step("work").is_err());
+                engine.start_step("b",None).unwrap();
+                assert!(engine.run().step("b").unwrap().last_verifier_log.is_none());
+                engine.fail_step("b","interrupted").unwrap();
+                assert!(engine.approve_step("work").is_err());
+            } else {
+                assert!(engine.approve_step("work").is_err());
+            }
         }
     }
 

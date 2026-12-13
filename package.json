@@ -1,7 +1,8 @@
 {
   "name": "synod",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -12,8 +13,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "diff": "^8.0.4",
     "lucide-react": "^1.23.0",
     "node-pty": "^1.1.0",
     "react": "^19.2.7",
@@ -32,7 +37,6 @@
     "typescript": "~6.0.2",
     "vite": "^8.1.1",
     "vite-plugin-electron": "^1.1.0",
-    "vite-plugin-electron-renderer": "^1.0.0",
     "vitest": "^4.1.10"
   }
 }

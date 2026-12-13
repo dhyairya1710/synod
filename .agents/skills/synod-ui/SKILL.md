@@ -1,66 +1,34 @@
 ---
 name: synod-ui
-description: Unified design, psychological UX, motion restraint, and accessibility skill for the SYNOD Electron + React desktop workspace. Read and follow before building or modifying any component in src/.
+description: Interaction, typography, color and accessibility standards for the SYNOD desktop workspace. Read before editing src/.
 ---
 
-# SYNOD UI — Precision Desktop Orchestrator Skill
+# SYNOD desktop UI
 
-Synthesizes non-conflicting rules from **Impeccable** (Operate mode & craft floor), **Hallmark** (anti-slop floor), **Vercel Web Design Guidelines** (accessibility, focus, forms, typography, overflow), **Motion Anything** (restraint budget & GPU compositing), **Genjutsu** (interaction thesis & interruptibility), **UI/UX Pro Max** (hierarchy & token discipline), **Anthropic Frontend Design** (intentional typography & active-voice copy), and **MengTo/Skills** (layered depth & crisp CSS restraint).
+## Workspace
 
-Use **Operate** mode: users come here to inspect DAG runs, trigger steps, review diffs/logs, approve or fix work, and monitor live streaming output. Precision, scanability, and zero latency outrank ornamentation.
+- Keep the sidebar at 256px. Collapse it into a top-left toggle. Below 960px use a light-dismiss dialog for task navigation. Keep New task, search, recent goals, Terminal and Settings reachable. Mark window chrome draggable and all controls, sheets and dialogs no-drag.
+- Flow and Simple are the defaults. Show the prompt, human-readable phases, live answers, file counts and approval in a centered reading column up to 760px. Keep feedback and step selection in a single bottom composer. Retain drafts per task and step during async updates.
+- New tasks enter the Boss interview, confirm the brief and wait for separate boundary approval before Plan. Existing engine runs retain their own step controls. Approve & continue approves exactly the selected step and runs eligible work. Honor dependency and review gates. Undo changes reviews an available snapshot command. Never claim a rollback before the engine confirms it.
+- Mount Graph on demand. Preserve selection and zoom when switching views. Show readable status text and keep badges visible for long identifiers.
+- Simple uses Plan, Build, Verify, Done, Ready for your review and Needs attention. Dev exposes agent picks, concurrency, shell checks, revisions, retries, raw events and Rollback. Keep technical metadata out of Simple.
+- Open Output, Changes or Stream in a right sheet around 42% of the viewport. Cover the reader on narrow screens. Remember scroll and diff page per step and revision. Mount at most 150 diff lines per page. Keep Stop accessible during streaming.
+- Preserve the existing terminal session when hidden. Ctrl/Cmd + backtick toggles the drawer from home, Flow and Graph. Keep workspace shortcuts out of the terminal. Never simulate shell access in the browser preview.
 
----
+## Monochrome
 
-## 1. Aesthetic & Palette Lock
+Use #000000 for canvas, #111111 for surfaces, #262626 for dividers, #FFFFFF for primary text, actions and focus rings, and #A3A3A3 for muted text. Pair statuses with text. Use 16–20px corners for elevated surfaces and 22px for the composer. Follow boss/templates/AGENTS.md for the interaction contract. Coalesce streams to one render per animation frame.
 
-- **Style:** Dark, minimalist, precision-instrument desktop UI (Linear / Raycast / Zed discipline).
-- **Surfaces & Depth:** Deep neutral dark luminance steps (`#0a0a0c` canvas, `#111114` rail/panel, `#16161a` elevated surface, `#1c1c21` hover) separated by `1px` hairline borders (`rgba(255, 255, 255, 0.08)` / `rgba(255, 255, 255, 0.14)`), **not** heavy drop shadows or nested card-in-card soup.
-- **Tokens Only:** Every color, radius, spacing step, and font family flows through CSS custom properties declared in `:root`. Never invent ad-hoc purple/blue/neon colors.
-- **Accent Discipline:** Monochrome text/chrome (`#F4F4F5` primary, `#A1A1AA` secondary, `#71717A` muted) with warm gold/cream (`#F5C990` / `#FFC099`) reserved strictly for primary actions, active step indicators, and `:focus-visible` outlines.
-- **Typography:** Clean sans UI face + crisp monospace (`font-variant-numeric: tabular-nums`) for run IDs, revisions, retry counts, timestamps, diffs, and logs. Never italicize one word inside a roman heading.
-- **Strict Bans:**
-  - NO neon glows, purple/pink/blue AI gradients, or rainbow borders.
-  - NO gratuitous 3D/WebGL, confetti, or continuous background loops unrelated to active execution.
-  - NO ALL-CAPS tracked eyebrow spam (`tracking-widest uppercase`) above headings, NO middle-dot meta string soup (`A · B · C`), NO decorative floating pills, NO marketing hero banners, NO arrows glued onto labels (`Run →`).
+## Typography
 
----
+Use local @fontsource-variable packages through src/fonts.ts. Keep the renderer offline and compatible with the existing CSP. Use Bricolage Grotesque for --font-display with -0.03em tracking, Plus Jakarta Sans for --font-sans, and JetBrains Mono for --font-mono with tabular numerals. Keep headings concise, controls in sentence case and prose readable at narrow widths.
 
-## 2. Psychological UX & Reachability
+## Motion and accessibility
 
-- **Fitts's Law & Action Zones:** Primary workflow controls (`Init`, `Run`, `Approve`, `Fix`, `Cancel`) live in fixed, low-travel header/action bars with minimum desktop hit targets `>= 32px` (`h-8` / `min-h-[32px]`).
-- **Keyboard Shortcuts:** Support quick keyboard navigation and hotkeys (`Ctrl+K` / `Cmd+K` to open/focus new-run or quick switch, `Enter` to submit inline prompts/fix reasons, `Esc` to close inline forms/dialogs).
-- **Optimistic Immediate Feedback (< 16ms):** Every click, focus, or toggle responds within one frame via `transform: scale(0.98)` / instant pending state while IPC executes, paired with live NDJSON `EngineEvent` streaming so the user never stares at a dead UI.
-- **Plain Active-Voice Copy & Empty/Error States:**
-  - Buttons say exactly what happens (`Initialize run`, `Run ready batch`, `Approve step`, `Request fix`, `Cancel stream`).
-  - Never apologize or leave vague messages. Errors state what failed and the exact next corrective action.
-  - Empty states guide action cleanly (`No workflow runs yet — initialize a run to start orchestrating steps.`).
-- **Reflow, Truncation & Semantic Badges:**
-  - Flex/grid children holding text MUST carry `min-w-0` so `truncate` / `overflow-wrap: break-word` never blows out horizontal layout (`overflow-x: clip` on root).
-  - Status badges MUST pair semantic icon + explicit label (`Ready`, `Running`, `Needs approval`, `Approved`, `Failed`, `Stale`, `Blocked`) — never rely on color dots alone.
+The sidebar and sheet enter from their respective edges so users can track what opened.
+Reading, keyboard actions, live data and tab changes remain still.
 
----
-
-## 3. Motion Restraint Budget
-
-Before implementing or modifying any animated view, write a **2-line Interaction Thesis**:
-> **Interaction Thesis:** *What changes spatially when the user acts or an event streams, why that motion helps comprehension, and what stays still.*
-
-Hard rules:
-- **GPU-Composited 2D Only:** Animate only `transform`, `opacity`, and subtle `clip-path`. **NEVER** animate `width`, `height`, `top`, `left`, `margin`, `padding`, or `box-shadow`. **NEVER** write `transition: all` — list explicit properties (`transition: transform 150ms ..., opacity 150ms ...`).
-- **Duration Caps:**
-  - Micro-interactions (button press, row selection, focus, hover): `120–180ms` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
-  - Panel/drawer/inline-form transitions: `200–260ms` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
-  - Hard ceiling: **nothing > 300ms**.
-- **Interruptibility & Reduced Motion:**
-  - Repeated triggers or rapid run switches must cleanly cancel prior transitions and resolve immediately to the exact final semantic state and focus target.
-  - Only active `Running` state may show a subtle restrained progress pulse/indicator (≤ 1 ambient loop on screen); everything else stays static until acted on.
-  - Always include `@media (prefers-reduced-motion: reduce)` collapsing movement/travel to instant state or minimal opacity crossfade.
-
----
-
-## 4. Mandatory Verification Gate
-
-Before finishing any UI task, pass all checks:
-1. **Accessibility & Keyboard:** All interactive controls are native `<button>`, `<a href>`, `<input>`, `<select>`, `<textarea>` (no clickable `<div>`); icon-only buttons have `aria-label`; inputs have `<label>` or `aria-label`; `:focus-visible` ring is crisp `#F5C990`; async live updates use `aria-live="polite"`; contrast passes WCAG AA (`>= 4.5:1` for text).
-2. **Anti-Slop Audit:** Zero literal non-token AI gradients, zero `transition: all`, zero layout-thrashing animations, zero tracked ALL-CAPS eyebrow labels, zero `min-w-0` missing on truncating flex rows, zero dead-end empty/error states.
-3. **Build & Test Gate:** `npx tsc --noEmit`, Electron TypeScript check, `npx vitest run`, and `npm run build` (`tsc -b && vite build`) all exit `0`.
+- Use only transform or opacity for animation. Use 180–240ms cubic-bezier(0.22,1,0.36,1) for drawers. Resolve keyboard interactions and reduced motion immediately. Restrict hover to fine pointers. No continuous decorative loops.
+- Prefer native controls, labeled dialogs with closedby="any", focus restoration and inset #FFFFFF focus-visible rings. Keep targets at least 32px and text contrast at least 4.5:1. Use a polite status for phase changes without announcing every chunk.
+- Verify Enter, Shift+Enter, Escape, Ctrl/Cmd+N, Ctrl/Cmd+K, Ctrl/Cmd+backtick, graph arrows, step actions and keyboard resize. Exercise narrow and wide windows from 360 to 1920px, long IDs, oversized diffs, locked defaults, empty histories, running and failed tasks.
+- Review captured home, Flow with Changes, Graph and narrow screens. Run npx tsc -b, npx vitest run, npm run lint and npm run build. Check the file preview and desktop renderer for errors.

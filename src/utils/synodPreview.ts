@@ -10,25 +10,24 @@ import type {
 
 const VERIFY_COMMAND = 'npx tsc --noEmit && npx vitest run';
 const VERIFY_OUTPUT = 'TypeScript: no errors\nTest Files  3 passed (3)\nTests       9 passed (9)\n9/9 tests · 580ms';
-const AUDIT_OUTPUT = `Found **2 source files** (\`payload.ts\`, \`routing.ts\`) and **3 test files** in \`src/utils/\`.
+const AUDIT_OUTPUT = `The step inspector renders every changed line at once. Large patches delay tab switches.
 
-- **Payloads look sound.** Roles and content are preserved.
-- **Routing is covered.** Selection and fallback tests pass.
-- **One cleanup.** Import \`HistoryMessage\` from \`src/types.ts\`.
+- **Limit rendering** to one page at a time.
+- **Preserve selection** when switching between steps.
+- **Test** a 3,000-line patch with alternating additions and removals.
 
-Ready to review. Public behavior stays the same.`;
-const AUDIT_DIFF = `diff --git a/src/utils/payload.ts b/src/utils/payload.ts
---- a/src/utils/payload.ts
-+++ b/src/utils/payload.ts
-@@ -1,6 +1,4 @@
--type HistoryMessage = {
--  role: string;
--  content: string;
--};
-+import type { HistoryMessage } from '../types';
- 
- export function buildPayload(history: HistoryMessage[]) {
-   return history.map(({ role, content }) => ({ role, content }));`;
+The proposed change bounds the first render.`;
+const AUDIT_DIFF = `diff --git a/src/utils/diff.ts b/src/utils/diff.ts
+--- a/src/utils/diff.ts
++++ b/src/utils/diff.ts
+@@ -1,3 +1,5 @@
+-export function visibleLines(lines: string[]) {
+-  return lines;
++const pageSize = 150;
++export function visibleLines(lines: string[], page: number) {
++  const start = page * pageSize;
++  return lines.slice(start, start + pageSize);
+ }`;
 
 function step(
   id: string,
@@ -45,8 +44,8 @@ function step(
     revision: 1,
     retry_count: 0,
     max_retries: 2,
-    verify_command: VERIFY_COMMAND,
-    requires_verification: true,
+    verify_command: role.kind === 'verifier' ? VERIFY_COMMAND : null,
+    requires_verification: role.kind === 'implementer',
     session_id: null,
     last_snapshot: null,
     last_output: null,
@@ -112,8 +111,8 @@ function createSeedRuns(): SynodWorkflowRun[] {
         }),
       ],
     },
-    complete('preview-history-type', 'Extract shared HistoryMessage type', '2026-11-30T13:32:00.000Z'),
-    complete('preview-dead-stub', 'Remove dead executeCloudTool stub', '2026-11-30T12:15:00.000Z'),
+    complete('preview-history-type', 'Restore inspector scroll position', '2026-11-30T13:32:00.000Z'),
+    complete('preview-dead-stub', 'Handle interrupted runs', '2026-11-30T12:15:00.000Z'),
   ];
 }
 
@@ -135,15 +134,15 @@ export function getPreviewEvents(runId: string): EngineEvent[] {
       type: 'item.completed', duration_ms: 10,
       item: {
         type: 'command_execution', command: 'rg --files src/utils', exit_code: 0,
-        aggregated_output: 'src/utils/payload.ts\nsrc/utils/routing.ts\nsrc/utils/payload.test.ts\nsrc/utils/routing.test.ts\nsrc/utils/validation.test.ts',
+        aggregated_output: 'src/utils/diff.ts\nsrc/utils/workflow.ts\nsrc/utils/diff.test.ts\nsrc/utils/workflow.test.ts\nsrc/utils/validation.test.ts',
       },
     })),
     chunk('audit_utils', 'Found 2 source files and 3 test files.'),
     chunk('audit_electron', 'Checking process lifecycle and IPC registrations.'),
     { ...base('audit_electron'), type: 'runner_chunk', stream: 'stderr', text: 'Claude CLI exited with code 1.' },
     { ...base('audit_electron'), type: 'step_failed', error: 'CLI exited with code 1. Retry the Electron audit.' },
-    chunk('audit_utils', 'Payload and routing behavior are covered by the existing tests.'),
-    chunk('audit_utils', 'Prepared a small shared-type cleanup for review.'),
+    chunk('audit_utils', 'Diff and workflow behavior are covered by the existing tests.'),
+    chunk('audit_utils', 'Prepared a small paging change for review.'),
     { ...base('audit_utils'), type: 'verify_shell_started', command: VERIFY_COMMAND },
     { ...base('audit_utils'), type: 'verify_shell_finished', command: VERIFY_COMMAND, exit_code: 0, output: VERIFY_OUTPUT },
     chunk('audit_utils', AUDIT_OUTPUT),
@@ -163,7 +162,7 @@ export function createSynodPreviewApi(): ISynodAPI {
   const runs = createSeedRuns();
   const eventListeners = new Set<Parameters<ISynodAPI['onEvent']>[0]>();
   const endListeners = new Set<Parameters<ISynodAPI['onStreamEnd']>[0]>();
-  const streams = new Map<string, { runId: string; timers: ReturnType<typeof setTimeout>[]; before: SynodStepNode[] }>();
+  const streams = new Map<string, { runId: string; timers: ReturnType<typeof setTimeout>[]; active: SynodStepNode[] }>();
   let sequence = 0;
 
   const now = () => new Date().toISOString();
@@ -184,7 +183,13 @@ export function createSynodPreviewApi(): ISynodAPI {
     }
   };
   const depsApproved = (run: SynodWorkflowRun, node: SynodStepNode) =>
-    node.depends_on.every((id) => run.steps.some((item) => item.id === id && item.status.state === 'approved'));
+    node.depends_on.every(id => run.steps.some(item => item.id === id && (item.status.state === 'approved' ||
+      (node.role.kind === 'verifier' && item.status.state === 'needs_verification'))));
+  const touch = (run: SynodWorkflowRun) => {
+    run.updated_at = now();
+    runs.splice(runs.indexOf(run),1);
+    runs.unshift(run);
+  };
   const releaseReady = (run: SynodWorkflowRun) => {
     for (const node of run.steps) {
       if ((node.status.state === 'pending' || node.status.state === 'stale') && depsApproved(run, node)) {
@@ -206,20 +211,69 @@ export function createSynodPreviewApi(): ISynodAPI {
     for (const listener of endListeners) listener({ streamId, exitCode, ...(error ? { error } : {}) });
   };
 
+  function revise(stepId:string,reason:string,runId:string|undefined,steer:boolean) {
+      const run = findRun(runId);
+      assertIdle(run);
+      const node = findStep(run, stepId);
+      if (!reason.trim()) throw new Error('Describe what to fix before queuing a retry.');
+      if (!depsApproved(run,node)) throw Error('Complete this step’s dependencies before requesting a fix.');
+      const exhausted = !steer && node.retry_count >= node.max_retries;
+      if (exhausted) node.status = {state:'blocked', reason:'Max retries reached'};
+      else {
+        if (!steer) node.retry_count++;
+        else { node.last_diff = null; node.last_snapshot = null; }
+        node.revision++;
+        node.pending_directive = reason.trim();
+        node.status = { state: 'ready' };
+      }
+      const invalid = new Set([node.id]);
+      if (node.role.kind === 'verifier') {
+        for (const id of node.depends_on) {
+          const parent = findStep(run,id);
+          if (parent.requires_verification && parent.status.state === 'approved') {
+            parent.status = {state:'needs_verification'};
+            parent.last_verifier_exit_code = null;
+            parent.last_verifier_log = null;
+            invalid.add(id);
+          }
+        }
+      }
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const child of run.steps) {
+          if (!invalid.has(child.id) && child.depends_on.some((id) => invalid.has(id))) {
+            invalid.add(child.id);
+            if (!['pending','blocked'].includes(child.status.state)) child.status = {state:'stale'};
+            changed = true;
+          }
+        }
+      }
+      if (node.role.kind === 'verifier') releaseReady(run);
+      touch(run);
+      if (exhausted) throw Error('This step has reached its retry limit.');
+      return copy(run);
+  }
+
   return {
-    async listRuns(limit = 30) {
+    async listRuns(limit = 20) {
       return runs.slice(0, limit).map((run) => ({
         id: run.id, goal: run.goal, repo_path: run.repo_path,
         default_runner: run.default_runner, max_concurrency: run.max_concurrency,
         total_steps: run.steps.length,
         approved_steps: run.steps.filter((node) => node.status.state === 'approved').length,
-        active_status: ['running', 'needs_approval', 'failed', 'ready', 'pending'].find((state) => run.steps.some((node) => node.status.state === state)) ?? null,
+        active_status: ['running','blocked','failed','needs_verification','needs_approval','ready','stale']
+          .map(state => run.steps.find(node => node.status.state === state))
+          .map(node => node && `${node.id}: ${node.status.state}`).find(Boolean) ?? null,
         created_at: run.created_at, updated_at: run.updated_at,
       }));
     },
     async getStatus(runId) { return copy(findRun(runId)); },
     async initRun(options) {
       if (!options.goal.trim()) throw new Error('Enter a goal for the new run.');
+      if (options.repo !== undefined && !options.repo.trim()) throw Error('Workspace cannot be blank.');
+      if (options.dagFile) throw Error('Open the desktop app to load a DAG file.');
+      if (options.maxConcurrency !== undefined && (!Number.isSafeInteger(options.maxConcurrency) || options.maxConcurrency < 1)) throw Error('Invalid concurrency');
       const runner = runnerKind(options.runner);
       const run: SynodWorkflowRun = {
         id: `preview-${Date.now()}-${++sequence}`,
@@ -227,13 +281,13 @@ export function createSynodPreviewApi(): ISynodAPI {
         repo_path: options.repo?.trim() || '~/Desktop/synod',
         default_runner: runner,
         default_model: options.model || null,
-        max_concurrency: Math.max(1, Math.min(8, options.maxConcurrency || 2)),
+        max_concurrency: options.maxConcurrency ?? 1,
         created_at: now(), updated_at: now(), turns: [],
         steps: [
           step('plan', { kind: 'planner' }, runnerKind(options.planRunner || options.runner), { status: { state: 'ready' }, instructions: options.planInstructions || '' }),
           step('implement', { kind: 'implementer' }, runnerKind(options.implementRunner || options.runner), { depends_on: ['plan'], instructions: options.implementInstructions || '' }),
           step('verify', { kind: 'verifier' }, runnerKind(options.verifyRunner || options.runner), { depends_on: ['implement'], instructions: options.verifyInstructions || '' }),
-        ].map((node) => ({ ...node, verify_command: options.verifyCmd || VERIFY_COMMAND, max_retries: options.maxRetries ?? 2 })),
+        ].map((node) => ({ ...node, verify_command: node.role.kind === 'verifier' ? options.verifyCmd || null : null, max_retries: node.id === 'implement' ? options.maxRetries ?? 2 : 2 })),
       };
       runs.unshift(run);
       return copy(run);
@@ -244,101 +298,106 @@ export function createSynodPreviewApi(): ISynodAPI {
       const node = findStep(run, stepId);
       if (node.status.state !== 'needs_approval') throw new Error('Only a completed step awaiting approval can be approved.');
       if (!depsApproved(run, node)) throw new Error('Approve this step’s dependencies first.');
-      if (node.requires_verification && node.last_verifier_exit_code !== 0) throw new Error('The verification gate must pass before approval.');
       node.status = { state: 'approved' };
       releaseReady(run);
-      run.updated_at = now();
+      touch(run);
       return copy(run);
     },
-    async fixStep(stepId, reason, runId) {
-      const run = findRun(runId);
-      assertIdle(run);
-      const node = findStep(run, stepId);
-      if (!reason.trim()) throw new Error('Describe what to fix before queuing a retry.');
-      if (node.status.state === 'pending' || node.status.state === 'blocked') throw new Error('Complete this step’s dependencies before requesting a fix.');
-      if (node.retry_count >= node.max_retries) throw new Error('This step has reached its retry limit. Create a new run to continue.');
-      node.retry_count += 1;
-      node.revision += 1;
-      node.pending_directive = reason.trim();
-      node.status = { state: depsApproved(run, node) ? 'ready' : 'pending' };
-      clearArtifacts(node);
-      const invalid = new Set([node.id]);
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const child of run.steps) {
-          if (!invalid.has(child.id) && child.depends_on.some((id) => invalid.has(id))) {
-            invalid.add(child.id);
-            child.status = { state: 'pending' };
-            clearArtifacts(child);
-            changed = true;
-          }
-        }
-      }
-      run.updated_at = now();
-      return copy(run);
-    },
+    async fixStep(stepId,reason,runId) { return revise(stepId,reason,runId,false); },
+    async steerStep(stepId,directive,runId) { return revise(stepId,directive,runId,true); },
     async startRun(options) {
       const run = findRun(options.runId);
       assertIdle(run);
-      releaseReady(run);
-      const eligible = (node: SynodStepNode) => depsApproved(run, node) && (
-        node.status.state === 'ready' || (node.status.state === 'failed' && node.retry_count < node.max_retries)
-      );
-      const candidates = options.step
-        ? [findStep(run, options.step)].filter(eligible)
-        : run.steps.filter(eligible).slice(0, run.max_concurrency);
-      if (!candidates.length) throw new Error('No steps are ready. Approve completed dependencies or queue a fix first.');
+      const auto = options.auto && !options.step;
+      const ready = () => (options.step ? [findStep(run,options.step)] : run.steps)
+        .filter(node => node.status.state === 'ready' && depsApproved(run,node)).slice(0,run.max_concurrency);
+      if (!ready().length) throw Error('No steps are ready. Approve dependencies or queue a fix first.');
       const streamId = `preview-stream-${++sequence}`;
-      const stream = { runId: run.id, timers: [] as ReturnType<typeof setTimeout>[], before: copy(candidates) };
-      streams.set(streamId, stream);
-      const schedule = (delay: number, action: () => void) => {
-        stream.timers.push(setTimeout(() => { if (streams.has(streamId)) action(); }, delay));
+      const stream = {runId:run.id, timers:[] as ReturnType<typeof setTimeout>[], active:ready()};
+      streams.set(streamId,stream);
+      const schedule = (delay:number, action:()=>void) => {
+        stream.timers.push(setTimeout(() => { if (streams.has(streamId)) action(); },delay));
       };
-      for (const node of candidates) {
-        if (node.status.state === 'failed') {
-          node.retry_count += 1;
-          node.revision += 1;
+      function batch(remaining:number) {
+        if (remaining < 1) return finish(streamId,1,'Automatic execution stopped before completion.');
+        stream.active = ready();
+        for (const node of stream.active) {
+          node.status = {state:'running'};
+          clearArtifacts(node);
+          const base = () => ({run_id:run.id,step_id:node.id,timestamp:now()});
+          const directive = options.directive || node.pending_directive;
+          const chunk = (text:string) => emit(streamId,{...base(),type:'runner_chunk',stream:'stdout',text});
+          schedule(30,()=>emit(streamId,{...base(),type:'step_started',role:node.role,runner:node.runner,revision:node.revision}));
+          schedule(600,()=>chunk(directive ? `Applying your feedback: ${directive}` : `Reviewing the workspace for ${node.id}.`));
+          schedule(1400,()=>chunk('Workspace review complete. Preparing the result.'));
+          const command = node.verify_command;
+          if (command) {
+            schedule(2300,()=>emit(streamId,{...base(),type:'verify_shell_started',command}));
+            schedule(3000,()=>{
+              node.last_verifier_log = VERIFY_OUTPUT;
+              node.last_verifier_exit_code = 0;
+              emit(streamId,{...base(),type:'verify_shell_finished',command,exit_code:0,output:VERIFY_OUTPUT});
+            });
+          }
+          schedule(3500,()=>{
+            const review = node.role.kind === 'verifier';
+            node.status = {state:review ? 'approved' : node.requires_verification ? 'needs_verification' : 'needs_approval'};
+            node.last_output = review ? 'The sample checks passed.\nVERDICT: PASS'
+              : node.id === 'audit_utils' ? AUDIT_OUTPUT
+              : node.id === 'plan' ? 'I’ll review the existing behavior, make a focused change, then check the result.'
+              : node.id === 'implement' ? 'The example patch shows **150 lines at a time** so large changes are easier to review. Your local files are untouched.'
+              : 'The simulated step is complete.';
+            if (review) {
+              node.last_verifier_log ??= node.last_output;
+              for (const id of node.depends_on) {
+                const parent = findStep(run,id);
+                if (parent.status.state === 'needs_verification' && run.steps.every(s =>
+                  s.role.kind !== 'verifier' || !s.depends_on.includes(id) || s.status.state === 'approved')) {
+                  parent.status = {state:'needs_approval'};
+                  parent.last_verifier_log = node.last_verifier_log;
+                  parent.last_verifier_exit_code = node.last_verifier_exit_code;
+                }
+              }
+            }
+            node.last_diff = node.id === 'implement' ? AUDIT_DIFF : null;
+            node.pending_directive = null;
+            run.turns.push({id:crypto.randomUUID(),run_id:run.id,step_id:node.id,turn_index:run.turns.length+1,
+              revision:node.revision,role:node.role,runner:node.runner,model:run.default_model,session_id:null,
+              boss_directive:directive,prompt:node.instructions,output:node.last_output,git_snapshot:null,git_diff:node.last_diff,
+              verifier_exit_code:node.last_verifier_exit_code,verifier_log:node.last_verifier_log,passed:true,created_at:now()});
+            releaseReady(run);
+            touch(run);
+            chunk(node.last_output);
+            emit(streamId,{...base(),type:'step_finished',status:node.status,revision:node.revision,retries:node.retry_count,output_preview:node.last_output});
+          });
         }
-        node.status = { state: 'running' };
-        clearArtifacts(node);
-        const eventBase = () => ({ run_id: run.id, step_id: node.id, timestamp: now() });
-        schedule(30, () => emit(streamId, { ...eventBase(), type: 'step_started', role: node.role, runner: node.runner, revision: node.revision }));
-        schedule(600, () => emit(streamId, { ...eventBase(), type: 'runner_chunk', stream: 'stdout', text: node.pending_directive ? `Applying your feedback: ${node.pending_directive}` : `Reviewing the workspace for ${node.id}.` }));
-        schedule(1400, () => emit(streamId, { ...eventBase(), type: 'runner_chunk', stream: 'stdout', text: 'Workspace review complete. Preparing the result and running checks.' }));
-        schedule(2300, () => emit(streamId, { ...eventBase(), type: 'verify_shell_started', command: node.verify_command || VERIFY_COMMAND }));
-        schedule(3000, () => {
-          node.last_verifier_log = VERIFY_OUTPUT;
-          node.last_verifier_exit_code = 0;
-          emit(streamId, { ...eventBase(), type: 'verify_shell_finished', command: node.verify_command || VERIFY_COMMAND, exit_code: 0, output: VERIFY_OUTPUT });
+        schedule(3600,()=>{
+          if (auto) {
+            for (const node of run.steps) if (node.status.state === 'needs_approval') node.status = {state:'approved'};
+            releaseReady(run);
+            if (ready().length) return batch(remaining-1);
+            if (run.steps.some(s=>s.status.state !== 'approved')) return finish(streamId,1,'Automatic execution stopped before completion.');
+          }
+          finish(streamId,0);
         });
-        schedule(3500, () => {
-          node.status = { state: 'needs_approval' };
-          node.last_output = node.id === 'audit_utils' ? AUDIT_OUTPUT
-            : node.id === 'audit_electron' ? 'Reviewed the Electron main process and preload bridge.\n\n- IPC handlers are registered consistently.\n- Window lifecycle cleanup is in place.\n- The previous CLI failure was resolved on retry.\n\nThe audit is complete and ready for approval.'
-              : `Completed **${node.id}** for this preview run.\n\nThe simulated verification gate passed. Review the result and approve this step to release its dependents.`;
-          node.last_diff = node.id === 'audit_utils' || node.id === 'implement' ? AUDIT_DIFF : null;
-          node.pending_directive = null;
-          run.updated_at = now();
-          emit(streamId, { ...eventBase(), type: 'runner_chunk', stream: 'stdout', text: node.last_output });
-          emit(streamId, { ...eventBase(), type: 'step_finished', status: node.status, revision: node.revision, retries: node.retry_count, output_preview: node.last_output });
-        });
+        touch(run);
       }
-      schedule(3600, () => finish(streamId, 0));
-      run.updated_at = now();
-      return { streamId };
+      batch(auto ? options.maxTurns ?? 6 : 1);
+      return {streamId};
     },
     async cancelRun(streamId) {
       const stream = streams.get(streamId);
       if (!stream) return false;
-      for (const timer of stream.timers) clearTimeout(timer);
+      stream.timers.forEach(timer=>clearTimeout(timer));
       const run = findRun(stream.runId);
-      for (const before of stream.before) {
-        const index = run.steps.findIndex((node) => node.id === before.id);
-        if (run.steps[index]?.status.state === 'running') run.steps[index] = copy(before);
+      for (const node of stream.active) {
+        if (node.status.state !== 'running') continue;
+        node.status = {state:'failed',reason:'Execution cancelled'};
+        node.pending_directive = null;
+        emit(streamId,{run_id:run.id,step_id:node.id,type:'step_failed',error:node.status.reason,timestamp:now()});
       }
-      run.updated_at = now();
-      finish(streamId, null, 'Cancelled by user');
+      touch(run);
+      finish(streamId,null,'Cancelled by user');
       return true;
     },
     onEvent(callback) { eventListeners.add(callback); return () => { eventListeners.delete(callback); }; },

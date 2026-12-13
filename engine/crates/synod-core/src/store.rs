@@ -395,6 +395,13 @@ impl SqliteStore {
         }
     }
 
+    /// Candidate IDs only. The CLI must re-read under the run lock.
+    pub fn running_run_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT run_id FROM workflow_steps WHERE status_json = ?1")?;
+        let rows = stmt.query_map([serde_json::to_string(&StepStatus::Running)?], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Lists persisted runs ordered most-recently-updated first, capped at `limit`.
     pub fn list_runs(&self, limit: usize) -> Result<Vec<RunSummary>> {
         if limit == 0 {

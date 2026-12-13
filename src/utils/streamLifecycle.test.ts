@@ -20,3 +20,16 @@ it('delivers an early completion exactly once and permits the next run', async (
   expect(end).toHaveBeenCalledTimes(1);
   expect(lifecycle.accepts('second')).toBe(true);
 });
+
+it('queues only matching early events and rejects late events after completion', async () => {
+  const lifecycle = new StreamLifecycle();
+  const seen:string[] = [];
+  await lifecycle.start(async ()=>{
+    lifecycle.receive('old',()=>seen.push('old'));
+    lifecycle.receive('current',()=>seen.push('first'));
+    lifecycle.end({streamId:'current',exitCode:0},vi.fn());
+    lifecycle.receive('current',()=>seen.push('late'));
+    return {streamId:'current'};
+  },vi.fn(),()=>seen.push('end'));
+  expect(seen).toEqual(['first','end']);
+});

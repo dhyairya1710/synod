@@ -79,8 +79,6 @@ export function resolveSynodBinary(
 ): string {
   const override = env.SYNOD_BIN?.trim();
   if (override) {
-    // A relative override belongs to the app's launch directory. The runner
-    // changes cwd to the selected workspace before spawning streaming commands.
     return override.includes('/') || (platform === 'win32' && override.includes('\\'))
       ? path.resolve(override) : override;
   }
@@ -88,7 +86,7 @@ export function resolveSynodBinary(
   const exeName = platform === 'win32' ? 'synod.exe' : 'synod';
   if (resourcesPath) {
     for (const folder of ['bin', '']) {
-      const bundled = path.join(resourcesPath, folder, exeName);
+      const bundled = path.resolve(resourcesPath, folder, exeName);
       if (existsSync(bundled)) return bundled;
     }
   }
@@ -129,7 +127,8 @@ function withGlobalDb(dbPath: string | undefined, args: string[]): string[] {
 
 function pushOpt(args: string[], flag: string, value: string | number | undefined): void {
   if (value !== undefined && value !== '') {
-    args.push(flag, String(value));
+    if (String(value).startsWith('-')) args.push(`${flag}=${value}`);
+    else args.push(flag, String(value));
   }
 }
 
@@ -147,8 +146,9 @@ export function buildStatusArgs(runId?: string, dbPath?: string): string[] {
   return withGlobalDb(dbPath, args);
 }
 
-export function buildInitArgs(options: SynodInitOptions): string[] {
-  const args = ['init', '--goal', options.goal];
+export function buildInitArgs(options: SynodInitOptions & { dbPath?: string }): string[] {
+  const args = ['init'];
+  pushOpt(args,'--goal',options.goal);
   pushOpt(args, '--repo', options.repo);
   pushOpt(args, '--runner', options.runner);
   pushOpt(args, '--plan-runner', options.planRunner);
@@ -167,7 +167,8 @@ export function buildInitArgs(options: SynodInitOptions): string[] {
 }
 
 export function buildApproveArgs(stepId: string, runId?: string, dbPath?: string): string[] {
-  const args = ['approve', '--step', stepId];
+  const args = ['approve'];
+  pushOpt(args,'--step',stepId);
   pushOpt(args, '--run', runId);
   args.push('--json');
   return withGlobalDb(dbPath, args);
@@ -179,13 +180,15 @@ export function buildFixArgs(
   runId?: string,
   dbPath?: string,
 ): string[] {
-  const args = ['fix', '--step', stepId, '--reason', reason];
+  const args = ['fix'];
+  pushOpt(args,'--step',stepId);
+  pushOpt(args,'--reason',reason);
   pushOpt(args, '--run-id', runId);
   args.push('--json');
   return withGlobalDb(dbPath, args);
 }
 
-export function buildRunStreamArgs(options: SynodRunOptions): string[] {
+export function buildRunStreamArgs(options: SynodRunOptions & { dbPath?: string }): string[] {
   const args = ['run'];
   pushOpt(args, '--run-id', options.runId);
   pushOpt(args, '--step', options.step);
@@ -276,13 +279,10 @@ export class SynodEngineManager {
   }
 
   initRun(options: SynodInitOptions): Promise<SynodWorkflowRun> {
-    const merged: SynodInitOptions = {
+    const merged = {
       ...options,
-      dbPath: options.dbPath ?? this.defaultDbPath,
+      dbPath: this.defaultDbPath,
     };
-    if (merged.repo === '~' || merged.repo?.startsWith('~/')) {
-      merged.repo = path.join(os.homedir(), merged.repo.slice(1));
-    }
     return this.execJson<SynodWorkflowRun>(buildInitArgs(merged));
   }
 
@@ -298,17 +298,24 @@ export class SynodEngineManager {
     );
   }
 
+  steerStep(stepId:string, directive:string, runId?:string): Promise<SynodWorkflowRun> {
+    const args = ['steer','--json'];
+    pushOpt(args,'--step',stepId);
+    pushOpt(args,'--directive',directive);
+    pushOpt(args,'--run-id',runId);
+    return this.execJson(withGlobalDb(this.defaultDbPath,args));
+  }
+
   startRun(options: SynodRunOptions, callbacks: SynodStreamCallbacks): { streamId: string } {
     const streamId = randomUUID();
-    const merged: SynodRunOptions = {
+    const merged = {
       ...options,
-      dbPath: options.dbPath ?? this.defaultDbPath,
+      dbPath: this.defaultDbPath,
     };
     const binary = this.resolveBinary();
     const args = buildRunStreamArgs(merged);
 
     const child = spawn(binary, args, {
-      cwd: options.cwd,
       env: engineEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
@@ -339,8 +346,8 @@ export class SynodEngineManager {
       onEvent: (event) => {
         callbacks.onEvent(streamId, event);
       },
-      onMalformedLine: (line, err) => {
-        console.warn(`[synod:${streamId}] malformed NDJSON line (${err.message}): ${line}`);
+      onMalformedLine: () => {
+        console.warn(`[synod:${streamId}] malformed NDJSON line`);
       },
     });
 
@@ -354,14 +361,16 @@ export class SynodEngineManager {
       }
     });
 
-    child.on('error', (err) => {
-      finalize(null, err.message);
-    });
+    // 'error' can precede 'close', including when delivery of a signal fails.
+    let processError: string | undefined;
+    child.on('error', err => { processError = err.message; });
 
     child.on('close', (code) => {
       parser.flush();
       if (entry.cancelled) {
         finalize(code, 'Cancelled by user');
+      } else if (processError) {
+        finalize(code, processError);
       } else if (code !== 0) {
         const msg = stderrBuf.trim() || `synod exited with status ${code ?? 'null'}`;
         finalize(code, msg);

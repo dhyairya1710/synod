@@ -251,7 +251,7 @@ describe('CLI argument builders', () => {
 describe('resolveSynodBinary', () => {
   it('prefers SYNOD_BIN env var, then target/debug or target/release, then PATH', () => {
     expect(resolveSynodBinary(['/repo'], { SYNOD_BIN: '/custom/synod' }, () => false, 'linux')).toBe(
-      '/custom/synod',
+      path.resolve('/custom/synod'),
     );
 
     const debugPath = path.resolve('/repo/engine/target/debug/synod');
@@ -271,18 +271,14 @@ describe('resolveSynodBinary', () => {
 describe('SynodEngineManager streaming lifecycle', () => {
   it('streams NDJSON events from child process and supports cancel()', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-ipc-test-'));
-    const mockBin = path.join(tmpDir, 'mock-synod.sh');
-    fs.writeFileSync(
-      mockBin,
-      `#!/usr/bin/env bash
-echo '{"type":"step_started","timestamp":"2026-11-30T10:00:00Z","run_id":"r1","step_id":"plan","role":{"kind":"planner"},"runner":"claude_cli","revision":1}'
-sleep 5
-`,
-      { mode: 0o755 },
-    );
-
+    const previousCwd = process.cwd();
+    fs.writeFileSync(path.join(tmpDir,'run'), `
+      console.log(JSON.stringify({type:'step_started',timestamp:'2026-11-30T10:00:00Z',run_id:'r1',step_id:'plan',role:{kind:'planner'},runner:'claude_cli',revision:1}));
+      setTimeout(() => {}, 5000);
+    `);
+    process.chdir(tmpDir);
     const prevSynodBin = process.env.SYNOD_BIN;
-    process.env.SYNOD_BIN = mockBin;
+    process.env.SYNOD_BIN = process.execPath;
     try {
       const manager = new SynodEngineManager();
       const seen: EngineEvent[] = [];
@@ -311,6 +307,7 @@ sleep 5
       expect(endResult.error).toBe('Cancelled by user');
       expect(manager.activeRunCount()).toBe(0);
     } finally {
+      process.chdir(previousCwd);
       if (prevSynodBin === undefined) {
         delete process.env.SYNOD_BIN;
       } else {
@@ -336,21 +333,23 @@ it('finds the packaged executable outside the asar archive', () => {
 
 it('resolves relative repo and DAG arguments from the same invocation directory', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-args-'));
-  const binary = path.join(tmp, 'mock-synod');
+  const previousCwd = process.cwd();
   const previous = process.env.SYNOD_BIN;
   try {
-    fs.writeFileSync(binary, '#!/bin/sh\npwd | sed \'s/.*/"&"/\'\n', {mode: 0o700});
-    process.env.SYNOD_BIN = binary;
-    const result = await new SynodEngineManager().initRun({goal: 'test', repo: path.relative(process.cwd(), tmp), dagFile: 'plan.json'});
+    process.chdir(tmp);
+    fs.writeFileSync('init', 'console.log(JSON.stringify(process.cwd()))');
+    process.env.SYNOD_BIN = process.execPath;
+    const result = await new SynodEngineManager().initRun({goal: 'test', repo: 'project', dagFile: 'plan.json'});
     expect(result).toBe(process.cwd());
   } finally {
+    process.chdir(previousCwd);
     if (previous === undefined) delete process.env.SYNOD_BIN;
     else process.env.SYNOD_BIN = previous;
     fs.rmSync(tmp, {recursive: true, force: true});
   }
 });
 
-it('escalates to SIGKILL when a cancelled child ignores SIGTERM', async () => {
+it.skipIf(process.platform === 'win32')('escalates to SIGKILL when a cancelled child ignores SIGTERM', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synod-sigkill-'));
   const mockBin = path.join(tmpDir, 'mock-synod');
   const prevSynodBin = process.env.SYNOD_BIN;
@@ -429,3 +428,9 @@ it.skipIf(process.platform === 'win32')('waits for a descendant holding stdout a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 7000);
+
+it('keeps leading hyphens inside literal CLI values',()=>{
+  expect(buildInitArgs({goal:'- first task'})).toContain('--goal=- first task');
+  expect(buildFixArgs('-id','--reason')).toEqual(['fix','--step=-id','--reason=--reason','--json']);
+  expect(buildRunStreamArgs({directive:'- item'})).toContain('--directive=- item');
+});

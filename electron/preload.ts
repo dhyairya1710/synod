@@ -10,6 +10,11 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
+  boss:{
+    request: input=>ipcRenderer.invoke('synod:boss',input),
+    list: ()=>ipcRenderer.invoke('synod:boss-list'),
+    stop: ()=>ipcRenderer.invoke('synod:boss-stop'),
+  },
   synod: {
     listRuns: (limit?: number) => ipcRenderer.invoke('synod:list-runs', limit),
     getStatus: (runId?: string) => ipcRenderer.invoke('synod:status', runId),
@@ -18,6 +23,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('synod:approve', stepId, runId),
     fixStep: (stepId: string, reason: string, runId?: string) =>
       ipcRenderer.invoke('synod:fix', stepId, reason, runId),
+    steerStep: (stepId:string,directive:string,runId?:string) =>
+      ipcRenderer.invoke('synod:steer',stepId,directive,runId),
     startRun: (options: SynodRunOptions) => ipcRenderer.invoke('synod:start-run', options),
     cancelRun: (streamId: string) => ipcRenderer.invoke('synod:cancel-run', streamId),
     onEvent: (callback: (payload: { streamId: string; event: EngineEvent }) => void) => {
@@ -47,6 +54,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
     },
   },
+  installedAgents: () => ipcRenderer.invoke('installed-agents'),
+  modelOrigin: ()=>ipcRenderer.invoke('model-origin'),
   openProjectFolder: () => ipcRenderer.invoke('open-project-folder'),
   getConfig: () => ipcRenderer.invoke('get-config'),
   saveConfig: (config: Record<string,string>) => ipcRenderer.invoke('save-config', config),

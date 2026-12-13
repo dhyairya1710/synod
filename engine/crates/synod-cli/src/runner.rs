@@ -130,7 +130,7 @@ fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(repo).args(args);
     if let Some(index) = index { cmd.env("GIT_INDEX_FILE", index); }
-    let out = cmd.output()?;
+    let out = crate::process::output(&mut cmd)?;
     if !out.status.success() {
         return Err(RunnerError::GitFailed {
             command: args.join(" "), stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -173,7 +173,7 @@ fn working_index(repo: &Path, index: &Path, paths: &[String]) -> Result<String> 
 
 pub fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSnapshot> {
     let mut snap = GitSnapshot {
-        is_git_repo: is_git_repo(repo), head_commit: None, stash_commit: None,
+        is_git_repo: is_git_repo(repo)?, head_commit: None, stash_commit: None,
         ref_name: None, pre_existing_untracked: Vec::new(), work_tree: None, index_tree: None,
     };
     if snap.is_git_repo {
@@ -193,7 +193,7 @@ pub fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSn
 }
 
 pub fn capture_git_diff(repo: &Path, snapshot: Option<&GitSnapshot>, database: Option<&Path>) -> Result<String> {
-    if !is_git_repo(repo) { return Ok(String::new()); }
+    if !is_git_repo(repo)? { return Ok(String::new()); }
     let tmp = tempfile::tempdir()?;
     let index = tmp.path().join("index");
     let paths = workspace_paths(repo, database)?;
@@ -718,37 +718,28 @@ pub enum VerifierVerdict {
 /// Parses `VERDICT: APPROVE` / `PASS` vs `VERDICT: REJECT <reason>` / `FAIL <reason>`
 /// (case-insensitive line match, preferring the final verdict line in the response).
 pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
-    for raw_line in text.lines().rev() {
-        let cleaned = raw_line
-            .trim()
-            .trim_start_matches(|c: char| !c.is_alphanumeric())
-            .trim_end_matches(['*', '`', ' ']);
-        let lower = cleaned.to_ascii_lowercase();
-        if !lower.starts_with("verdict:") {
-            continue;
-        }
-        let rest = cleaned["verdict:".len()..].trim();
-        let first_token = rest
-            .split(|c: char| c.is_whitespace() || c == ':' || c == '-')
-            .next()
-            .unwrap_or("");
-        let token_upper = first_token.to_ascii_uppercase();
-        let after_token = rest[first_token.len()..]
-            .trim_start_matches(|c: char| c == ':' || c == '-' || c.is_whitespace())
-            .trim();
-
-        match token_upper.as_str() {
-            "REJECT" | "REJECTED" | "FAIL" | "FAILED" | "NO" => {
-                let reason = (!after_token.is_empty()).then(|| after_token.to_string());
-                return VerifierVerdict::Reject(reason);
+    let invalid = || VerifierVerdict::Reject(Some("Missing or invalid verifier verdict".into()));
+    let mut lines = text.trim_end().lines().rev();
+    let clean = |line: &str| line.trim().trim_start_matches(['•', '✅', '-', '*', '`', ' '])
+        .trim_end_matches(['*', '`', ' ']).to_ascii_lowercase();
+    let Some(line) = lines.next() else { return invalid(); };
+    let normalized = clean(line);
+    if !normalized.starts_with("verdict:") || lines.any(|l| clean(l).starts_with("verdict:")) {
+        return invalid();
+    }
+    let Some((_, rest)) = line.split_once(':') else { return invalid(); };
+    let rest = rest.trim().trim_end_matches(['*', '`', ' ']);
+    match rest.to_ascii_uppercase().as_str() {
+        "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "YES" => VerifierVerdict::Approve,
+        _ => {
+            let token = rest.split(|c:char| c.is_whitespace() || matches!(c, ':' | '-')).next().unwrap_or("");
+            if !matches!(token.to_ascii_uppercase().as_str(), "REJECT" | "REJECTED" | "FAIL" | "FAILED" | "NO") {
+                return invalid();
             }
-            "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "YES" => {
-                return VerifierVerdict::Approve;
-            }
-            _ => break,
+            let reason = rest[token.len()..].trim_start_matches([' ', ':', '-']).trim();
+            VerifierVerdict::Reject((!reason.is_empty()).then(|| reason.to_string()))
         }
     }
-    VerifierVerdict::Reject(Some("Missing or invalid verifier verdict".into()))
 }
 
 /// Parses a Verifier bot's textual verdict (`VERDICT: PASS`/`APPROVE` vs `VERDICT: FAIL`/`REJECT`).
@@ -756,23 +747,17 @@ pub fn parse_verifier_verdict(text: &str) -> bool {
     matches!(parse_verifier_verdict_detail(text), VerifierVerdict::Approve)
 }
 
-fn is_git_repo(repo_path: &Path) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+fn is_git_repo(repo_path: &Path) -> Result<bool> {
+    let out = crate::process::output(Command::new("git").arg("-C").arg(repo_path)
+        .args(["rev-parse", "--is-inside-work-tree"]))?;
+    Ok(out.status.success() && out.stdout.starts_with(b"true"))
 }
 
 fn git_rev_parse_head(repo_path: &Path) -> Result<Option<String>> {
-    let out = Command::new("git")
+    let out = crate::process::output(Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()?;
+        .args(["rev-parse", "--verify", "HEAD"]))?;
     if out.status.success() {
         Ok(Some(
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -783,11 +768,10 @@ fn git_rev_parse_head(repo_path: &Path) -> Result<Option<String>> {
 }
 
 fn list_untracked_files(repo_path: &Path) -> Result<Vec<String>> {
-    let out = Command::new("git")
+    let out = crate::process::output(Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args(["ls-files", "-z", "--others", "--exclude-standard"])
-        .output()?;
+        .args(["ls-files", "-z", "--others", "--exclude-standard"]))?;
     if !out.status.success() {
         return Err(RunnerError::GitFailed {
             command: "git ls-files".into(),
@@ -935,12 +919,14 @@ pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     fn init_git_repo(dir: &Path) {
         for args in [
-            vec!["init"],
+            vec!["init", "-q"],
+            vec!["config","core.autocrlf","false"],
             vec!["config", "user.email", "test@synod.local"],
             vec!["config", "user.name", "Synod Test"],
         ] {
@@ -1015,6 +1001,7 @@ mod tests {
         assert!(res.stdout.contains("CI=1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_runner_invokes_exec_and_resume_with_expected_sandbox() {
         let dir = tempdir().unwrap();
@@ -1238,6 +1225,7 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         assert!(!is_err_p);
     }
 
+    #[cfg(unix)]
     #[test]
     fn claude_runner_executes_with_mock_binary() {
         let dir = tempdir().unwrap();
@@ -1291,6 +1279,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
         assert!(lines[1].contains("--resume claude-thr-42"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn claude_runner_streams_chunks_incrementally_and_parses_stream_json() {
         let dir = tempdir().unwrap();
@@ -1391,6 +1380,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
             VerifierVerdict::Approve
         );
     }
+    #[cfg(unix)]
     #[test]
     fn full_duplex_runner_drains_stderr_during_large_prompt_and_closes_descendant_pipes() {
         let mut cmd = Command::new("sh");
@@ -1405,11 +1395,12 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
 
     #[test]
     fn verdict_requires_an_explicit_valid_final_verdict() {
-        for reply in ["", "Review stopped", "VERDICT: PASS\nVERDICT: unknown", "🐛🐛🐛"] {
+        for reply in ["VERDICT: PASS\nActually broken", "VERDICT: PASS - unsafe", "> VERDICT: PASS", "VERDICT: FAIL\nVERDICT: PASS", "", "Review stopped", "VERDICT: PASS\nVERDICT: unknown", "🐛🐛🐛"] {
             assert!(!parse_verifier_verdict(reply));
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn dirty_snapshot_restores_index_untracked_bytes_and_symlinks_without_touching_database() {
         let tmp = tempdir().unwrap();

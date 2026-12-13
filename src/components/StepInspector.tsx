@@ -1,18 +1,35 @@
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
+import { ActionButton } from './Controls';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Activity, ArrowUpRight, Check, CheckCheck, ChevronDown, Circle, CircleCheck, Clipboard, Clock3, FileCode2, GitPullRequest, PanelRightClose, RotateCcw, Search, ShieldCheck, Terminal, Wrench, X } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Activity,
+  Check,
+  ChevronDown,
+  FileDiff,
+  History,
+  ShieldCheck,
+  Terminal,
+  X,
+} from 'lucide-react';
 import type { EngineEvent, SynodStepNode, SynodStepStatus } from '../types';
-import { formatShortTimestamp } from '../utils/synodOrchestrator';
-import { parseAgentOutput as parseOutput } from '../utils/synodOutput';
+import { formatShortTimestamp, formatStepStatusLabel } from '../utils/synodOrchestrator';
+import { parseAgentOutput } from '../utils/synodOutput';
+import { diffBlocks } from '../utils/diffBlocks';
+import { runnerNames, taskStep } from '../utils/workspaceLabels';
+import { statusText, simpleEvent, readableAnswer } from '../utils/flow';
 import './StepInspector.css';
 
-/** Interaction Thesis: The tab indicator slides and the selected step's content crossfades to preserve context.
- * The inspector frame and action dock stay fixed; opening a fix form moves only the form itself. */
-export type InspectorTab = 'summary' | 'stream' | 'diff' | 'verify';
+export type InspectorTab = 'summary' | 'diff' | 'stream';
+const tabs: InspectorTab[] = ['summary', 'diff', 'stream'];
+
 interface Props {
-  active?: boolean;
+  open: boolean;
+  dev: boolean;
   step: SynodStepNode | null;
+
   verification: boolean | null;
   events: EngineEvent[];
   tab: InspectorTab;
@@ -20,139 +37,518 @@ interface Props {
   busy: boolean;
   streaming: boolean;
   onApprove: () => void;
-  onFix: (reason: string) => Promise<void>;
-  onRerun: () => void;
-  onClose?: () => void;
+  onStop: () => void;
+  onRollback: () => void;
+  onCompose: () => void;
+  onClose: () => void;
 }
 
-const statusLabels: Record<SynodStepStatus['state'], string> = {
-  pending: 'Pending', ready: 'Ready', running: 'Running', needs_verification: 'Needs Verification',
-  needs_approval: 'Needs Approval', approved: 'Approved', stale: 'Stale', blocked: 'Blocked', failed: 'Failed',
-};
-
-export function StepStatusBadge({ status, compact = false }: { status: SynodStepStatus; compact?: boolean }) {
-  const exit = status.state === 'failed' ? status.reason.match(/exit(?:ed)?(?:\s+with)?(?:\s+code)?\s*[:=]?\s*(\d+)/i)?.[1] : null;
-  return <span className={`synod-status synod-status-${status.state}${compact ? ' synod-status-compact' : ''}`}>
-    {status.state === 'approved' ? <Check size={11} aria-hidden="true" /> : <span className="synod-status-dot" aria-hidden="true" />}
-    <span>{statusLabels[status.state]}{exit ? ` · exit ${exit}` : ''}</span>
-  </span>;
+export function StepStatusBadge({ status, simple }: { status: SynodStepStatus; simple?: SynodStepNode }) {
+  return (
+    <span className="step-status" data-status={status.state}>
+      {status.state === 'approved' ? <Check size={12} aria-hidden="true" /> : <i aria-hidden="true" />}
+      {simple ? statusText(simple) : formatStepStatusLabel(status)}
+    </span>
+  );
 }
 
-function describeEvent(event: EngineEvent): { label: string; detail: string; tone: string } {
+interface StreamDescription {
+  title: string;
+  detail: string;
+  tools?: ReturnType<typeof parseAgentOutput>['tools'];
+}
+
+function describeEvent(event: EngineEvent): StreamDescription {
   switch (event.type) {
-    case 'step_started': return { label: 'Step started', detail: `${event.runner} · revision ${event.revision}`, tone: 'info' };
+    case 'step_started':
+      return { title: 'Step started', detail: `${runnerNames[event.runner]}, revision ${event.revision}` };
     case 'runner_chunk': {
-      const parsed = parseOutput(event.text);
-      return { label: event.stream === 'stderr' ? 'Runner message' : parsed.tools.length ? 'Tool completed' : 'Agent output', detail: parsed.tools[0]?.command || parsed.answer || 'Runner activity received', tone: event.stream === 'stderr' ? 'error' : 'info' };
+      const parsed = parseAgentOutput(event.text);
+      return {
+        title:
+          event.stream === 'stderr' ? 'Runner message' : parsed.tools.length ? 'Tool activity' : 'Agent output',
+        tools: parsed.tools,
+        detail: parsed.tools
+          .map((tool) => tool.command)
+          .concat(parsed.answer)
+          .filter(Boolean)
+          .join('\n'),
+      };
     }
-    case 'verify_shell_started': return { label: 'Verification started', detail: event.command, tone: 'info' };
-    case 'verify_shell_finished': return { label: event.exit_code === 0 ? 'Verification passed' : 'Verification failed', detail: event.output.trim() || `Exit code ${event.exit_code}`, tone: event.exit_code === 0 ? 'success' : 'error' };
-    case 'step_finished': return { label: 'Step finished', detail: statusLabels[event.status.state], tone: 'success' };
-    case 'step_failed': return { label: 'Step failed', detail: event.error, tone: 'error' };
+    case 'verify_shell_started':
+      return { title: 'Verification started', detail: event.command };
+    case 'verify_shell_finished':
+      return {
+        title: event.exit_code === 0 ? 'Verification passed' : 'Verification failed',
+        detail: parseAgentOutput(event.output).answer || `Exit code ${event.exit_code}`,
+      };
+    case 'step_finished':
+      return { title: 'Step finished', detail: formatStepStatusLabel(event.status) };
+    case 'step_failed':
+      return { title: 'Step failed', detail: event.error };
   }
 }
 
-function VerificationGate({ step, passed, expanded = false }: { step: SynodStepNode; passed: boolean | null; expanded?: boolean }) {
-  const verified = passed !== null;
-  const summary = step.last_verifier_log?.split('\n').filter(line => /tests?|\d+\s*m?s\b|passed/i.test(line)).at(-1);
-  return <section className="inspector-gate" aria-label="Verification gate">
-    <div className="inspector-section-heading"><span><ShieldCheck size={16} aria-hidden="true" /> Verification gate</span><span className={`inspector-gate-status ${passed ? 'is-pass' : verified ? 'is-fail' : ''}`}>{passed ? <Check size={11} /> : <Circle size={9} />}{passed ? 'PASS' : verified ? 'FAIL' : 'WAITING'}</span></div>
-    <code className="inspector-verify-command">{step.verify_command || 'No verification command configured'}</code>
-    <div className="inspector-gate-result">{verified ? <>{passed ? <CircleCheck size={13} /> : <X size={13} />}<span>{passed ? summary || 'Verification passed.' : step.status.state === 'failed' ? step.status.reason : 'Verification failed.'}</span></> : <><Clock3 size={13} aria-hidden="true" /><span>{step.requires_verification ? 'Runs before this step can be approved.' : 'No verification required for this step.'}</span></>}</div>
-    {expanded && step.last_verifier_log && <pre className="inspector-verifier-log">{step.last_verifier_log}</pre>}
-  </section>;
+interface StreamEntry extends StreamDescription {
+  id: number;
+  time: string;
+}
+const entries = new WeakMap<EngineEvent, StreamEntry>();
+let eventSequence = 0;
+// IPC events are immutable. Keep each row's identity as the bounded history drops older events.
+const simpleEntries = new WeakMap<EngineEvent, StreamEntry>();
+function streamEntry(event: EngineEvent, dev = true) {
+  const cache = dev ? entries : simpleEntries;
+  let entry = cache.get(event);
+  if (!entry) {
+    entry = {
+      ...(dev ? describeEvent(event) : simpleEvent(event)),
+      time: event.timestamp,
+      id: ++eventSequence,
+    };
+    cache.set(event, entry);
+  }
+  return entry;
 }
 
-const tabs: { id: InspectorTab; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'stream', label: 'Stream' }, { id: 'diff', label: 'Diff' }, { id: 'verify', label: 'Verify' }];
+const StreamRow = memo(function StreamRow({ entry }: { entry: StreamEntry }) {
+  return (
+    <li>
+      <header>
+        <strong>{entry.title}</strong>
+        <time dateTime={entry.time}>{formatShortTimestamp(entry.time)}</time>
+      </header>
+      {entry.detail.length > 2048 ? (
+        <details className="long-event">
+          <summary>
+            <span className="event-excerpt">{entry.detail.slice(0, 192)}…</span>
+            <span className="event-disclosure">
+              <ChevronDown size={13} />
+              Full output <small>{entry.detail.length.toLocaleString()} characters</small>
+            </span>
+          </summary>
+          <pre tabIndex={0} aria-label="Full event output">
+            {entry.detail}
+          </pre>
+        </details>
+      ) : (
+        <p className="max-w-prose">{entry.detail}</p>
+      )}
+    </li>
+  );
+});
 
-export function StepInspector({ active = true, step, verification, events, tab, onTabChange, busy, streaming, onApprove, onFix, onRerun, onClose }: Props) {
-  const [fixOpen, setFixOpen] = useState(false);
-  const [fixReason, setFixReason] = useState('');
-  const [fixError, setFixError] = useState('');
-  const [rawStream, setRawStream] = useState(false);
-  const fixInput = useRef<HTMLTextAreaElement>(null);
-  const fixButton = useRef<HTMLButtonElement>(null);
+const RawStreamLine = memo(function RawStreamLine({ event }: { event: EngineEvent }) {
+  return (
+    <span>
+      {JSON.stringify(event)}
+      {'\n'}
+    </span>
+  );
+});
+
+const Summary = memo(function Summary({
+  step,
+  events,
+  verification,
+  dev,
+}: Pick<Props, 'events' | 'verification' | 'dev'> & { step: SynodStepNode }) {
+  const parsed = useMemo(
+    () =>
+      dev
+        ? parseAgentOutput(step.last_output || '')
+        : { answer: readableAnswer(step.last_output || ''), tools: [] },
+    [step.last_output, dev],
+  );
+  const calls = useMemo(() => {
+    if (!dev) return [];
+    const commands = [
+      ...parsed.tools,
+      ...events.flatMap((event) => (event.type === 'runner_chunk' ? (streamEntry(event).tools ?? []) : [])),
+    ];
+    return [...new Map(commands.map((call) => [call.command, call])).values()];
+  }, [dev, parsed.tools, events]);
+  const blocked = step.status.state === 'blocked' || step.status.state === 'failed';
+  return (
+    <>
+      {blocked && 'reason' in step.status && <p className="inspector-error-note">{step.status.reason}</p>}
+      <section className="summary-section">
+        <h3>{parsed.answer ? 'Agent summary' : 'Instructions'}</h3>
+        {parsed.answer || step.instructions ? (
+          <div className="inspector-markdown">
+            <ReactMarkdown>{parsed.answer || step.instructions}</ReactMarkdown>
+          </div>
+        ) : (
+          <p className="inspector-prose max-w-prose">
+            {step.status.state === 'pending'
+              ? `Waiting for ${step.depends_on.join(', ') || 'dependencies'} to be approved.`
+              : step.status.state === 'running'
+                ? 'Open Stream to follow this step as it runs.'
+                : step.status.state === 'ready'
+                  ? 'Run this step to see the agent’s findings.'
+                  : 'No summary recorded. Open Stream for runner activity.'}
+          </p>
+        )}
+      </section>
+      {window.electronAPI && step.runner === 'browser_handoff' && step.status.state === 'running' && (
+        <p className="inspector-prose max-w-prose" role="status">
+          Paste the copied prompt into your browser, then copy the reply starting with{' '}
+          <code>SYNOD_REPLY:{step.id}</code>.
+        </p>
+      )}
+      {dev && calls.length > 0 && (
+        <section className="summary-section">
+          <h3>
+            Commands <span>{calls.length}</span>
+          </h3>
+          {calls.map((call) => (
+            <details className="tool-detail" key={call.command}>
+              <summary>
+                <Terminal size={14} />
+                <code>{call.command}</code>
+                {call.duration !== undefined && <small>{(call.duration / 1000).toFixed(2)}s</small>}
+                <ChevronDown size={13} />
+              </summary>
+              <pre>{call.output || 'No output recorded.'}</pre>
+            </details>
+          ))}
+        </section>
+      )}
+      {dev && (
+        <section className="summary-section verification-section">
+          <h3>
+            <ShieldCheck size={15} />
+            Verification
+            <span className="check-result" data-passed={verification}>
+              {verification === null
+                ? step.requires_verification
+                  ? 'Awaiting check'
+                  : 'Optional'
+                : verification
+                  ? 'Passed'
+                  : 'Failed'}
+            </span>
+          </h3>
+          {step.verify_command && <code className="verify-command">{step.verify_command}</code>}
+          {step.last_verifier_log && (
+            <details className="tool-detail">
+              <summary>
+                Verification log
+                <ChevronDown size={13} />
+              </summary>
+              <pre>{step.last_verifier_log}</pre>
+            </details>
+          )}
+        </section>
+      )}
+    </>
+  );
+});
+
+const pageSize = 150;
+type DiffPosition = { page: number; top: number; left: number };
+const Diff = memo(function Diff({
+  diff,
+  identity,
+  positions,
+}: {
+  diff: string;
+  identity: string;
+  positions: Map<string, DiffPosition>;
+}) {
+  const { blocks, added, removed } = useMemo(() => diffBlocks(diff), [diff]);
+  const file = useMemo(() => diff.match(/^\+\+\+ (?:b\/)?([^\r\n\t]+)/m)?.[1], [diff]);
+  const total = useMemo(() => blocks.reduce((sum, block) => sum + block.lines.length, 0), [blocks]);
+  const [selection, setSelection] = useState({ identity, page: positions.get(identity)?.page ?? 0 });
+  const page = Math.max(
+    0,
+    Math.min(
+      Math.ceil(total / pageSize) - 1,
+      selection.identity === identity ? selection.page : (positions.get(identity)?.page ?? 0),
+    ),
+  );
+  const start = page * pageSize;
+  const viewer = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = viewer.current;
+    if (!element) return;
+    const saved = positions.get(identity);
+    element.scrollTo(saved?.left ?? 0, saved?.top ?? 0);
+  }, [identity, page, positions]);
+  if (!blocks.length)
+    return (
+      <div className="inspector-placeholder">
+        <FileDiff size={22} />
+        <h3>No file changes</h3>
+        <p>Recorded changes will appear here after a step modifies the workspace.</p>
+      </div>
+    );
+  const rows = [];
+  let offset = 0;
+  for (const block of blocks) {
+    const end = Math.min(block.lines.length, start + pageSize - offset);
+    for (let i = Math.max(0, start - offset); i < end; i++) {
+      rows.push(
+        <span className="diff-line" data-kind={block.tone} key={offset + i}>
+          <span aria-hidden="true">{offset + i + 1}</span>
+          {block.lines[i] || ' '}
+        </span>,
+      );
+    }
+    offset += block.lines.length;
+    if (offset >= start + pageSize) break;
+  }
+  function move(next: number) {
+    positions.set(identity, { page: next, top: 0, left: 0 });
+    setSelection({ identity, page: next });
+  }
+  return (
+    <section className="diff-section">
+      <h3>
+        <FileDiff size={16} />
+        <span className="diff-filename truncated" title={file}>
+          {file && file !== '/dev/null' ? file : 'Unified diff'}
+        </span>
+        <span className="diff-totals">
+          <b>+{added}</b>
+          <b>−{removed}</b>
+        </span>
+      </h3>
+      {total > pageSize && (
+        <div className="diff-pages">
+          <ActionButton
+            className="synod-icon-button"
+            aria-label="Previous diff page"
+            disabled={!page}
+            onClick={() => move(page - 1)}
+          >
+            <ChevronLeft size={16} />
+          </ActionButton>
+          <output>
+            {start + 1}–{Math.min(start + pageSize, total)} of {total}
+          </output>
+          <ActionButton
+            className="synod-icon-button"
+            aria-label="Next diff page"
+            disabled={start + pageSize >= total}
+            onClick={() => move(page + 1)}
+          >
+            <ChevronRight size={16} />
+          </ActionButton>
+        </div>
+      )}
+      <div
+        className="inspector-diff"
+        ref={viewer}
+        role="region"
+        aria-label="Unified diff"
+        tabIndex={0}
+        onScroll={({ currentTarget }) =>
+          positions.set(identity, { page, top: currentTarget.scrollTop, left: currentTarget.scrollLeft })
+        }
+      >
+        <pre>{rows}</pre>
+      </div>
+    </section>
+  );
+});
+
+export function StepInspector({
+  open,
+  dev,
+  step,
+  verification,
+  events,
+  tab,
+  onTabChange,
+  busy,
+  streaming,
+  onApprove,
+  onStop,
+  onRollback,
+  onCompose,
+  onClose,
+}: Props) {
+  const [rawMode, setRaw] = useState(false);
+  const raw = dev && rawMode;
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
   const id = useId();
-  const selectedEvents = useMemo(() => events.filter(event => event.step_id === step?.id), [events, step?.id]);
-  const parsed = useMemo(() => parseOutput(step?.last_output || ''), [step?.last_output]);
-  const calls = useMemo(() => {
-    const all = [...parsed.tools, ...selectedEvents.flatMap(event => event.type === 'runner_chunk' ? parseOutput(event.text).tools : [])];
-    return all.filter((item, index) => all.findIndex(other => other.command === item.command) === index);
-  }, [parsed.tools, selectedEvents]);
-  const files = useMemo(() => [...new Set(calls.flatMap(call => call.output.split('\n').filter(line => /^[\w./-]+\.(?:tsx?|jsx?|rs|json|css)$/.test(line.trim()))))].slice(0, 12), [calls]);
-  const canApprove = !busy && !streaming && step?.status.state === 'needs_approval';
-  const canFix = !busy && !streaming && !!step && !['pending', 'running', 'blocked'].includes(step.status.state) && step.retry_count < step.max_retries;
-  const canRerun = !busy && !streaming && !!step && (step.status.state === 'ready' || canFix);
+  const selectedEvents = useMemo(
+    () => (open ? events.filter((event) => event.step_id === step?.id) : []),
+    [open, events, step?.id],
+  );
+  const readable = useMemo(
+    () =>
+      open && tab === 'stream' && !raw
+        ? selectedEvents.map((event) => streamEntry(event, dev)).filter((row) => row.detail)
+        : [],
+    [open, tab, raw, dev, selectedEvents],
+  );
+  const idle = !busy && !streaming;
+  const canApprove = idle && step?.status.state === 'needs_approval';
 
-  useEffect(() => { setFixOpen(false); setFixReason(''); setFixError(''); setRawStream(false); }, [step?.id]);
-  useEffect(() => { if (fixOpen) fixInput.current?.focus(); }, [fixOpen]);
-  useEffect(() => {
-    const pane = body.current;
-    if (pane && tab === 'stream' && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 180) pane.scrollTop = pane.scrollHeight;
-  }, [selectedEvents.length, tab]);
-  const keydown = useEffectEvent((event: globalThis.KeyboardEvent) => {
-      if (!active || document.querySelector('dialog[open], [role="dialog"]')) return;
-      if (event.key === 'Escape' && fixOpen) { event.preventDefault(); setFixOpen(false); fixButton.current?.focus(); return; }
-      const target = event.target as HTMLElement;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canApprove) { event.preventDefault(); onApprove(); }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key.toLowerCase() === 'f' && canFix) { event.preventDefault(); setFixOpen(true); }
-      if (event.key.toLowerCase() === 'r' && canRerun) { event.preventDefault(); onRerun(); }
+  const [positions] = useState(() => new Map<string, DiffPosition>());
+  const [expanded] = useState(() => new Map<string, Set<number>>());
+  const [scroll] = useState(() => new Map<string, { top: number; follow: boolean }>());
+  const identity = JSON.stringify([step?.id, step?.revision]);
+  const scrollKey = identity + tab + (tab === 'stream' && raw ? '-raw' : '');
+  useLayoutEffect(() => setRaw(false), [step?.id, dev]);
+  useLayoutEffect(() => {
+    if (open) tabButtons.current[tabs.indexOf(tab)]?.focus({ preventScroll: true });
+  }, [open, tab]);
+  useLayoutEffect(() => {
+    const content = body.current;
+    const recordOpen = () => {
+      const details = Array.from(content?.querySelectorAll('details') ?? []);
+      expanded.set(scrollKey, new Set(details.flatMap((detail, index) => (detail.open ? [index] : []))));
+    };
+    content?.addEventListener('toggle', recordOpen, true);
+    const open = expanded.get(scrollKey);
+    body.current?.querySelectorAll('details').forEach((detail, index) => {
+      detail.open = open?.has(index) ?? false;
     });
-  useEffect(() => {
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, []);
-
+    const saved = scroll.get(scrollKey);
+    follow.current = saved?.follow ?? true;
+    if (body.current) body.current.scrollTop = saved?.top ?? 0;
+    return () => content?.removeEventListener('toggle', recordOpen, true);
+  }, [scrollKey, scroll, expanded, open]);
+  useLayoutEffect(() => {
+    if (tab === 'stream' && follow.current && body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [selectedEvents, tab, raw]);
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, current: number) {
-    let next = current;
-    if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
-    else if (event.key === 'ArrowLeft') next = (current + tabs.length - 1) % tabs.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = tabs.length - 1;
-    else return;
-    event.preventDefault(); onTabChange(tabs[next].id); tabButtons.current[next]?.focus();
+    const next = {
+      ArrowRight: (current + 1) % tabs.length,
+      ArrowLeft: (current + tabs.length - 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    onTabChange(tabs[next]);
+    tabButtons.current[next]?.focus();
   }
-
-  const isWaiting = step && ['pending', 'ready', 'running'].includes(step.status.state) && !parsed.answer;
-  const stepTitle = step?.title?.trim() || '';
-  const heading = step ? stepTitle || step.id : 'Select a step';
-  const showStepId = Boolean(step && heading !== step.id);
-  const diffLines = step?.last_diff?.split('\n') || [];
-  const additions = diffLines.filter(line => line.startsWith('+') && !line.startsWith('+++')).length;
-  const removals = diffLines.filter(line => line.startsWith('-') && !line.startsWith('---')).length;
-
-  return <aside className="synod-inspector synod-island" aria-label="Step inspector">
-    <header className="inspector-header">
-      <div className="inspector-eyebrow"><span><GitPullRequest size={15} aria-hidden="true" /> Step inspector</span>{onClose && <button className="synod-icon-button inspector-close" onClick={onClose} aria-label="Close step inspector"><PanelRightClose size={15} /></button>}</div>
-      <div key={step?.id || 'empty'} className="inspector-title-enter"><h2 title={step ? heading : undefined}>{heading}</h2>{step && <div className="inspector-header-meta"><StepStatusBadge status={step.status} />{showStepId && <code className="inspector-step-id">{step.id}</code>}<span className="inspector-runner"><Terminal size={12} aria-hidden="true" />{step.runner}<span className="inspector-meta-dot">·</span>rev {step.revision}</span></div>}</div>
-    </header>
-    <div className="inspector-tabs" role="tablist" aria-label="Step details"><span className="inspector-tab-indicator" style={{ transform: `translateX(${tabs.findIndex(item => item.id === tab) * 100}%)` }} aria-hidden="true" />{tabs.map((item, index) => <button key={item.id} ref={node => { tabButtons.current[index] = node; }} id={`${id}-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`${id}-panel`} tabIndex={tab === item.id ? 0 : -1} onKeyDown={event => moveTab(event, index)} onClick={() => onTabChange(item.id)}>{item.label}</button>)}</div>
-    <div className="inspector-body" ref={body}>
-      <div className="inspector-tab-content" key={`${step?.id}-${tab}`} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`} tabIndex={0}>
-        {!step ? <div className="inspector-empty"><GitPullRequest size={26} /><h3>A closer look</h3><p>Select a step on the canvas to review its output, changes, and verification.</p></div> : <>
-          {tab === 'summary' && <>
-            <div className="inspector-section-heading inspector-activity-heading"><span>Activity</span><span className="inspector-quiet">{step.status.state === 'running' ? 'In progress' : selectedEvents.length ? `${selectedEvents.length} events` : 'Step overview'}</span></div>
-            {calls.map((call, index) => <details className="inspector-tool" key={`${call.command}-${index}`}><summary><span className="inspector-tool-icon"><Search size={15} aria-hidden="true" /></span><span className="inspector-tool-label">Ran <code>{call.command}</code><span className="inspector-tool-meta">{call.duration !== undefined ? `${(call.duration / 1000).toFixed(2)}s` : 'Command completed'}{files.length > 0 ? ` · ${files.length} files` : ''}</span></span><ChevronDown size={14} className="inspector-tool-chevron" aria-hidden="true" /></summary><pre>{call.output || 'No command output recorded.'}</pre></details>)}
-            {parsed.answer ? <section className="inspector-answer"><div className="inspector-answer-heading"><span className={`inspector-agent-icon ${step.runner === 'claude_cli' ? 'is-claude' : ''}`}>{step.runner === 'browser_handoff' ? <Clipboard size={16} aria-hidden="true" /> : step.runner === 'claude_cli' ? '✳' : <span aria-hidden="true">⌘</span>}</span><span>{step.runner === 'browser_handoff' ? 'Browser (Clipboard)' : step.runner === 'claude_cli' ? 'Claude' : step.runner === 'codex_cli' ? 'Codex' : 'Agent'}<span className="inspector-answer-caption">{step.status.state === 'running' ? 'Working' : 'Summary'}</span></span><CheckCheck size={15} aria-hidden="true" /></div><div className="inspector-markdown"><ReactMarkdown>{parsed.answer}</ReactMarkdown></div></section> : <div className="inspector-empty inspector-empty-compact"><Clock3 size={24} /><h3>{isWaiting ? step.status.state === 'running' ? 'Working on this step' : step.status.state === 'ready' ? 'Ready when you are' : 'Waiting for dependencies' : 'No summary recorded'}</h3><p>{isWaiting ? step.status.state === 'pending' ? `Approve ${step.depends_on.join(' and ') || 'the preceding steps'} to unlock this step.` : step.status.state === 'running' ? 'Follow the Stream tab for live activity.' : 'Run this step to see the agent’s findings here.' : 'Open Stream to inspect the runner’s activity.'}</p></div>}
-            {step.runner === 'browser_handoff' && step.status.state === 'running' && <p className="inspector-review-hint" role="status" aria-live="polite"><Clipboard size={14} aria-hidden="true" /><span>Prompt copied to clipboard — paste into Gemini, then copy the reply starting with <code>SYNOD_REPLY:{step.id}</code>.</span></p>}
-            {(step.status.state === 'failed' || step.status.state === 'blocked') && <div className="inspector-error-note"><X size={15} /><div><strong>{step.status.state === 'failed' ? 'Execution stopped' : 'Step blocked'}</strong><p>{step.status.reason}</p>{canFix && <span>Request a fix or re-run this step to continue.</span>}</div></div>}
-            {(step.verify_command || step.last_verifier_log || step.requires_verification) && <VerificationGate step={step} passed={verification} />}
-            {step.status.state === 'needs_approval' && <p className="inspector-review-hint"><CircleCheck size={14} aria-hidden="true" /> Ready for your review. You’re in control.</p>}
-          </>}
-          {tab === 'stream' && <><div className="inspector-section-heading inspector-stream-heading"><span><Activity size={15} /> Live stream <span className="inspector-count">{selectedEvents.length}</span></span><button className="inspector-raw-toggle" type="button" aria-pressed={rawStream} onClick={() => setRawStream(value => !value)}>{rawStream ? 'Readable' : 'Raw NDJSON'}</button></div>{selectedEvents.length === 0 ? <div className="inspector-empty"><Activity size={25} /><h3>No events yet</h3><p>Run this step to follow its activity here.</p></div> : rawStream ? <pre className="inspector-raw-stream">{selectedEvents.map(event => JSON.stringify(event)).join('\n')}</pre> : <ol className="inspector-timeline">{selectedEvents.map((event, index) => { const description = describeEvent(event); return <li key={`${event.timestamp}-${index}`} className={`inspector-event is-${description.tone}`}><span className="inspector-event-mark" aria-hidden="true">{description.tone === 'success' ? <Check size={10} /> : description.tone === 'error' ? <X size={10} /> : <Circle size={7} />}</span><div><div className="inspector-event-header"><strong>{description.label}</strong><time dateTime={event.timestamp}>{formatShortTimestamp(event.timestamp)}</time></div><p>{description.detail}</p></div></li>; })}</ol>}<div className="inspector-stream-state" role="status">{streaming ? 'Receiving live events…' : 'All caught up'}</div></>}
-          {tab === 'diff' && <><div className="inspector-section-heading"><span><FileCode2 size={15} /> Changes</span>{diffLines.length > 0 && <span className="inspector-diff-stats"><span>+{additions}</span><span>−{removals}</span></span>}</div>{step.last_diff ? <div className="inspector-diff" aria-label="Unified diff">{diffLines.map((line, index) => <div key={index} className={line.startsWith('+') && !line.startsWith('+++') ? 'is-added' : line.startsWith('-') && !line.startsWith('---') ? 'is-removed' : line.startsWith('@@') ? 'is-hunk' : line.startsWith('diff ') || line.startsWith('+++') || line.startsWith('---') ? 'is-file' : ''}><span className="inspector-diff-line-number" aria-hidden="true">{index + 1}</span><code>{line || ' '}</code></div>)}</div> : <div className="inspector-empty"><FileCode2 size={25} /><h3>No file changes</h3><p>{step.status.state === 'pending' || step.status.state === 'ready' ? 'Changes will appear after this step runs.' : 'This step has no recorded diff. Review its findings in Summary.'}</p></div>}</>}
-          {tab === 'verify' && <><div className="inspector-section-heading"><span>Quality checks</span><ShieldCheck size={15} /></div><p className="inspector-tab-description">Review the verification result before approving this step.</p><VerificationGate step={step} passed={verification} expanded /><div className="inspector-verification-facts"><div><span>Revision</span><code>{step.revision}</code></div><div><span>Retries used</span><code>{step.retry_count} / {step.max_retries}</code></div><div><span>Verification required</span><span>{step.requires_verification ? 'Yes' : 'No'}</span></div></div></>}
-        </>}
+  if (!step || !open) return null;
+  return (
+    <aside className="synod-inspector synod-island" aria-label="Step inspector">
+      <header className="inspector-header" data-long={taskStep(step).length > 30}>
+        <div className="sheet-title">
+          <h2 title={step.id}>{taskStep(step)}</h2>
+          <ActionButton className="synod-icon-button inspector-close" aria-label="Close details" onClick={onClose}>
+            <X size={18} />
+          </ActionButton>
+        </div>
+        <div className="inspector-meta">
+          <StepStatusBadge status={step.status} simple={dev ? undefined : step} />
+          {dev && (
+            <>
+              <span>{runnerNames[step.runner]}</span>
+              <code>
+                rev {step.revision} · retries {step.retry_count}/{step.max_retries}
+              </code>
+            </>
+          )}
+        </div>
+      </header>
+      <div className="inspector-tabs" data-tab={tab} role="tablist" aria-label="Step details">
+        {tabs.map((name, index) => (
+          <ActionButton
+            key={name}
+            ref={(node) => {
+              tabButtons.current[index] = node;
+            }}
+            role="tab"
+            id={id + name}
+            aria-selected={tab === name}
+            aria-controls={id + '-panel'}
+            tabIndex={tab === name ? 0 : -1}
+            onKeyDown={(event) => moveTab(event, index)}
+            aria-keyshortcuts={String(index + 1)}
+            onClick={() => onTabChange(name)}
+          >
+            {{ summary: 'Output', diff: 'Changes', stream: 'Stream' }[name]}
+          </ActionButton>
+        ))}
       </div>
-    </div>
-    <div className="inspector-footer">
-      {fixOpen && step && <form className="inspector-fix-form" onSubmit={async event => { event.preventDefault(); if (!fixReason.trim() || !canFix) return; setFixError(''); try { await onFix(fixReason.trim()); setFixOpen(false); setFixReason(''); fixButton.current?.focus(); } catch (error) { setFixError(error instanceof Error ? error.message : String(error)); } }}><div className="inspector-section-heading"><label htmlFor={`${id}-fix`}>Request a fix</label><button className="synod-icon-button" type="button" aria-label="Close fix form" onClick={() => { setFixOpen(false); fixButton.current?.focus(); }}><X size={14} /></button></div><textarea id={`${id}-fix`} ref={fixInput} value={fixReason} onChange={event => setFixReason(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="Describe what to fix…" rows={3} required disabled={busy} /><div className="inspector-fix-bottom"><span>Retry {step.retry_count + 1}/{step.max_retries}</span><button className="synod-button synod-primary" type="submit" disabled={!fixReason.trim() || !canFix}>Queue Fix <ArrowUpRight size={13} /></button></div>{fixError && <p className="inspector-fix-error" role="alert">{fixError}</p>}</form>}
-      <div className="inspector-action-dock"><button className="synod-button synod-primary inspector-approve" type="button" onClick={onApprove} disabled={!canApprove} title={canApprove ? 'Approve step (⌘ Enter / Ctrl Enter)' : step?.status.state === 'approved' ? 'This step is approved' : 'Available when this step needs approval'}><Check size={15} aria-hidden="true" /><span>{busy ? 'Working…' : step?.status.state === 'approved' ? 'Approved' : 'Approve Step'}</span><kbd>⌘↵</kbd></button><button ref={fixButton} className="synod-button inspector-secondary" type="button" onClick={() => setFixOpen(value => !value)} disabled={!canFix} aria-expanded={fixOpen} title="Request a fix (F)"><Wrench size={14} aria-hidden="true" /><span>Fix</span><kbd>F</kbd></button><button className="synod-button inspector-secondary" type="button" onClick={onRerun} disabled={!canRerun} title="Re-run step (R)"><RotateCcw size={14} aria-hidden="true" /><span>Re-run</span></button></div>
-      <div className="inspector-footer-note"><span className="inspector-local-dot" aria-hidden="true" /> Local execution. Human approval.</div>
-    </div>
-  </aside>;
+      <div
+        className="inspector-body"
+        ref={body}
+        onScroll={(event) => {
+          const pane = event.currentTarget;
+          follow.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+          scroll.set(scrollKey, { top: pane.scrollTop, follow: follow.current });
+        }}
+      >
+        <div
+          className="inspector-tab-content"
+          role="tabpanel"
+          id={id + '-panel'}
+          aria-labelledby={id + tab}
+          tabIndex={0}
+        >
+          {tab === 'summary' && (
+            <Summary dev={dev} step={step} events={selectedEvents} verification={verification} />
+          )}
+          {tab === 'diff' && <Diff diff={step.last_diff ?? ''} identity={identity} positions={positions} />}
+          {tab === 'stream' && (
+            <section className="stream-section">
+              <h3>
+                <Activity size={15} />
+                Stream <span>{selectedEvents.length}</span>
+                {dev && (
+                  <ActionButton type="button" aria-pressed={raw} onClick={() => setRaw((value) => !value)}>
+                    {raw ? 'Readable view' : 'Raw view'}
+                  </ActionButton>
+                )}
+              </h3>
+              {raw && selectedEvents.length ? (
+                <pre className="raw-stream">
+                  {selectedEvents.map((event) => (
+                    <RawStreamLine key={streamEntry(event).id} event={event} />
+                  ))}
+                </pre>
+              ) : readable.length ? (
+                <ol className="event-list">
+                  {readable.map((entry) => (
+                    <StreamRow key={entry.id} entry={entry} />
+                  ))}
+                </ol>
+              ) : (
+                <p className="inspector-prose max-w-prose">Run this step to follow its activity here.</p>
+              )}
+              <p className="stream-state" role="status">
+                {streaming
+                  ? 'Receiving events…'
+                  : selectedEvents.length
+                    ? 'End of recorded events'
+                    : 'Waiting for events'}
+              </p>
+            </section>
+          )}
+        </div>
+      </div>
+      <footer className="inspector-footer">
+        {streaming && (
+          <ActionButton className="synod-button" onClick={onStop} disabled={busy}>
+            Stop
+          </ActionButton>
+        )}
+        {dev && (
+          <ActionButton className="synod-button" disabled={!idle} onClick={onRollback}>
+            <History size={15} />
+            Rollback
+          </ActionButton>
+        )}
+        <ActionButton className="synod-button" onClick={onCompose}>
+          Give feedback
+        </ActionButton>
+        {canApprove && (
+          <ActionButton className="synod-button synod-primary" onClick={onApprove}>
+            Approve &amp; continue
+          </ActionButton>
+        )}
+      </footer>
+    </aside>
+  );
 }

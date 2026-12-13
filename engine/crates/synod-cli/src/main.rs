@@ -121,6 +121,14 @@ enum Commands {
         json: bool,
     },
 
+    /// Fail interrupted steps after acquiring the exclusive workflow lock.
+    Recover {
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Show current workflow DAG status.
     Status {
         #[arg(long)]
@@ -251,8 +259,21 @@ fn main() -> ExitCode {
     }
 }
 
+fn expand_path(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if path.as_os_str().to_string_lossy().trim().is_empty() {
+        return Err("path cannot be blank".into());
+    }
+    if let Ok(relative) = path.strip_prefix("~") {
+        let home = std::env::var_os("HOME").map(PathBuf::from)
+            .filter(|dir| dir.is_absolute()).or_else(std::env::home_dir)
+            .ok_or("home directory unavailable")?;
+        return Ok(home.join(relative));
+    }
+    Ok(path.to_owned())
+}
+
 fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = SqliteStore::open(&cli.db)?;
+    let mut store = SqliteStore::open(expand_path(&cli.db)?)?;
 
     match cli.command {
         Commands::Init {
@@ -272,11 +293,11 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             verify_instructions,
             json,
         } => {
-            let abs_repo = std::fs::canonicalize(&repo)?;
+            let abs_repo = std::fs::canonicalize(expand_path(&repo)?)?;
             if !abs_repo.is_dir() { return Err("workspace must be a directory".into()); }
             let default_runner_kind: RunnerKind = runner.into();
             let run = if let Some(ref dag_path) = dag_file {
-                let raw = std::fs::read_to_string(dag_path)?;
+                let raw = std::fs::read_to_string(expand_path(dag_path)?)?;
                 let parsed = parse_dag_json(
                     &raw,
                     default_runner_kind,
@@ -325,8 +346,17 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        Commands::Recover { run_id, json } => {
+            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                print_status(&run);
+            }
+        }
+
         Commands::Status { run_id, json } => {
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let run = read_target_run(&mut store, run_id.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&run)?);
             } else {
@@ -343,7 +373,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let run = read_target_run(&mut store, run_id.as_deref())?;
             let node = run
                 .step(&target_step_id)
                 .ok_or_else(|| format!("step '{target_step_id}' not found in run {}", run.id))?;
@@ -373,6 +403,13 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Runs { limit, json } => {
+            if limit > 0 {
+                for id in store.running_run_ids()? {
+                    if let Some(_lock) = try_run_lock(&store, &id)? {
+                        recover_locked(&mut store, &id)?;
+                    }
+                }
+            }
             let runs = store.list_runs(limit)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&runs)?);
@@ -382,7 +419,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Next { run_id, json } => {
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let run = read_target_run(&mut store, run_id.as_deref())?;
             let engine = WorkflowEngine::from_existing(run)?;
             let next = engine.next_schedulable_steps();
             if json {
@@ -405,7 +442,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let run = load_target_run(&store, run_id.as_deref())?;
+            let run = read_target_run(&mut store, run_id.as_deref())?;
             let engine = WorkflowEngine::from_existing(run)?;
             let prompt = engine.build_verbatim_context(&target_step_id, directive.as_deref())?;
             println!("{prompt}");
@@ -423,8 +460,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             #[cfg(unix)]
             process::install_signal_handlers()?;
-            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
+            let handoff_file = handoff_file.as_deref().map(expand_path).transpose()?;
             let mut executed_step_ids = Vec::new();
             let sink = stream_json.then(NdjsonSink::stdout);
             let turn_limit = if auto { max_turns } else { 1 };
@@ -441,14 +479,23 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     selected
                 };
 
-                let batch_done = execute_batch(
+                let batch_result = execute_batch(
                     &mut store,
                     &mut engine,
                     &batch,
                     directive.as_deref(),
                     handoff_file.as_deref(),
                     sink.as_ref(),
-                )?;
+                );
+                let batch_done = match batch_result {
+                    Ok(done) => done,
+                    Err(error) => {
+                        // A fallible state transition may have aborted after the Running commit.
+                        // Never save a partially applied in-memory batch.
+                        recover_locked(&mut store, &engine.run().id)?;
+                        return Err(error);
+                    }
+                };
 
                 for id in &batch_done {
                     if !executed_step_ids.contains(id) {
@@ -468,6 +515,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
+            let incomplete = auto && step.is_none() && !engine.is_complete();
             let final_run = engine.into_run();
             if stream_json {
                 // Events already streamed line-by-line as NDJSON.
@@ -481,6 +529,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 print_status(&final_run);
             }
+            if incomplete {
+                return Err("automatic execution stopped before completion; inspect status and retry budget".into());
+            }
         }
 
         Commands::Approve {
@@ -492,7 +543,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, target_run) = lock_target_run(&store, run.as_deref())?;
+            let (_lock, target_run) = lock_target_run(&mut store, run.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(target_run)?;
             engine.approve_step(&target_step_id)?;
             let updated = engine.into_run();
@@ -516,7 +567,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
             let res = engine.request_bug_fix(&target_step_id, &reason);
             let updated = engine.into_run();
@@ -552,7 +603,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
             let mut engine = WorkflowEngine::from_existing(run)?;
             let rev = engine.steer_step(&target_step_id, &directive)?;
             let updated = engine.into_run();
@@ -576,7 +627,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&store, run_id.as_deref())?;
+            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
             let step_node = run
                 .step(&target_step_id)
                 .ok_or_else(|| format!("step '{target_step_id}' not found"))?;
@@ -1139,20 +1190,15 @@ fn queue_auto_fix_on_step(
     reason: &str,
     sink: Option<&NdjsonSink>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let can_retry = engine
-        .run()
-        .step(target_step_id)
-        .is_some_and(|s| s.retry_count < s.max_retries);
-    if !can_retry {
-        emit_auto_note(
-            sink,
-            &engine.run().id.clone(),
-            target_step_id,
-            &format!("[auto] `{target_step_id}` has no retries remaining; leaving for human review"),
-        );
-        return Ok(false);
-    }
-    let attempt = engine.request_bug_fix(target_step_id, reason)?;
+    let attempt = match engine.request_bug_fix(target_step_id, reason) {
+        Ok(attempt) => attempt,
+        Err(SynodError::MaxRetriesReached { .. }) => {
+            emit_auto_note(sink, &engine.run().id, target_step_id,
+                &format!("[auto] `{target_step_id}` blocked at the retry limit"));
+            return Ok(false);
+        }
+        Err(err) => return Err(err.into()),
+    };
     let run_id = engine.run().id.clone();
     emit_auto_note(
         sink,
@@ -1384,20 +1430,48 @@ fn load_target_run(
 
 // Keep a run's read/execute/save sequence exclusive without holding a SQLite
 // write transaction while waiting for a model or a human.
-fn lock_target_run(store: &SqliteStore, run_id: Option<&str>)
-    -> Result<(std::fs::File, WorkflowRun), Box<dyn std::error::Error>> {
-    let id = match run_id {
-        Some(id) => id.to_owned(),
-        None => load_target_run(store, None)?.id,
-    };
-    let suffix = uuid::Uuid::parse_str(&id)?;
+fn try_run_lock(store: &SqliteStore, id: &str)
+    -> Result<Option<std::fs::File>, Box<dyn std::error::Error>> {
+    let suffix = uuid::Uuid::parse_str(id)?;
     let mut lock_path = store.path().canonicalize()?.into_os_string();
     lock_path.push(".locks");
     std::fs::create_dir_all(&lock_path)?;
     let lock_path = PathBuf::from(lock_path).join(suffix.to_string());
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path)?;
-    file.try_lock().map_err(|err| format!("cannot lock workflow {id}: {err}"))?;
-    Ok((file, store.load_run(&id)?))
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+fn recover_locked(store: &mut SqliteStore, id: &str)
+    -> Result<WorkflowRun, Box<dyn std::error::Error>> {
+    let mut engine = WorkflowEngine::from_existing(store.load_run(id)?)?;
+    if engine.recover_interrupted_steps()? > 0 {
+        store.save_run(engine.run())?;
+    }
+    Ok(engine.into_run())
+}
+
+fn read_target_run(store: &mut SqliteStore, run_id: Option<&str>)
+    -> Result<WorkflowRun, Box<dyn std::error::Error>> {
+    let run = load_target_run(store,run_id)?;
+    if run.steps.iter().any(|s| s.status.is_running())
+        && let Some(_lock) = try_run_lock(store,&run.id)? {
+        return recover_locked(store,&run.id);
+    }
+    Ok(run)
+}
+
+fn lock_target_run(store: &mut SqliteStore, run_id: Option<&str>)
+    -> Result<(std::fs::File, WorkflowRun), Box<dyn std::error::Error>> {
+    let id = match run_id {
+        Some(id) => id.to_owned(),
+        None => load_target_run(store, None)?.id,
+    };
+    let file = try_run_lock(store,&id)?.ok_or_else(|| format!("cannot lock workflow {id}: busy"))?;
+    Ok((file, recover_locked(store,&id)?))
 }
 
 fn verifier_verdict_label(status: &StepStatus) -> &'static str {
@@ -1777,5 +1851,20 @@ mod tests {
         let run = store.latest_run().unwrap().unwrap();
         assert_eq!(run.goal, "From DAG");
         assert_eq!(run.max_concurrency, 3);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    #[test]
+    fn auto_exhaustion_blocks_the_target() {
+        let node = StepNode::new("work","Work",RoleKind::Implementer,RunnerKind::ManualHandoff,"")
+            .with_max_retries(0);
+        let mut engine = WorkflowEngine::new(WorkflowRun::new("test",".",RunnerKind::ManualHandoff,None,1,vec![node])).unwrap();
+        engine.start_step("work",None).unwrap();
+        engine.fail_step("work","failed").unwrap();
+        assert!(!queue_auto_fix_on_step(&mut engine,"work","retry",None).unwrap());
+        assert!(engine.has_blocked());
     }
 }

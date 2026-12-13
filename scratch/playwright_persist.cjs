@@ -1,5 +1,4 @@
 const { _electron: electron } = require('playwright');
-const path = require('path');
 
 (async () => {
   let electronApp;

@@ -1,87 +1,23 @@
-.app-root {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  overflow: hidden;
-  background: var(--synod-canvas);
-}
+.app-root { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--synod-canvas); font-size: var(--synod-body); }
+.app-root[data-native='true'] :is(.window-bar,.rail-brand) { -webkit-app-region: drag; }
+.app-root[data-native='true']:has(dialog[open]) :is(.window-bar,.rail-brand),
+.app-root[data-native='true'] :is(button,select,input,textarea,dialog,.segmented,.window-controls,.app-terminal-pane) { -webkit-app-region: no-drag; }
+.window-controls { display:flex; margin-left:8px; color:var(--synod-text-secondary); }
+.terminal-info { padding:20px; color:var(--synod-text-secondary); line-height:1.65; }
+.terminal-info header { display:flex; align-items:center; gap:10px; margin-bottom:24px; }
+.terminal-info button { margin-left:auto; }
+.app-workspace, .app-orchestrator-pane { display: flex; min-height: 0; min-width: 0; flex: 1; position: relative; }
+.app-orchestrator-pane { container: workspace / inline-size; }
+.app-terminal-pane { position: absolute; z-index: 8; top: 62px; right: 12px; bottom: 12px; max-width: calc(100% - 24px); display: flex; overflow:visible; border:1px solid var(--synod-border-strong); background: var(--synod-surface); border-radius: var(--synod-radius-panel); box-shadow: -12px 8px 40px var(--synod-shadow); transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease); }
+.app-terminal-pane[hidden] { display: none; }
+.terminal-resizer { position: absolute; inset: 12px auto 12px -12px; width: 32px; touch-action: none; z-index: 1; cursor: col-resize; }
+.workspace-loading { display: grid; place-items: center; flex: 1; color: var(--synod-text-secondary); }
+.app-toast-stack, .synod-announcement { max-width: calc(100vw - 32px); overflow-wrap: anywhere; position: fixed; z-index: 20; bottom: 20px; left: 50%; transform: translateX(-50%); pointer-events: none; }
+.app-toast, .synod-toast { display: flex; align-items: center; gap: var(--synod-space-2); padding: var(--synod-space-2) var(--synod-space-4); border-radius: var(--synod-radius-control); background: var(--synod-surface-hover); border: 1px solid var(--synod-border-strong); font-size: var(--synod-small); transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease); }
+.app-toast.is-error { color: var(--synod-err); }
+@starting-style { .app-terminal-pane { transform: translateX(12px); opacity: 0; } }
 
-.app-workspace {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.app-orchestrator-pane {
-  container: workspace / inline-size;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-.terminal-resizer {
-  width: 6px;
-  cursor: col-resize;
-  background: transparent;
-  z-index: 10;
-  align-self: stretch;
-  border-left: 1px solid var(--synod-border);
-  transition: opacity var(--synod-dur-micro) var(--synod-ease);
-}
-
-.terminal-resizer:hover {
-  background: var(--synod-accent-soft);
-}
-
-.app-terminal-pane {
-  max-width: min(75vw, max(300px, calc(100vw - 400px)));
-  display: flex;
-  flex-shrink: 0;
-  min-height: 0;
-}
-
-.workspace-loading {
-  display: grid;
-  place-items: center;
-  min-height: 160px;
-  flex: 1;
-  color: var(--synod-text-secondary);
-  font: 12px var(--synod-font-sans);
-}
-
-.app-toast-stack {
-  position: fixed;
-  top: 16px;
-  right: 16px;
-  z-index: 9999;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.app-toast {
-  pointer-events: auto;
-  padding: 10px 14px;
-  border-radius: var(--synod-radius-card);
-  background: var(--synod-surface-hover);
-  border: 1px solid var(--synod-border-strong);
-  color: var(--synod-text);
-  font: 12px var(--synod-font-sans);
-  box-shadow: 0 8px 28px var(--synod-shadow);
-  animation: synod-reveal var(--synod-dur-panel) var(--synod-ease) both;
-}
-
-.app-toast.is-error {
-  border-color: var(--synod-err);
-  color: var(--synod-err);
-}
-
-.app-toast.is-success {
-  border-color: var(--synod-ok);
-  color: var(--synod-ok);
-}
+.terminal-resizer::after { content: ''; display: block; margin: auto; width: 3px; height: 44px; position: absolute; inset: 0 auto 0 11px; background: var(--synod-line); border-radius: 2px; }
+.terminal-resizer:focus-visible::after { background: var(--synod-accent); }
+.terminal-panel { border-radius: inherit; padding-left: 6px; }
+.app-toast-stack, .synod-announcement { bottom: auto; top: 66px; }

@@ -114,7 +114,6 @@ export interface SynodInitOptions {
   planInstructions?: string;
   implementInstructions?: string;
   verifyInstructions?: string;
-  dbPath?: string;
 }
 
 export interface SynodRunOptions {
@@ -124,8 +123,6 @@ export interface SynodRunOptions {
   handoffFile?: string;
   auto?: boolean;
   maxTurns?: number;
-  dbPath?: string;
-  cwd?: string;
 }
 
 export type SynodStreamKind = 'stdout' | 'stderr';
@@ -188,6 +185,7 @@ export interface ISynodAPI {
   initRun: (options: SynodInitOptions) => Promise<SynodWorkflowRun>;
   approveStep: (stepId: string, runId?: string) => Promise<SynodWorkflowRun>;
   fixStep: (stepId: string, reason: string, runId?: string) => Promise<SynodWorkflowRun>;
+  steerStep: (stepId:string, directive:string, runId?:string) => Promise<SynodWorkflowRun>;
   startRun: (options: SynodRunOptions) => Promise<{ streamId: string }>;
   cancelRun: (streamId: string) => Promise<boolean>;
   onEvent: (callback: (payload: { streamId: string; event: EngineEvent }) => void) => () => void;
@@ -197,8 +195,11 @@ export interface ISynodAPI {
 }
 
 export interface IElectronAPI {
+  boss: import('./boss').BossAPI;
   platform: string;
   synod: ISynodAPI;
+  installedAgents: () => Promise<import('./utils/agents').AgentId[]>;
+  modelOrigin: () => Promise<string>;
   openProjectFolder: () => Promise<string | null>;
   getConfig: () => Promise<Record<string, string>>;
   saveConfig: (config: Record<string, string>) => Promise<boolean>;

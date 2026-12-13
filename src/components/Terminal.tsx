@@ -1,24 +1,26 @@
-import React, { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { ActionButton, InputField } from './Controls';
+import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { Trash2, Copy } from 'lucide-react';
+import { Trash2, Copy, Plus, X, Terminal as TerminalIcon } from 'lucide-react';
 import './Terminal.css';
 
 interface TerminalPanelProps {
   onClose: () => void;
-  onToggleDock?: () => void;
+  visible: boolean;
   cwd?: string;
 }
 
 interface TermTab {
   id: string;
   name: string;
+  initialCwd: string;
   xterm: XTerm;
   fitAddon: FitAddon;
 }
 
-export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps) {
+export function TerminalPanel({ onClose, visible, cwd }: TerminalPanelProps) {
   const [tabs, setTabs] = useState<TermTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
@@ -26,18 +28,21 @@ export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps
 
   const getThemeColors = () => {
     const style = getComputedStyle(document.documentElement);
+    const white=style.getPropertyValue('--synod-text').trim();
+    const muted=style.getPropertyValue('--synod-text-muted').trim();
     return {
-      background: 'transparent',
-      foreground: style.getPropertyValue('--synod-text').trim() || '#f3f4f6',
-      cursor: style.getPropertyValue('--synod-accent').trim() || '#f5c990',
-      cursorAccent: style.getPropertyValue('--synod-canvas').trim() || '#090a0d',
-      selectionBackground: 'rgba(245, 201, 144, 0.22)',
+      black:'#000000',brightBlack:muted,red:muted,green:white,yellow:white,blue:muted,magenta:white,cyan:muted,white,
+      brightRed:white,brightGreen:white,brightYellow:white,brightBlue:white,brightMagenta:white,brightCyan:white,brightWhite:white,
+      background: style.getPropertyValue('--synod-surface').trim(),
+      foreground: style.getPropertyValue('--synod-text').trim(),
+      cursor: style.getPropertyValue('--synod-text').trim(),
+      cursorAccent: style.getPropertyValue('--synod-canvas').trim(),
+      selectionBackground: style.getPropertyValue('--synod-line').trim(),
     };
   };
 
   const tabsRef = useRef<TermTab[]>(tabs);
-  const activeTabIdRef = useRef<string | null>(activeTabId);
-  activeTabIdRef.current = activeTabId;
+
 
   const createTab = () => {
     if (!window.electronAPI) return;
@@ -46,12 +51,12 @@ export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps
 
     const term = new XTerm({
       theme: getThemeColors(),
-      fontFamily: "'JetBrains Mono', monospace",
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim(),
       fontSize: 12,
-      lineHeight: 1.2,
-      cursorBlink: true,
+      lineHeight: 1.35,
+      cursorBlink: false,
       convertEol: true,
-      allowTransparency: true
+      minimumContrastRatio: 4.5
     });
 
     const fitAddon = new FitAddon();
@@ -66,7 +71,7 @@ export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps
       window.electronAPI!.resizeTerminal(id, size.cols, size.rows);
     });
 
-    tabsRef.current = [...tabsRef.current, { id, name: `Shell ${tabsRef.current.length + 1}`, xterm: term, fitAddon }];
+    tabsRef.current = [...tabsRef.current, { id, initialCwd: cwd || "~", name: `Shell ${tabsRef.current.length + 1}`, xterm: term, fitAddon }];
     setTabs(tabsRef.current);
     setActiveTabId(id);
 
@@ -97,43 +102,6 @@ export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps
       }
       tabsRef.current = [];
     };
-  }, []);
-
-  // Handle Resize
-  useEffect(() => {
-    const handleResize = () => {
-      const currentId = activeTabIdRef.current;
-      if (currentId) {
-        const tab = tabsRef.current.find(t => t.id === currentId);
-        if (tab) tab.fitAddon.fit();
-      }
-    };
-    window.addEventListener('resize', handleResize);
-
-    const handleRunInTerminal = (e: Event) => {
-      const customEvent = e as CustomEvent<string>;
-      const code = customEvent.detail;
-      const currentId = activeTabIdRef.current;
-      if (currentId && window.electronAPI) {
-        window.electronAPI.writeTerminal(currentId, code + '\n');
-      }
-    };
-    window.addEventListener('run-in-terminal', handleRunInTerminal);
-
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('run-in-terminal', handleRunInTerminal);
-    };
-  }, []);
-
-  // Handle Theme Changes dynamically
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      const newTheme = getThemeColors();
-      tabsRef.current.forEach(t => { t.xterm.options.theme = newTheme; });
-    });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
-    return () => observer.disconnect();
   }, []);
 
   const closeTab = (e: React.MouseEvent, id: string) => {
@@ -180,109 +148,52 @@ export function TerminalPanel({ onClose, onToggleDock, cwd }: TerminalPanelProps
     setRenamingTabId(null);
   };
 
+  const launchPath = tabs.find(tab=>tab.id === activeTabId)?.initialCwd;
   return (
-    <div className="terminal-panel flex flex-col h-full overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--synod-border)] bg-[var(--synod-surface-elevated)] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--synod-ok)' }} aria-hidden="true" />
-          <span className="text-[11px] font-medium truncate" style={{ fontFamily: 'var(--font-mono)', color: 'var(--synod-text-secondary)' }}>
-            Terminal{cwd ? ` · ${cwd.split(/[/\\]/).pop()}` : ''}
-          </span>
+    <section className="terminal-panel synod-island" aria-label="Terminal drawer">
+      <header className="terminal-heading">
+        <div><h2><TerminalIcon size={17} />Terminal</h2>{launchPath && <p title={launchPath}>Started in {launchPath}</p>}</div>
+        <div className="terminal-actions">
+          <ActionButton type="button" className="synod-icon-button" onClick={handleCopyAll} disabled={!activeTabId} aria-label="Copy terminal output" title="Copy output"><Copy size={15} /></ActionButton>
+          <ActionButton type="button" className="synod-icon-button" onClick={handleClear} disabled={!activeTabId} aria-label="Clear terminal" title="Clear terminal"><Trash2 size={15} /></ActionButton>
+          <ActionButton type="button" className="synod-icon-button" onClick={onClose} aria-label="Close terminal" title="Close terminal"><X size={16} /></ActionButton>
         </div>
-        <div className="flex gap-1 items-center shrink-0">
-          <button type="button" onClick={handleCopyAll} aria-label="Copy terminal output" className="flex items-center gap-1 text-[11px] min-h-[28px] px-2 py-1 rounded-full transition-colors hover:bg-white/10" style={{ color: 'var(--synod-text-secondary)' }} title="Copy all">
-            <Copy size={12} aria-hidden="true" />
-            <span>Copy</span>
-          </button>
-          <button type="button" onClick={handleClear} aria-label="Clear terminal" className="flex items-center gap-1 text-[11px] min-h-[28px] px-2 py-1 rounded-full transition-colors hover:bg-white/10" style={{ color: 'var(--synod-text-secondary)' }} title="Clear terminal">
-            <Trash2 size={12} aria-hidden="true" />
-            <span>Clear</span>
-          </button>
-          {onToggleDock && (
-            <button type="button" onClick={onToggleDock} aria-label="Toggle dock" className="text-[11px] min-h-[28px] px-2 py-1 rounded-full transition-colors hover:bg-white/10" style={{ color: 'var(--synod-text-secondary)' }} title="Toggle dock">
-              Dock
-            </button>
-          )}
-          <button type="button" onClick={onClose} aria-label="Close terminal" className="w-7 h-7 flex items-center justify-center rounded-full transition-colors hover:bg-white/10 text-sm" style={{ color: 'var(--synod-text-secondary)' }} title="Close terminal">×</button>
-        </div>
+      </header>
+      <div className="terminal-tabs" aria-label="Terminal sessions">
+        {tabs.map(tab => <div key={tab.id} className="terminal-tab" data-active={activeTabId === tab.id}>
+          {renamingTabId === tab.id ? <InputField autoFocus aria-label="Rename terminal tab" value={renameValue} onChange={event => setRenameValue(event.target.value)}
+            onBlur={handleRenameSave} onKeyDown={event => { if (event.key === 'Enter') handleRenameSave(); if (event.key === 'Escape') setRenamingTabId(null); }} />
+            : <ActionButton type="button" onDoubleClick={() => { setRenamingTabId(tab.id); setRenameValue(tab.name); }}
+                onClick={() => setActiveTabId(tab.id)} aria-pressed={activeTabId === tab.id}>{tab.name}</ActionButton>}
+          <ActionButton type="button" aria-label={`Close ${tab.name}`} onClick={event => closeTab(event, tab.id)}><X size={12} /></ActionButton>
+        </div>)}
+        <ActionButton type="button" className="synod-icon-button" onClick={createTab} aria-label="New terminal tab" title="New tab"><Plus size={15} /></ActionButton>
       </div>
-
-      <div className="flex items-center gap-1 px-2 py-1.5 shrink-0 border-b border-[var(--synod-border)] overflow-x-auto" style={{ background: 'var(--synod-surface-elevated)' }}>
-        {tabs.map((tab) => (
-          <div key={tab.id} className="flex items-center group">
-            {renamingTabId === tab.id ? (
-              <input
-                autoFocus
-                aria-label="Rename terminal tab"
-                className="px-2.5 py-1 rounded-full text-[11px] font-medium outline-none"
-                style={{ fontFamily: 'var(--font-mono)', background: 'var(--synod-surface-hover)', color: 'var(--synod-text)', width: '96px' }}
-                value={renameValue}
-                onChange={e => setRenameValue(e.target.value)}
-                onBlur={handleRenameSave}
-                onKeyDown={e => e.key === 'Enter' && handleRenameSave()}
-              />
-            ) : (
-              <button
-                type="button"
-                onDoubleClick={() => { setRenamingTabId(tab.id); setRenameValue(tab.name); }}
-                className="px-2.5 py-1 min-h-[28px] rounded-full text-[11px] font-medium transition-colors"
-                style={{
-                  fontFamily: 'var(--font-mono)',
-                  background: activeTabId === tab.id ? 'var(--synod-segment-active)' : 'transparent',
-                  color: activeTabId === tab.id ? 'var(--synod-text)' : 'var(--synod-text-secondary)',
-                }}
-                onClick={() => setActiveTabId(tab.id)}
-              >
-                {tab.name}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label={`Close ${tab.name}`}
-              onClick={(e) => closeTab(e, tab.id)}
-              className="w-6 h-6 flex items-center justify-center rounded-full text-xs opacity-60 hover:opacity-100 hover:bg-white/10 transition-opacity"
-              style={{ color: 'var(--synod-text-secondary)' }}
-            >×</button>
-          </div>
-        ))}
-        <button
-          type="button"
-          onClick={createTab}
-          aria-label="New terminal tab"
-          className="w-7 h-7 flex items-center justify-center rounded-full text-xs transition-colors hover:bg-white/[0.06]"
-          style={{ color: 'var(--synod-text-secondary)' }}
-          title="New tab"
-        >
-          +
-        </button>
+      <div className="terminal-content">
+        {tabs.map(tab => <TerminalInstance key={tab.id} tab={tab} isActive={visible && tab.id === activeTabId} />)}
+        {!tabs.length && <ActionButton className="synod-button" onClick={createTab}><Plus size={14} />Open shell</ActionButton>}
       </div>
-
-      <div className="flex-1 p-2 relative overflow-hidden" style={{ background: 'var(--synod-surface)' }}>
-        {tabs.map(tab => (
-          <TerminalInstance key={tab.id} tab={tab} isActive={tab.id === activeTabId} />
-        ))}
-      </div>
-    </div>
+    </section>
   );
 }
 
 function TerminalInstance({ tab, isActive }: { tab: TermTab; isActive: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (ref.current && !ref.current.hasChildNodes()) {
       tab.xterm.open(ref.current);
     }
   }, [tab]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isActive) {
-      const timer = setTimeout(() => {
-        tab.fitAddon.fit();
-        tab.xterm.refresh(0, tab.xterm.rows - 1);
-        tab.xterm.focus();
-      }, 30);
-      return () => clearTimeout(timer);
+      tab.fitAddon.fit();
+      tab.xterm.refresh(0, tab.xterm.rows - 1);
+      tab.xterm.focus();
+      const observer = new ResizeObserver(() => tab.fitAddon.fit());
+      if (ref.current) observer.observe(ref.current);
+      return () => observer.disconnect();
     }
   }, [isActive, tab]);
 

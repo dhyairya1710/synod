@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::Arc;
@@ -296,8 +297,8 @@ echo '{{"type":"thread.started","thread_id":"codex-v-1"}}'
         .output()
         .unwrap();
     assert!(
-        out.status.success(),
-        "run --auto failed: {}",
+        !out.status.success(),
+        "expected --auto failure at the retry limit: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -307,9 +308,9 @@ echo '{{"type":"thread.started","thread_id":"codex-v-1"}}'
     let verify = saved.step("verify").unwrap();
 
     assert_eq!(implement.retry_count, 1);
-    assert_eq!(implement.status, StepStatus::NeedsVerification);
+    assert!(matches!(implement.status, StepStatus::Blocked(_)));
     assert_eq!(implement.role, RoleKind::Implementer);
-    assert!(matches!(verify.status, StepStatus::Failed(_)));
+    assert_eq!(verify.status, StepStatus::Stale);
 
     // Retry prompt received the extracted rejection reason.
     let prompts = std::fs::read_to_string(&impl_prompts_file).unwrap();

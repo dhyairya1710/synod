@@ -124,6 +124,10 @@ export function getActionAvailability(
     selectedStep.status.state !== 'pending' &&
     selectedStep.status.state !== 'running' &&
     selectedStep.status.state !== 'blocked' &&
+    selectedStep.depends_on.every(id => {
+      const parent = run.steps.find(node => node.id === id);
+      return parent?.status.state === 'approved' || (selectedStep.role.kind === 'verifier' && parent?.status.state === 'needs_verification');
+    }) &&
     selectedStep.retry_count < selectedStep.max_retries;
 
   return {
@@ -161,6 +165,7 @@ export function applyEngineEventToRun(
         return {
           ...step,
           status: { state: 'running' as const },
+          last_verifier_exit_code:null, last_verifier_log:null, last_diff:null, last_output:null, last_snapshot:null,
           revision: event.revision,
         };
       case 'step_finished':
@@ -242,7 +247,7 @@ export function engineEventToLogEntry(
   }
 }
 
-export type SynodDefaultRunner = 'claude' | 'codex';
+export type SynodDefaultRunner = 'claude' | 'codex' | 'clipboard';
 
 export interface SynodWorkspaceDefaults {
   defaultRepoPath: string;
@@ -259,7 +264,7 @@ export const DEFAULT_WORKSPACE_DEFAULTS: SynodWorkspaceDefaults = {
   defaultImplementRunner: 'codex',
   defaultVerifyRunner: 'claude',
   defaultMaxConcurrency: 2,
-  defaultVerifyCommand: 'npx tsc --noEmit && npx vitest run',
+  defaultVerifyCommand: '',
 };
 
 function normalizeDefaultRunner(
@@ -268,6 +273,7 @@ function normalizeDefaultRunner(
 ): SynodDefaultRunner {
   if (!raw) return fallback;
   const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'clipboard' || trimmed === 'browser_handoff') return 'clipboard';
   if (trimmed === 'claude' || trimmed === 'claude_cli') return 'claude';
   if (trimmed === 'codex' || trimmed === 'codex_cli') return 'codex';
   return fallback;

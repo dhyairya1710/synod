@@ -1,11 +1,14 @@
 import { app, BrowserWindow, ipcMain, safeStorage, dialog } from 'electron';
 import path from 'path';
-import fs from 'fs/promises';
-import { randomUUID } from 'node:crypto';
+import { installedAgents } from './agents';
+import { modelEndpoint } from './bossMemory';
+import { BossHost } from './boss';
+import { WorkspaceConfig } from './config';
+import { terminalDirectory, validArguments } from './validation';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as pty from 'node-pty';
 import { isAppDocument } from './rendererAccess';
-import type { SynodInitOptions, SynodRunOptions } from '../src/types';
+import type { SynodRunOptions } from '../src/types';
 import { SynodEngineManager } from './synodEngine';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,72 +24,54 @@ function trusted(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
     && event.senderFrame === event.sender.mainFrame && isAppDocument(event.senderFrame?.url, entryURL);
 }
 
+let generation = 0;
+let drain = Promise.resolve();
+const pending = new Set<Promise<unknown>>();
+
 function handle(channel: string, callback: Parameters<typeof ipcMain.handle>[1]) {
   ipcMain.handle(channel, (event, ...args) => {
     if (!trusted(event)) throw new Error('Untrusted IPC sender');
-    return callback(event, ...args);
+    if (!validArguments(channel,args)) throw Error('Invalid IPC arguments');
+    const source = generation;
+    const operation = drain.then(() => {
+      if (source !== generation || !trusted(event)) throw Error('Renderer reloaded');
+      return callback(event,...args);
+    });
+    if (channel.startsWith('synod:') || channel === 'save-config') {
+      pending.add(operation);
+      const remove = () => pending.delete(operation);
+      void operation.then(remove,remove);
+    }
+    return operation;
   });
 }
 
-function on(channel: string, callback: (event: Electron.IpcMainEvent, ...args: any[]) => void) {
+function on<T extends unknown[]>(channel: string, callback: (event: Electron.IpcMainEvent, ...args: T) => void) {
   ipcMain.on(channel, (event, ...args) => {
-    if (trusted(event)) callback(event, ...args);
+    if (trusted(event) && validArguments(channel, args)) callback(event, ...args as T);
   });
 }
 
-const getConfigPath = () => path.join(app.getPath('userData'), 'synod-config.json');
+let boss: BossHost | undefined;
+const bossHost=()=>boss??=new BossHost(path.join(app.getPath('userData'),'boss'));
+handle('synod:boss',(_,input)=>bossHost().request(input));
+handle('synod:boss-list',()=>bossHost().list());
+handle('synod:boss-stop',()=>boss?.stop());
 
-async function readConfig() {
-  try {
-    const data = await fs.readFile(getConfigPath(), 'utf-8');
-    const parsed = JSON.parse(data);
-    if (safeStorage.isEncryptionAvailable() && parsed.encrypted && parsed.data) {
-      try {
-        return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, 'base64')));
-      } catch (e) {
-        console.error('Failed to decrypt config. Backing up corrupted file.', e);
-        await fs.copyFile(getConfigPath(), getConfigPath() + '.bak').catch(() => {});
-        return {};
-      }
-    }
-    return parsed;
-  } catch {
-    return {};
-  }
+let config: WorkspaceConfig | undefined;
+function workspaceConfig() {
+  return config ??= new WorkspaceConfig(path.join(app.getPath('userData'),'synod-config.json'),safeStorage);
 }
-
-handle('get-config', async () => {
-  const config = await readConfig();
-  const safeConfig = { ...config };
-  for (const key of Object.keys(safeConfig)) {
-    if (key.endsWith('_key') && safeConfig[key]) {
-      safeConfig[key] = '***';
-    }
-  }
-  return safeConfig;
-});
-
-handle('save-config', async (_, config: any) => {
+handle('installed-agents', () => installedAgents());
+handle('model-origin', () => {
   try {
-    const oldConfig = await readConfig();
-    for (const key of Object.keys(config)) {
-      if (key.endsWith('_key') && config[key] === '***') {
-        config[key] = oldConfig[key];
-      }
-    }
-    let outData = JSON.stringify(config, null, 2);
-    if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(outData);
-      outData = JSON.stringify({ encrypted: true, data: encrypted.toString('base64') }, null, 2);
-    }
-    const tempPath = getConfigPath() + '.' + randomUUID() + '.tmp';
-    await fs.writeFile(tempPath, outData, {mode: 0o600, flag: 'wx'});
-    await fs.rename(tempPath, getConfigPath());
-    return true;
-  } catch (e) {
-    console.error('Failed to save config', e);
-    return false;
-  }
+    return modelEndpoint().origin;
+  } catch {return 'Invalid SYNOD_CHAT_URL';}
+});
+handle('get-config', () => workspaceConfig().read());
+handle('save-config', async (_, value: unknown) => {
+  await workspaceConfig().save(value);
+  return true;
 });
 
 handle('open-project-folder', async (event) => {
@@ -104,9 +89,27 @@ handle('open-project-folder', async (event) => {
 
 const terminals = new Map<string, pty.IPty>();
 
+// Native PTY callbacks must finish before Electron tears down the Node runtime.
+const stopping = new Map<pty.IPty, { done: Promise<void>; finish: () => void }>();
+
+function stopTerminal(id: string) {
+  const terminal = terminals.get(id);
+  if (!terminal) return;
+  terminals.delete(id);
+  let resolveExit!: () => void;
+  const done = new Promise<void>(resolve => { resolveExit = resolve; });
+  const finish = () => {
+    clearTimeout(timer);
+    stopping.delete(terminal);
+    resolveExit();
+  };
+  const timer = setTimeout(finish, 2000);
+  stopping.set(terminal, { done, finish });
+  try { terminal.kill(); } catch { finish(); }
+}
+
 function closeTerminals() {
-  for (const terminal of terminals.values()) terminal.kill();
-  terminals.clear();
+  for (const id of terminals.keys()) stopTerminal(id);
 }
 
 on('terminal-create', (event, id: string, cwd?: string) => {
@@ -114,23 +117,29 @@ on('terminal-create', (event, id: string, cwd?: string) => {
   const shell = process.env[process.platform === 'win32' ? 'COMSPEC' : 'SHELL'] ||
     (process.platform === 'win32' ? 'powershell.exe' : 'bash');
   const sender = event.sender;
+  const source = generation;
   const send = (data: string) => {
-    if (!sender.isDestroyed()) sender.send('terminal-on-data', id, data);
+    if (source === generation && !sender.isDestroyed()) sender.send('terminal-on-data', id, data);
   };
   try {
     const terminal = pty.spawn(shell, [], {
-      name: 'xterm-color', cols: 80, rows: 30, cwd: cwd || app.getPath('home'), env: process.env,
+      // Use node-pty's bundled ConPTY so closing a session needs no AttachConsole helper.
+      useConptyDll: process.platform === 'win32',
+      name: 'xterm-color', cols: 80, rows: 30, cwd: terminalDirectory(cwd), env: process.env,
     });
     terminals.set(id, terminal);
-    terminal.onData(send);
+    terminal.onData(data => { if (terminals.get(id) === terminal) send(data); });
     terminal.onExit(({exitCode}) => {
+      stopping.get(terminal)?.finish();
       if (terminals.get(id) !== terminal) return;
       terminals.delete(id);
       send(`\r\nShell exited (${exitCode}).\r\n`);
     });
   } catch (err) { send(`Could not start terminal: ${String(err)}\r\n`); }
 });
-on('terminal-write', (_, id: string, data: string) => terminals.get(id)?.write(data));
+on('terminal-write', (_, id: string, data: string) => {
+  try { terminals.get(id)?.write(data); } catch { /* already closed */ }
+});
 on('terminal-resize', (_, id: string, cols: number, rows: number) => {
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return;
   try {
@@ -141,9 +150,7 @@ on('terminal-resize', (_, id: string, cols: number, rows: number) => {
   }
 });
 on('terminal-kill', (_, id: string) => {
-  const terminal = terminals.get(id);
-  terminals.delete(id);
-  terminal?.kill();
+  stopTerminal(id);
 });
 
 handle('window-minimize', () => {
@@ -197,8 +204,9 @@ handle('synod:status', async (_, runId?: string) => {
   return getSynodEngine().getStatus(runId);
 });
 
-handle('synod:init', async (_, options: SynodInitOptions) => {
-  return getSynodEngine().initRun(options);
+// Keep historical runs readable without exposing an ungated task creation path.
+handle('synod:init', () => {
+  throw Error('Create new tasks through the Boss interview.');
 });
 
 handle('synod:approve', async (_, stepId: string, runId?: string) => {
@@ -209,16 +217,20 @@ handle('synod:fix', async (_, stepId: string, reason: string, runId?: string) =>
   return getSynodEngine().fixStep(stepId, reason, runId);
 });
 
+handle('synod:steer', (_, stepId:string, directive:string, runId?:string) =>
+  getSynodEngine().steerStep(stepId,directive,runId));
+
 handle('synod:start-run', (event, options: SynodRunOptions) => {
   const sender = event.sender;
+  const source = generation;
   return getSynodEngine().startRun(options, {
     onEvent: (streamId, engineEvent) => {
-      if (!sender.isDestroyed()) {
+      if (source === generation && !sender.isDestroyed()) {
         sender.send('synod:event', { streamId, event: engineEvent });
       }
     },
     onStreamEnd: (streamId, exitCode, error) => {
-      if (!sender.isDestroyed()) {
+      if (source === generation && !sender.isDestroyed()) {
         sender.send('synod:stream-end', { streamId, exitCode, error });
       }
     },
@@ -234,10 +246,11 @@ function createWindow() {
     width: 1440,
     height: 900,
     frame: false,
-    backgroundColor: '#090a0d',
+    backgroundColor: '#000000',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      sandbox: true,
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -252,8 +265,11 @@ function createWindow() {
     if (!isAppDocument(event.url, entryURL)) event.preventDefault();
   });
   const releaseRenderer = () => {
+    generation++;
+    boss?.stop();
     closeTerminals();
-    void synodEngineInstance?.cancelAll();
+    const closing = synodEngineInstance?.cancelAll();
+    drain = Promise.all([drain,closing,Promise.allSettled([...pending])]).then(() => {});
   };
   contents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument && isAppDocument(event.url, entryURL)) releaseRenderer();
@@ -264,21 +280,19 @@ function createWindow() {
     releaseRenderer();
   });
   void mainWindow.loadURL(entryURL).catch(err => console.error('Could not load workspace', err));
-  if (devURL) contents.openDevTools();
-}
 
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
+}
 
 app.whenReady().then(createWindow);
 
 let waitingToQuit = false;
 app.on('before-quit', event => {
-  if (!synodEngineInstance?.activeRunCount()) return;
+  if (!synodEngineInstance?.activeRunCount() && !terminals.size && !stopping.size) return;
   event.preventDefault();
   if (waitingToQuit) return;
   waitingToQuit = true;
-  void synodEngineInstance.cancelAll().then(() => {
+  closeTerminals();
+  void Promise.all([synodEngineInstance?.cancelAll(), ...Array.from(stopping.values(), t => t.done)]).then(() => {
     waitingToQuit = false;
     app.quit();
   });

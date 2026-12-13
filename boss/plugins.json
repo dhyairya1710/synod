@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "models": {
+    "triage_grill": "local",
+    "plan": "manual",
+    "build": "manual",
+    "verify": "manual",
+    "compactor": "local"
+  },
+  "roles": {
+    "TRIAGE": [],
+    "GRILL_ME": [],
+    "LOCK": [],
+    "WAIT_APPROVAL": [],
+    "PLAN": [
+      "workspace.read"
+    ],
+    "BUILD": [
+      "workspace.read",
+      "workspace.patch",
+      "checks.run"
+    ],
+    "VERIFY": [
+      "workspace.read",
+      "checks.run"
+    ],
+    "COMPACTOR": []
+  },
+  "plugins": {
+    "workspace.read": {
+      "enabled": true,
+      "schema_ref": "host://workspace.read/v1"
+    },
+    "workspace.patch": {
+      "enabled": true,
+      "schema_ref": "host://workspace.patch/v1"
+    },
+    "checks.run": {
+      "enabled": true,
+      "schema_ref": "host://checks.run/v1"
+    }
+  },
+  "skills": [
+    {
+      "id": "check-monochrome",
+      "description": "Audit monochrome interface changes for palette compliance, keyboard focus, reduced motion and efficient streaming updates.",
+      "stage": "VERIFY",
+      "trigger": "ui-changed",
+      "path": "skills/check-monochrome/SKILL.md"
+    }
+  ],
+  "context": {
+    "trigger": 0.7,
+    "target": 0.55,
+    "keep_turns": 2,
+    "max_inline_bytes": 4096,
+    "max_inline_lines": 40,
+    "max_error_lines": 5
+  }
+}

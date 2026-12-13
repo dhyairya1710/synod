@@ -1,29 +1,21 @@
+import { ActionButton, InputField, SelectField } from './Controls';
 import { useLayoutEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Folder, SlidersHorizontal, X } from 'lucide-react';
-import type {
-  SynodDefaultRunner,
-  SynodWorkspaceDefaults,
-} from '../utils/synodOrchestrator';
-import {
-  parseWorkspaceDefaults,
-  workspaceDefaultsToConfig,
-} from '../utils/synodOrchestrator';
+import { Folder, X } from 'lucide-react';
+import type { SynodDefaultRunner, SynodWorkspaceDefaults } from '../utils/synodOrchestrator';
+import { parseWorkspaceDefaults, workspaceDefaultsToConfig } from '../utils/synodOrchestrator';
 import './SettingsModal.css';
 
-/* Interaction Thesis: The Defaults dialog opens with a short upward reveal while
-   controls remain fixed on a dark floating island; closing or pressing Esc resolves cleanly. */
+/* Pointer-opened dialogs rise four pixels so the form reads as a separate surface.
+   Keyboard openings and focus restoration are immediate. The graph stays still. */
 interface SettingsModalProps {
   config: Record<string, string>;
-  updateConfig: (updates: Record<string, string>) => void;
+  updateConfig: (updates: Record<string, string>) => Promise<void>;
   onClose: () => void;
+  onSetup: () => void;
 }
 
-export function SettingsModal({
-  config,
-  updateConfig,
-  onClose,
-}: SettingsModalProps) {
+export function SettingsModal({ config, updateConfig, onClose, onSetup }: SettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const id = useId();
   const initialDefaults = parseWorkspaceDefaults(config);
@@ -37,7 +29,7 @@ export function SettingsModal({
     element?.showModal();
     return () => {
       element?.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
 
@@ -54,161 +46,125 @@ export function SettingsModal({
     }
   };
 
-  const handleSubmit = (event: FormEvent) => {
+  const [saving, setSaving] = useState(false);
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    updateConfig(workspaceDefaultsToConfig(draft));
-    onClose();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await updateConfig(workspaceDefaultsToConfig(draft));
+      onClose();
+    } catch (err) {
+      setBrowseError(String(err));
+      setSaving(false);
+    }
   };
 
   return (
     <dialog
+      closedby="any"
       ref={dialogRef}
       className="synod-dialog synod-settings-dialog"
       aria-labelledby={`${id}-title`}
-      onCancel={onClose}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+      onClose={(event) => {
+        if (!event.currentTarget.open) onClose();
       }}
     >
       <form onSubmit={handleSubmit}>
         <div className="dialog-heading">
           <div>
-            <span className="dialog-symbol">
-              <SlidersHorizontal size={20} aria-hidden="true" />
-            </span>
             <h2 id={`${id}-title`}>Workspace defaults</h2>
-            <p>Applied automatically when you start a new run.</p>
+            <p>Choose a folder here. Set Boss AI stage models in the composer.</p>
           </div>
-          <button
-            type="button"
-            className="synod-icon-button"
-            aria-label="Close defaults"
-            onClick={onClose}
-          >
+          <ActionButton type="button" className="synod-icon-button" aria-label="Close defaults" onClick={onClose}>
             <X size={18} />
-          </button>
+          </ActionButton>
         </div>
 
         <div className="settings-fields">
-          <div className="settings-field">
-            <label htmlFor={`${id}-repo`}>Default workspace path</label>
+          <div className="setting-row">
+            <label htmlFor={id + '-repo'}>
+              Workspace path<small>Folder for new tasks.</small>
+            </label>
             <div className="repo-input">
-              <input
-                id={`${id}-repo`}
+              <InputField
+                id={id + '-repo'}
+                spellCheck={false}
                 value={draft.defaultRepoPath}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultRepoPath: event.target.value,
-                  }))
-                }
                 placeholder="~/Desktop/synod"
+                onChange={(event) => setDraft({ ...draft, defaultRepoPath: event.target.value })}
               />
               {window.electronAPI && (
-                <button
+                <ActionButton
                   type="button"
                   className="synod-icon-button"
                   aria-label="Choose default workspace folder"
                   onClick={() => void handleBrowse()}
                 >
                   <Folder size={16} />
-                </button>
+                </ActionButton>
               )}
             </div>
           </div>
-
-          <div className="settings-agent-grid">
-            <label htmlFor={`${id}-planner`}>
-              Default Planner
-              <select
-                id={`${id}-planner`}
-                value={draft.defaultPlanRunner}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultPlanRunner: event.target.value as SynodDefaultRunner,
-                  }))
-                }
-              >
-                <option value="claude">Claude</option>
-                <option value="codex">Codex</option>
-              </select>
-            </label>
-
-            <label htmlFor={`${id}-implementer`}>
-              Default Implementer
-              <select
-                id={`${id}-implementer`}
-                value={draft.defaultImplementRunner}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultImplementRunner: event.target
-                      .value as SynodDefaultRunner,
-                  }))
-                }
-              >
-                <option value="claude">Claude</option>
-                <option value="codex">Codex</option>
-              </select>
-            </label>
-
-            <label htmlFor={`${id}-verifier`}>
-              Default Verifier
-              <select
-                id={`${id}-verifier`}
-                value={draft.defaultVerifyRunner}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultVerifyRunner: event.target
-                      .value as SynodDefaultRunner,
-                  }))
-                }
-              >
-                <option value="claude">Claude</option>
-                <option value="codex">Codex</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="settings-options-grid">
-            <label htmlFor={`${id}-concurrency`}>
-              Default concurrency
-              <select
-                id={`${id}-concurrency`}
+          <details>
+            <summary>Legacy engine preferences</summary>
+            {(
+              [
+                ['defaultPlanRunner', 'Planner', 'Defines the implementation plan.'],
+                ['defaultImplementRunner', 'Implementer', 'Makes changes in the workspace.'],
+                ['defaultVerifyRunner', 'Verifier', 'Reviews the completed changes.'],
+              ] as const
+            ).map(([key, label, help]) => (
+              <div key={key} className="setting-row">
+                <label htmlFor={id + key}>
+                  {label}
+                  <small>{help}</small>
+                </label>
+                <SelectField
+                  id={id + key}
+                  value={draft[key]}
+                  onChange={(event) =>
+                    setDraft({ ...draft, [key]: event.target.value as SynodDefaultRunner })
+                  }
+                >
+                  <option value="claude">Claude</option>
+                  <option value="codex">Codex</option>
+                  <option value="clipboard">Browser clipboard</option>
+                </SelectField>
+              </div>
+            ))}
+            <div className="setting-row">
+              <label htmlFor={id + '-concurrency'}>
+                Concurrency<small>Maximum agents running in parallel.</small>
+              </label>
+              <SelectField
+                id={id + '-concurrency'}
                 value={draft.defaultMaxConcurrency}
                 onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultMaxConcurrency: Number(event.target.value),
-                  }))
+                  setDraft({ ...draft, defaultMaxConcurrency: Number(event.target.value) })
                 }
               >
-                <option value={1}>1 agent</option>
-                <option value={2}>2 agents</option>
-                <option value={3}>3 agents</option>
-                <option value={4}>4 agents</option>
-              </select>
-            </label>
-
-            <label htmlFor={`${id}-verify-cmd`}>
-              Default verify command
-              <input
-                id={`${id}-verify-cmd`}
+                {[1, 2, 3, 4].map((count) => (
+                  <option key={count} value={count}>
+                    {count} {count === 1 ? 'agent' : 'agents'}
+                  </option>
+                ))}
+              </SelectField>
+            </div>
+            <div className="setting-row">
+              <label htmlFor={id + '-verify'}>
+                Verification command<small>Optional shell check before approval.</small>
+              </label>
+              <InputField
+                id={id + '-verify'}
                 className="settings-mono-input"
+                spellCheck={false}
                 value={draft.defaultVerifyCommand}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    defaultVerifyCommand: event.target.value,
-                  }))
-                }
-                placeholder="npx tsc --noEmit && npx vitest run"
+                onChange={(event) => setDraft({ ...draft, defaultVerifyCommand: event.target.value })}
+                placeholder="npm test"
               />
-            </label>
-          </div>
-
+            </div>
+          </details>
           {browseError && (
             <p className="dialog-error" role="alert">
               {browseError}
@@ -217,12 +173,32 @@ export function SettingsModal({
         </div>
 
         <div className="settings-dialog-footer">
-          <button type="button" className="synod-button" onClick={onClose}>
+          <ActionButton
+            type="button"
+            className="synod-button replay-setup"
+            disabled={saving}
+            onClick={async () => {
+              setBrowseError('');
+              try {
+                if (JSON.stringify(draft) !== JSON.stringify(initialDefaults)) {
+                  setSaving(true);
+                  await updateConfig(workspaceDefaultsToConfig(draft));
+                }
+                onSetup();
+              } catch (err) {
+                setBrowseError(String(err));
+                setSaving(false);
+              }
+            }}
+          >
+            {JSON.stringify(draft) !== JSON.stringify(initialDefaults) ? 'Save & open setup' : 'Open setup'}
+          </ActionButton>
+          <ActionButton type="button" className="synod-button" onClick={onClose}>
             Cancel
-          </button>
-          <button type="submit" className="synod-button synod-primary">
+          </ActionButton>
+          <ActionButton type="submit" disabled={saving} className="synod-button synod-primary">
             Save defaults
-          </button>
+          </ActionButton>
         </div>
       </form>
     </dialog>

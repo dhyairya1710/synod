@@ -203,6 +203,10 @@ describe('synodOrchestrator helpers', () => {
     );
   });
 
+  it('runs no shell command in an unconfigured repository', () => {
+    expect(parseWorkspaceDefaults({}).defaultVerifyCommand).toBe('');
+  });
+
   it('parses and serializes workspace defaults with safe fallbacks and clamping', () => {
     expect(parseWorkspaceDefaults({})).toEqual(DEFAULT_WORKSPACE_DEFAULTS);
 
@@ -276,4 +280,12 @@ it('keeps log chunks out of graph state and displays the latest completed attemp
   const finished = applyEngineEventToRun(run, { ...base, type: 'step_finished',
     status: { state: 'needs_approval' }, revision: 2, retries: 1, output_preview: 'current attempt' });
   expect(finished?.steps[0].last_output).toBe('current attempt');
+});
+
+it('persists clipboard defaults and rejects a retry with unmet dependencies', () => {
+  expect(parseWorkspaceDefaults({default_plan_runner:'clipboard'}).defaultPlanRunner).toBe('clipboard');
+  const run = makeRun();
+  const step = {...run.steps[1],status:{state:'stale' as const}, depends_on:[run.steps[0].id]};
+  run.steps[0].status = {state:'ready'};
+  expect(getActionAvailability(run, step, false).canFixSelectedStep).toBe(false);
 });
