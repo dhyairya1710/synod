@@ -1,3 +1,4 @@
+use crate::Handoff;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -11,8 +12,8 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
 
-pub type Result<T> = std::result::Result<T, RunnerError>;
-pub type ChunkCallback<'a> = &'a mut dyn FnMut(StreamKind, &str);
+pub(crate) type Result<T> = std::result::Result<T, RunnerError>;
+pub(crate) type ChunkCallback<'a> = &'a mut dyn FnMut(StreamKind, &str);
 
 #[derive(Debug, Error)]
 pub enum RunnerError {
@@ -46,7 +47,7 @@ pub enum RunnerError {
 
 /// Captured repository state before a write-capable step executes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitSnapshot {
+pub(crate) struct GitSnapshot {
     pub is_git_repo: bool,
     pub head_commit: Option<String>,
     pub stash_commit: Option<String>,
@@ -60,7 +61,7 @@ pub struct GitSnapshot {
 
 /// Result of a deterministic shell verification command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShellCheckResult {
+pub(crate) struct ShellCheckResult {
     pub command: String,
     pub exit_code: i32,
     pub stdout: String,
@@ -90,7 +91,7 @@ impl ShellCheckResult {
 
 /// Output returned by a Codex CLI or Manual Handoff turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerOutput {
+pub(crate) struct RunnerOutput {
     pub text: String,
     pub session_id: Option<String>,
     pub raw_events: Vec<String>,
@@ -98,7 +99,7 @@ pub struct RunnerOutput {
 
 /// Configuration for invoking the Codex CLI binary.
 #[derive(Debug, Clone)]
-pub struct CodexConfig {
+pub(crate) struct CodexConfig {
     pub binary: PathBuf,
 }
 
@@ -113,7 +114,7 @@ impl Default for CodexConfig {
 
 /// Configuration for invoking the Claude Code CLI binary.
 #[derive(Debug, Clone)]
-pub struct ClaudeConfig {
+pub(crate) struct ClaudeConfig {
     pub binary: PathBuf,
 }
 
@@ -171,7 +172,7 @@ fn working_index(repo: &Path, index: &Path, paths: &[String]) -> Result<String> 
     Ok(staged.trim().to_owned())
 }
 
-pub fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSnapshot> {
+pub(crate) fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSnapshot> {
     let mut snap = GitSnapshot {
         is_git_repo: is_git_repo(repo)?, head_commit: None, stash_commit: None,
         ref_name: None, pre_existing_untracked: Vec::new(), work_tree: None, index_tree: None,
@@ -192,8 +193,14 @@ pub fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSn
     Ok(snap)
 }
 
-pub fn capture_git_diff(repo: &Path, snapshot: Option<&GitSnapshot>, database: Option<&Path>) -> Result<String> {
-    if !is_git_repo(repo)? { return Ok(String::new()); }
+pub(crate) fn capture_git_diff(
+    repo: &Path,
+    snapshot: Option<&GitSnapshot>,
+    database: Option<&Path>,
+) -> Result<String> {
+    if !is_git_repo(repo)? {
+        return Ok(String::new());
+    }
     let tmp = tempfile::tempdir()?;
     let index = tmp.path().join("index");
     let paths = workspace_paths(repo, database)?;
@@ -208,7 +215,11 @@ pub fn capture_git_diff(repo: &Path, snapshot: Option<&GitSnapshot>, database: O
 }
 
 /// Rolls the repository back to a previously captured `GitSnapshot`.
-pub fn rollback_git_snapshot(repo_path: &Path, snapshot: &GitSnapshot, database: Option<&Path>) -> Result<()> {
+pub(crate) fn rollback_git_snapshot(
+    repo_path: &Path,
+    snapshot: &GitSnapshot,
+    database: Option<&Path>,
+) -> Result<()> {
     if !snapshot.is_git_repo {
         return Ok(());
     }
@@ -328,7 +339,7 @@ fn spawn_and_stream(
 }
 
 /// Runs a deterministic shell verification command inside `repo_path`.
-pub fn run_shell_verify(
+pub(crate) fn run_shell_verify(
     repo_path: &Path,
     command: &str,
     on_chunk: Option<ChunkCallback<'_>>,
@@ -363,7 +374,7 @@ fn codex_sandbox_mode(role: &RoleKind) -> &'static str {
 
 /// Builds CLI arguments for `codex exec` / `codex exec resume`, ensuring
 /// resumed sessions preserve the role's sandbox permissions.
-pub fn build_codex_args(
+fn build_codex_args(
     repo_path: &Path,
     role: &RoleKind,
     model: Option<&str>,
@@ -410,7 +421,7 @@ pub fn build_codex_args(
 }
 
 /// Executes a turn via `codex exec` or `codex exec resume` with role-appropriate sandboxing.
-pub fn run_codex_turn(
+pub(crate) fn run_codex_turn(
     config: &CodexConfig,
     repo_path: &Path,
     role: &RoleKind,
@@ -458,7 +469,7 @@ pub fn run_codex_turn(
 /// Builds non-interactive CLI arguments for `claude -p`, enforcing role-appropriate
 /// read-only vs. workspace-write permissions across both fresh and resumed sessions
 /// without ever hanging on interactive prompts.
-pub fn build_claude_args(
+fn build_claude_args(
     role: &RoleKind,
     model: Option<&str>,
     session_id: Option<&str>,
@@ -503,7 +514,7 @@ pub fn build_claude_args(
 }
 
 /// Executes a turn via `claude -p` (`json` or `stream-json --verbose`) with role-appropriate permission modes.
-pub fn run_claude_turn(
+pub(crate) fn run_claude_turn(
     config: &ClaudeConfig,
     repo_path: &Path,
     role: &RoleKind,
@@ -545,21 +556,12 @@ pub fn run_claude_turn(
 }
 
 /// Runs a Manual Handoff turn (paste-back from Antigravity / browser model, or from a file).
-pub fn run_manual_handoff(
+pub(crate) fn run_manual_handoff(
     step: &StepNode,
     prompt: &str,
-    handoff_file: Option<&Path>,
-    inline_response: Option<&str>,
+    handoff: Handoff<'_>,
 ) -> Result<RunnerOutput> {
-    if let Some(resp) = inline_response {
-        return Ok(RunnerOutput {
-            text: resp.trim().to_string(),
-            session_id: step.session_id.clone(),
-            raw_events: Vec::new(),
-        });
-    }
-
-    if let Some(path) = handoff_file {
+    if let Handoff::File(path) = handoff {
         let text = fs::read_to_string(path)?;
         if text.trim().is_empty() {
             return Err(RunnerError::ManualHandoffAborted(format!(
@@ -574,36 +576,12 @@ pub fn run_manual_handoff(
         });
     }
 
-    eprintln!("\n========== SYNOD MANUAL HANDOFF: `{}` ({}) ==========", step.id, step.role);
-    eprintln!("{prompt}");
-    eprintln!("========== END PROMPT ==========");
-    eprintln!("Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):");
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = (|| -> io::Result<Vec<String>> {
-            let stdin = io::stdin();
-            let mut lines = Vec::new();
-            for line in stdin.lock().lines() {
-                let line = line?;
-                if line.trim() == "<<<END_SYNOD>>>" {
-                    break;
-                }
-                lines.push(line);
-            }
-            Ok(lines)
-        })();
-        let _ = tx.send(result);
-    });
-    let lines = loop {
-        crate::process::check_cancelled()?;
-        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok(result) => break result?,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return Err(RunnerError::ManualHandoffAborted("stdin reader exited".into())),
-        }
+    let Handoff::Interactive(ui) = handoff else {
+        return Err(RunnerError::ManualHandoffAborted(
+            "interactive handoff disabled".into(),
+        ));
     };
-    let text = lines.join("\n").trim().to_string();
+    let text = ui.manual(step, prompt)?.trim().to_string();
     if text.is_empty() {
         return Err(RunnerError::ManualHandoffAborted(
             "no response text provided".into(),
@@ -618,24 +596,13 @@ pub fn run_manual_handoff(
 }
 
 /// Executes a Smart Clipboard Handoff turn for a `BrowserHandoff` step.
-pub fn run_browser_handoff(
+pub(crate) fn run_browser_handoff(
     step: &StepNode,
     prompt: &str,
-    handoff_file: Option<&Path>,
-    on_chunk: Option<ChunkCallback<'_>>,
-) -> Result<RunnerOutput> {
-    run_browser_handoff_with_cancel(step, prompt, handoff_file, on_chunk, Some(&crate::process::CANCELLED))
-}
-
-/// Executes a Smart Clipboard Handoff turn with optional cancellation flag.
-pub fn run_browser_handoff_with_cancel(
-    step: &StepNode,
-    prompt: &str,
-    handoff_file: Option<&Path>,
+    handoff: Handoff<'_>,
     mut on_chunk: Option<ChunkCallback<'_>>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<RunnerOutput> {
-    if let Some(path) = handoff_file {
+    if let Handoff::File(path) = handoff {
         let raw = fs::read_to_string(path)?;
         let outgoing = crate::clipboard::format_browser_handoff_prompt(step, prompt);
         let body = crate::clipboard::parse_clipboard_reply(&step.id, &outgoing, &raw)
@@ -657,6 +624,11 @@ pub fn run_browser_handoff_with_cancel(
     }
 
     let outgoing = crate::clipboard::format_browser_handoff_prompt(step, prompt);
+    let Handoff::Interactive(ui) = handoff else {
+        return Err(RunnerError::BrowserHandoffFailed(
+            "interactive handoff disabled".into(),
+        ));
+    };
     crate::clipboard::write_clipboard(&outgoing)?;
     crate::clipboard::notify_desktop(&format!(
         "Prompt for `{}` ({}) copied to clipboard. Paste into AI and copy reply starting with SYNOD_REPLY:{}",
@@ -670,7 +642,7 @@ pub fn run_browser_handoff_with_cancel(
     if let Some(cb) = on_chunk.as_deref_mut() {
         cb(StreamKind::Stdout, &waiting_msg);
     } else {
-        eprintln!("{waiting_msg}");
+        ui.waiting(&waiting_msg);
     }
 
     let timeout = crate::clipboard::clipboard_timeout();
@@ -679,7 +651,7 @@ pub fn run_browser_handoff_with_cancel(
         &outgoing,
         crate::clipboard::DEFAULT_POLL_INTERVAL,
         timeout,
-        cancel,
+        Some(&crate::process::CANCELLED),
         crate::clipboard::read_clipboard,
     )
     .map_err(|err| match err {
@@ -689,11 +661,9 @@ pub fn run_browser_handoff_with_cancel(
         } => RunnerError::BrowserHandoffFailed(format!(
             "timed out after {timeout_secs}s waiting for `SYNOD_REPLY:{step_id}`"
         )),
-        crate::clipboard::PollError::Cancelled { step_id } => {
-            RunnerError::BrowserHandoffFailed(format!(
-                "cancelled while waiting for `SYNOD_REPLY:{step_id}`"
-            ))
-        }
+        crate::clipboard::PollError::Cancelled { step_id } => RunnerError::BrowserHandoffFailed(
+            format!("cancelled while waiting for `SYNOD_REPLY:{step_id}`"),
+        ),
         crate::clipboard::PollError::Io(msg) => RunnerError::BrowserHandoffFailed(msg),
     })?;
 
@@ -710,14 +680,14 @@ pub fn run_browser_handoff_with_cancel(
 
 /// Structured outcome parsed from a Verifier bot's response.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VerifierVerdict {
+pub(crate) enum VerifierVerdict {
     Approve,
     Reject(Option<String>),
 }
 
 /// Parses `VERDICT: APPROVE` / `PASS` vs `VERDICT: REJECT <reason>` / `FAIL <reason>`
 /// (case-insensitive line match, preferring the final verdict line in the response).
-pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
+pub(crate) fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
     let invalid = || VerifierVerdict::Reject(Some("Missing or invalid verifier verdict".into()));
     let mut lines = text.trim_end().lines().rev();
     let clean = |line: &str| line.trim().trim_start_matches(['•', '✅', '-', '*', '`', ' '])
@@ -743,7 +713,7 @@ pub fn parse_verifier_verdict_detail(text: &str) -> VerifierVerdict {
 }
 
 /// Parses a Verifier bot's textual verdict (`VERDICT: PASS`/`APPROVE` vs `VERDICT: FAIL`/`REJECT`).
-pub fn parse_verifier_verdict(text: &str) -> bool {
+pub(crate) fn parse_verifier_verdict(text: &str) -> bool {
     matches!(parse_verifier_verdict_detail(text), VerifierVerdict::Approve)
 }
 
@@ -855,7 +825,7 @@ fn extract_claude_fields(
 /// Parses Claude Code `--output-format json` or `stream-json` stdout into
 /// `(session_id, text, raw_events, is_error)`, falling back cleanly to plain stdout
 /// when output is not structured JSON.
-pub fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<String>, bool) {
+fn parse_claude_json(stdout: &str) -> (Option<String>, Option<String>, Vec<String>, bool) {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return (None, None, Vec::new(), false);
@@ -1118,7 +1088,7 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
             synod_core::RunnerKind::ManualHandoff,
             "Verify",
         );
-        let out = run_manual_handoff(&step, "prompt", Some(&resp_path), None).unwrap();
+        let out = run_manual_handoff(&step, "prompt", Handoff::File(&resp_path)).unwrap();
         assert!(!parse_verifier_verdict(&out.text));
     }
 

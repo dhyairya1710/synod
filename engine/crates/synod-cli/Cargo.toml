@@ -3,21 +3,21 @@ name = "synod-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Thin CLI runner and Codex CLI / Manual handoff adapters for SYNOD"
+description = "Command-line interface for the SYNOD workflow runtime"
 
 [[bin]]
 name = "synod"
 path = "src/main.rs"
 
 [dependencies]
-chrono.workspace = true
 clap.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 synod-core = { path = "../synod-core" }
+synod-runtime = { path = "../synod-runtime" }
+
+[dev-dependencies]
+chrono.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
-uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true

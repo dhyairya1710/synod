@@ -5,20 +5,11 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub static CANCELLED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(unix)]
-pub fn install_signal_handlers() -> io::Result<()> {
-    extern "C" fn cancel(_: libc::c_int) {
-        CANCELLED.store(true, Ordering::Relaxed);
-    }
-    for sig in [libc::SIGINT, libc::SIGTERM] {
-        // The handler only stores a lock-free atomic flag.
-        if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
+/// Request cancellation for the whole process. The CLI calls this from its Unix signal handler.
+pub fn request_cancellation() {
+    CANCELLED.store(true, Ordering::Relaxed);
 }
 
 pub fn check_cancelled() -> io::Result<()> {
@@ -28,7 +19,7 @@ pub fn check_cancelled() -> io::Result<()> {
     Ok(())
 }
 
-pub fn spawn(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
     check_cancelled()?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -139,7 +130,11 @@ fn stop_group(child: &mut Child) -> io::Result<()> {
     Ok(())
 }
 
-pub fn wait(child: &mut Child, timeout: Option<Duration>, keep_owner: bool) -> io::Result<ExitStatus> {
+pub(crate) fn wait(
+    child: &mut Child,
+    timeout: Option<Duration>,
+    keep_owner: bool,
+) -> io::Result<ExitStatus> {
     let start = Instant::now();
     loop {
         if let Err(err) = check_cancelled().and_then(|()| {
@@ -161,7 +156,7 @@ pub fn wait(child: &mut Child, timeout: Option<Duration>, keep_owner: bool) -> i
     }
 }
 
-pub fn output(command: &mut Command) -> io::Result<Output> {
+pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
     fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         pipe.read_to_end(&mut bytes)?;

@@ -1,0 +1,17 @@
+[package]
+name = "synod-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Synchronous workflow execution, providers and run ownership for SYNOD"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+synod-core = { path = "../synod-core" }
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

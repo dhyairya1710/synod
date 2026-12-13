@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/synod-core",
+    "crates/synod-runtime",
     "crates/synod-cli",
 ]
 
@@ -13,6 +14,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive"] }
+libc = "0.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

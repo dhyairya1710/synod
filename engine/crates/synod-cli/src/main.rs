@@ -1,22 +1,14 @@
-mod clipboard;
-mod runner;
-mod process;
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use synod_core::{
-    BotTurn, EngineEvent, RoleKind, RunSummary, RunnerKind, SqliteStore, StepNode, StepStatus,
-    StreamKind, SynodError, VerifierReport, WorkflowEngine, WorkflowRun, parse_dag_json,
-    select_ready_batch,
+    EngineEvent, RoleKind, RunSummary, RunnerKind, SqliteStore, StepNode, StepStatus,
+    WorkflowEngine, WorkflowRun, parse_dag_json,
 };
-
-use crate::runner::{
-    ChunkCallback, ClaudeConfig, CodexConfig, GitSnapshot, VerifierVerdict, capture_git_diff,
-    create_git_snapshot, parse_verifier_verdict, parse_verifier_verdict_detail,
-    rollback_git_snapshot, run_browser_handoff, run_claude_turn, run_codex_turn,
-    run_manual_handoff, run_shell_verify,
+use synod_runtime::{
+    EventSink, ExecutionOptions, Handoff, Interaction, RunnerError, list_runs, lock_target_run,
+    read_target_run,
 };
 
 fn default_db_path() -> PathBuf {
@@ -347,11 +339,11 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Recover { run_id, json } => {
-            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
+            let locked = lock_target_run(&mut store, run_id.as_deref())?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&run)?);
+                println!("{}", serde_json::to_string_pretty(locked.run())?);
             } else {
-                print_status(&run);
+                print_status(locked.run());
             }
         }
 
@@ -403,14 +395,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Runs { limit, json } => {
-            if limit > 0 {
-                for id in store.running_run_ids()? {
-                    if let Some(_lock) = try_run_lock(&store, &id)? {
-                        recover_locked(&mut store, &id)?;
-                    }
-                }
-            }
-            let runs = store.list_runs(limit)?;
+            let runs = list_runs(&mut store, limit)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&runs)?);
             } else {
@@ -459,77 +444,34 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             stream_json,
         } => {
             #[cfg(unix)]
-            process::install_signal_handlers()?;
-            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
-            let mut engine = WorkflowEngine::from_existing(run)?;
+            install_signal_handlers()?;
+            let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
             let handoff_file = handoff_file.as_deref().map(expand_path).transpose()?;
-            let mut executed_step_ids = Vec::new();
             let sink = stream_json.then(NdjsonSink::stdout);
-            let turn_limit = if auto { max_turns } else { 1 };
-
-            for _turn in 0..turn_limit {
-                process::check_cancelled()?;
-                let batch = if let Some(ref specific) = step {
-                    vec![specific.clone()]
-                } else {
-                    let selected = select_ready_batch(engine.run());
-                    if selected.is_empty() {
-                        break;
-                    }
-                    selected
-                };
-
-                let batch_result = execute_batch(
-                    &mut store,
-                    &mut engine,
-                    &batch,
-                    directive.as_deref(),
-                    handoff_file.as_deref(),
-                    sink.as_ref(),
-                );
-                let batch_done = match batch_result {
-                    Ok(done) => done,
-                    Err(error) => {
-                        // A fallible state transition may have aborted after the Running commit.
-                        // Never save a partially applied in-memory batch.
-                        recover_locked(&mut store, &engine.run().id)?;
-                        return Err(error);
-                    }
-                };
-
-                for id in &batch_done {
-                    if !executed_step_ids.contains(id) {
-                        executed_step_ids.push(id.clone());
-                    }
-                }
-
-                if !auto || step.is_some() {
-                    break;
-                }
-
-                let continue_auto = advance_auto_turn(&mut engine, &batch_done, sink.as_ref())?;
-                store.save_run(engine.run())?;
-
-                if !continue_auto || engine.is_complete() || engine.has_blocked() {
-                    break;
-                }
-            }
-
-            let incomplete = auto && step.is_none() && !engine.is_complete();
-            let final_run = engine.into_run();
+            let result = locked.execute(
+                ExecutionOptions {
+                    step: step.as_deref(),
+                    directive: directive.as_deref(),
+                    handoff: handoff_file
+                        .as_deref()
+                        .map_or(Handoff::Interactive(&Terminal), Handoff::File),
+                    auto_turns: auto.then_some(max_turns),
+                },
+                sink.as_ref().map(|sink| sink as &dyn EventSink),
+            )?;
             if stream_json {
                 // Events already streamed line-by-line as NDJSON.
             } else if json {
-                println!("{}", serde_json::to_string_pretty(&final_run)?);
+                println!("{}", serde_json::to_string_pretty(result.run)?);
             } else {
-                for id in &executed_step_ids {
-                    if let Some(s) = final_run.step(id) {
+                for id in &result.executed_step_ids {
+                    if let Some(s) = result.run.step(id) {
                         print_step_output(s);
                     }
                 }
-                print_status(&final_run);
+                print_status(result.run);
             }
-            if incomplete {
+            if result.incomplete {
                 return Err("automatic execution stopped before completion; inspect status and retry budget".into());
             }
         }
@@ -543,17 +485,15 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, target_run) = lock_target_run(&mut store, run.as_deref())?;
-            let mut engine = WorkflowEngine::from_existing(target_run)?;
-            engine.approve_step(&target_step_id)?;
-            let updated = engine.into_run();
-            store.save_run(&updated)?;
+            let mut locked = lock_target_run(&mut store, run.as_deref())?;
+            locked.approve(&target_step_id)?;
+            let updated = locked.run();
 
             if json {
-                println!("{}", serde_json::to_string_pretty(&updated)?);
+                println!("{}", serde_json::to_string_pretty(updated)?);
             } else {
                 println!("Approved step `{target_step_id}`; downstream steps promoted if ready.");
-                print_status(&updated);
+                print_status(updated);
             }
         }
 
@@ -567,26 +507,24 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
-            let mut engine = WorkflowEngine::from_existing(run)?;
-            let res = engine.request_bug_fix(&target_step_id, &reason);
-            let updated = engine.into_run();
-            store.save_run(&updated)?;
+            let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
+            let res = locked.fix(&target_step_id, &reason)?;
+            let updated = locked.run();
 
             match res {
                 Ok(attempt) => {
                     if json {
-                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                        println!("{}", serde_json::to_string_pretty(updated)?);
                     } else {
                         println!(
                             "Queued in-place bug fix for `{target_step_id}` (retry {attempt}); downstream steps marked stale."
                         );
-                        print_status(&updated);
+                        print_status(updated);
                     }
                 }
                 Err(err) => {
                     if json {
-                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                        println!("{}", serde_json::to_string_pretty(updated)?);
                     }
                     return Err(Box::new(err));
                 }
@@ -603,19 +541,17 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
-            let mut engine = WorkflowEngine::from_existing(run)?;
-            let rev = engine.steer_step(&target_step_id, &directive)?;
-            let updated = engine.into_run();
-            store.save_run(&updated)?;
+            let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
+            let rev = locked.steer(&target_step_id, &directive)?;
+            let updated = locked.run();
 
             if json {
-                println!("{}", serde_json::to_string_pretty(&updated)?);
+                println!("{}", serde_json::to_string_pretty(updated)?);
             } else {
                 println!(
                     "Steered `{target_step_id}` to revision {rev}; downstream steps marked stale. Run `synod run --step {target_step_id}` next."
                 );
-                print_status(&updated);
+                print_status(updated);
             }
         }
 
@@ -627,26 +563,15 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_step_id = step
                 .or(step_id)
                 .ok_or("step ID is required (--step <STEP_ID> or positional argument)")?;
-            let (_lock, run) = lock_target_run(&mut store, run_id.as_deref())?;
-            let step_node = run
-                .step(&target_step_id)
-                .ok_or_else(|| format!("step '{target_step_id}' not found"))?;
-            let snap_json = step_node
-                .last_snapshot
-                .as_deref()
-                .ok_or_else(|| format!("step '{target_step_id}' has no recorded git snapshot"))?;
-            let snapshot: GitSnapshot = serde_json::from_str(snap_json)?;
-            let repo_path = run.repo_path.clone();
-            let mut engine = WorkflowEngine::from_existing(run)?;
-            engine.rollback_step(&target_step_id)?;
-            rollback_git_snapshot(Path::new(&repo_path), &snapshot, Some(store.path()))?;
-            let updated = engine.into_run();
-            store.save_run(&updated)?;
+            let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
+            locked.rollback(&target_step_id)?;
+            let updated = locked.run();
+            let repo_path = &updated.repo_path;
             println!(
                 "Rolled back '{}' to snapshot captured before step `{}`; reset `{}` to Ready.",
                 repo_path, target_step_id, target_step_id
             );
-            print_status(&updated);
+            print_status(updated);
         }
     }
 
@@ -663,7 +588,9 @@ impl NdjsonSink {
             writer: std::sync::Mutex::new(Box::new(std::io::stdout())),
         }
     }
+}
 
+impl EventSink for NdjsonSink {
     fn emit(&self, event: &EngineEvent) {
         if let Ok(line) = serde_json::to_string(event)
             && let Ok(mut guard) = self.writer.lock()
@@ -675,647 +602,70 @@ impl NdjsonSink {
     }
 }
 
-struct PreparedStep {
-    run_id: String,
-    step: StepNode,
-    repo_path: PathBuf,
-    database: PathBuf,
-    effective_model: Option<String>,
-    effective_directive: Option<String>,
-    prompt: String,
-    snapshot: Option<GitSnapshot>,
-    snapshot_json: Option<String>,
-    turn_index: u32,
-}
+struct Terminal;
 
-enum WorkerOutcome {
-    Verifier {
-        step_id: String,
-        turn_index: u32,
-        step: StepNode,
-        effective_model: Option<String>,
-        effective_directive: Option<String>,
-        prompt: String,
-        snapshot_json: Option<String>,
-        live_diff: String,
-        report: VerifierReport,
-        runner_out: runner::RunnerOutput,
-    },
-    Worker {
-        step_id: String,
-        turn_index: u32,
-        step: StepNode,
-        effective_model: Option<String>,
-        effective_directive: Option<String>,
-        prompt: String,
-        snapshot_json: Option<String>,
-        diff: Option<String>,
-        shell_check: Option<ShellCheckResult>,
-        runner_out: runner::RunnerOutput,
-    },
-}
+impl Interaction for Terminal {
+    fn manual(&self, step: &StepNode, prompt: &str) -> Result<String, RunnerError> {
+        use std::io::{self, BufRead};
+        eprintln!(
+            "\n========== SYNOD MANUAL HANDOFF: `{}` ({}) ==========",
+            step.id, step.role
+        );
+        eprintln!("{prompt}");
+        eprintln!("========== END PROMPT ==========");
+        eprintln!(
+            "Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):"
+        );
 
-fn run_prepared_step(
-    mut prep: PreparedStep,
-    handoff_file: Option<&Path>,
-    sink: Option<&NdjsonSink>,
-) -> Result<WorkerOutcome, Box<dyn std::error::Error + Send + Sync>> {
-    let run_id = prep.run_id.clone();
-    let step_id = prep.step.id.clone();
-
-    if prep.step.role == RoleKind::Verifier {
-        let shell_check = if let Some(cmd) = &prep.step.verify_command {
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::verify_shell_started(&run_id, &step_id, cmd));
-            }
-            let mut shell_chunk = |stream: StreamKind, text: &str| {
-                if let Some(s) = sink {
-                    s.emit(&EngineEvent::runner_chunk(&run_id, &step_id, stream, text));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> io::Result<Vec<String>> {
+                let stdin = io::stdin();
+                let mut lines = Vec::new();
+                for line in stdin.lock().lines() {
+                    let line = line?;
+                    if line.trim() == "<<<END_SYNOD>>>" {
+                        break;
+                    }
+                    lines.push(line);
                 }
-            };
-            let check = run_shell_verify(
-                &prep.repo_path,
-                cmd,
-                sink.map(|_| &mut shell_chunk as ChunkCallback<'_>),
-            )?;
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::verify_shell_finished(
-                    &run_id,
-                    &step_id,
-                    &check.command,
-                    check.exit_code,
-                    check.combined_log(),
-                ));
-            }
-            Some(check)
-        } else {
-            None
-        };
-
-        let live_diff = capture_git_diff(&prep.repo_path, None, Some(&prep.database))?;
-        if !live_diff.trim().is_empty() && !prep.prompt.contains("```diff") {
-            prep.prompt.push_str(&format!(
-                "\n\n## Verbatim Live Working Tree Diff\n```diff\n{}\n```",
-                live_diff.trim_end()
-            ));
-        }
-
-        if let Some(ref check) = shell_check {
-            prep.prompt.push_str(&format!(
-                "\n\n## Deterministic Shell Check\n- Command: `{}`\n- Exit Code: {}\n- Duration: {} ms\n```\n{}\n```",
-                check.command,
-                check.exit_code,
-                check.duration_ms,
-                check.combined_log().trim_end()
-            ));
-        }
-
-        if prep.step.runner != RunnerKind::BrowserHandoff {
-            prep.prompt.push_str(
-                "\n\n## Verifier Output Format\nInspect the diff and shell output above. End your response with `VERDICT: PASS` or `VERDICT: FAIL`.",
-            );
-        }
-
-        let mut runner_chunk = |stream: StreamKind, text: &str| {
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::runner_chunk(&run_id, &step_id, stream, text));
-            }
-        };
-        let runner_out = invoke_runner(
-            &prep.step,
-            &prep.repo_path,
-            prep.effective_model.as_deref(),
-            &prep.prompt,
-            handoff_file,
-            sink.map(|_| &mut runner_chunk as ChunkCallback<'_>),
-        )?;
-
-        let report = VerifierReport {
-            command: prep.step.verify_command.clone(),
-            exit_code: shell_check.as_ref().map(|c| c.exit_code),
-            log: shell_check
-                .as_ref()
-                .map(ShellCheckResult::combined_log)
-                .unwrap_or_default(),
-            llm_verdict_passed: parse_verifier_verdict(&runner_out.text),
-            notes: runner_out.text.clone(),
-        };
-
-        Ok(WorkerOutcome::Verifier {
-            step_id,
-            turn_index: prep.turn_index,
-            step: prep.step,
-            effective_model: prep.effective_model,
-            effective_directive: prep.effective_directive,
-            prompt: prep.prompt,
-            snapshot_json: prep.snapshot_json,
-            live_diff,
-            report,
-            runner_out,
-        })
-    } else {
-        let mut runner_chunk = |stream: StreamKind, text: &str| {
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::runner_chunk(&run_id, &step_id, stream, text));
-            }
-        };
-        let runner_out = invoke_runner(
-            &prep.step,
-            &prep.repo_path,
-            prep.effective_model.as_deref(),
-            &prep.prompt,
-            handoff_file,
-            sink.map(|_| &mut runner_chunk as ChunkCallback<'_>),
-        )?;
-
-        let diff = if prep.step.role.is_write_capable() {
-            let captured = capture_git_diff(&prep.repo_path, prep.snapshot.as_ref(), Some(&prep.database))?;
-            if captured.trim().is_empty() {
-                None
-            } else {
-                Some(captured)
-            }
-        } else {
-            None
-        };
-
-        let shell_check = if prep.step.role.is_write_capable()
-            && let Some(ref cmd) = prep.step.verify_command
-        {
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::verify_shell_started(&run_id, &step_id, cmd));
-            }
-            let mut shell_chunk = |stream: StreamKind, text: &str| {
-                if let Some(s) = sink {
-                    s.emit(&EngineEvent::runner_chunk(&run_id, &step_id, stream, text));
-                }
-            };
-            let check = run_shell_verify(
-                &prep.repo_path,
-                cmd,
-                sink.map(|_| &mut shell_chunk as ChunkCallback<'_>),
-            )?;
-            if let Some(s) = sink {
-                s.emit(&EngineEvent::verify_shell_finished(
-                    &run_id,
-                    &step_id,
-                    &check.command,
-                    check.exit_code,
-                    check.combined_log(),
-                ));
-            }
-            Some(check)
-        } else {
-            None
-        };
-
-        Ok(WorkerOutcome::Worker {
-            step_id,
-            turn_index: prep.turn_index,
-            step: prep.step,
-            effective_model: prep.effective_model,
-            effective_directive: prep.effective_directive,
-            prompt: prep.prompt,
-            snapshot_json: prep.snapshot_json,
-            diff,
-            shell_check,
-            runner_out,
-        })
-    }
-}
-
-fn emit_step_outcome(sink: Option<&NdjsonSink>, run: &WorkflowRun, step_id: &str, passed: bool) {
-    let Some(s) = sink else {
-        return;
-    };
-    let Some(step) = run.step(step_id) else {
-        return;
-    };
-    if passed {
-        let preview = truncate_single_line(step.last_output.as_deref().unwrap_or(""), 200);
-        s.emit(&EngineEvent::step_finished(
-            &run.id,
-            step_id,
-            step.status.clone(),
-            step.revision,
-            step.retry_count,
-            preview,
-        ));
-    } else {
-        let err_msg = match &step.status {
-            StepStatus::Failed(reason) => reason.clone(),
-            other => format!("step failed ({other})"),
-        };
-        s.emit(&EngineEvent::step_failed(&run.id, step_id, err_msg));
-    }
-}
-
-fn execute_batch(
-    store: &mut SqliteStore,
-    engine: &mut WorkflowEngine,
-    step_ids: &[String],
-    directive: Option<&str>,
-    handoff_file: Option<&Path>,
-    sink: Option<&NdjsonSink>,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    if step_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let repo_path = PathBuf::from(&engine.run().repo_path);
-    let base_turn_index = engine.next_turn_index();
-    let mut prepared = Vec::with_capacity(step_ids.len());
-
-    for (idx, step_id) in step_ids.iter().enumerate() {
-        let (step_snapshot_needed, effective_directive) = {
-            let target_step = engine
-                .run()
-                .step(step_id)
-                .ok_or_else(|| SynodError::StepNotFound(step_id.to_string()))?;
-            let eff = directive
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-                .map(str::to_string)
-                .or_else(|| {
-                    target_step
-                        .pending_directive
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|d| !d.is_empty())
-                        .map(str::to_string)
-                });
-            (target_step.role.is_write_capable(), eff)
-        };
-
-        let snapshot = if step_snapshot_needed {
-            Some(create_git_snapshot(&repo_path, Some(store.path()))?)
-        } else {
-            None
-        };
-        let snapshot_json = snapshot.as_ref().map(serde_json::to_string).transpose()?;
-        let prompt = engine.build_verbatim_context(step_id, effective_directive.as_deref())?;
-
-        engine.start_step(step_id, snapshot_json.clone())?;
-        let step = engine
-            .run()
-            .step(step_id)
-            .expect("step exists after start_step")
-            .clone();
-        let effective_model = engine
-            .run()
-            .effective_model(&step)
-            .map(str::to_string);
-
-        prepared.push(PreparedStep {
-            run_id: engine.run().id.clone(),
-            step,
-            repo_path: repo_path.clone(),
-            database: store.path().to_owned(),
-            effective_model,
-            effective_directive,
-            prompt,
-            snapshot,
-            snapshot_json,
-            turn_index: base_turn_index + idx as u32,
+                Ok(lines)
+            })();
+            let _ = tx.send(result);
         });
-    }
-
-    // Persist all selected steps as `Running` before spawning worker threads.
-    store.save_run(engine.run())?;
-
-    if let Some(s) = sink {
-        for prep in &prepared {
-            s.emit(&EngineEvent::step_started(
-                &prep.run_id,
-                &prep.step.id,
-                prep.step.role.clone(),
-                prep.step.runner,
-                prep.step.revision,
-            ));
-        }
-    }
-
-    let outcomes: Vec<(String, std::result::Result<WorkerOutcome, String>)> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = prepared
-                .into_iter()
-                .map(|prep| {
-                    let step_id = prep.step.id.clone();
-                    let handle = scope.spawn(move || run_prepared_step(prep, handoff_file, sink));
-                    (step_id, handle)
-                })
-                .collect();
-
-            handles
-                .into_iter()
-                .map(|(step_id, handle)| {
-                    let res = match handle.join() {
-                        Ok(inner) => inner.map_err(|e| e.to_string()),
-                        Err(_) => Err(format!("worker thread for step `{step_id}` panicked")),
-                    };
-                    (step_id, res)
-                })
-                .collect()
-        });
-
-    let mut completed_ids = Vec::new();
-    let mut results_for_events = Vec::with_capacity(outcomes.len());
-    let mut first_error: Option<String> = None;
-
-    for (step_id, outcome) in outcomes {
-        match outcome {
-            Ok(WorkerOutcome::Verifier {
-                step_id,
-                turn_index,
-                step,
-                effective_model,
-                effective_directive,
-                prompt,
-                snapshot_json,
-                live_diff,
-                report,
-                runner_out,
-            }) => {
-                let passed = engine.submit_verification(
-                    &step_id,
-                    report.clone(),
-                    runner_out.session_id.clone(),
-                )?;
-                let mut turn = BotTurn::new(
-                    engine.run().id.clone(),
-                    &step_id,
-                    turn_index,
-                    step.revision,
-                    step.role,
-                    step.runner,
-                    prompt,
-                    runner_out.text,
-                );
-                turn.model = effective_model;
-                turn.session_id = runner_out.session_id;
-                turn.boss_directive = effective_directive;
-                turn.git_snapshot = snapshot_json;
-                turn.git_diff = if live_diff.trim().is_empty() {
-                    None
-                } else {
-                    Some(live_diff)
-                };
-                turn.verifier_exit_code = report.exit_code;
-                turn.verifier_log = Some(report.formatted_log());
-                turn.passed = Some(passed);
-                engine.record_turn(turn)?;
-                completed_ids.push(step_id.clone());
-                results_for_events.push((step_id, passed));
-            }
-            Ok(WorkerOutcome::Worker {
-                step_id,
-                turn_index,
-                step,
-                effective_model,
-                effective_directive,
-                prompt,
-                snapshot_json,
-                diff,
-                shell_check,
-                runner_out,
-            }) => {
-                engine.complete_worker_step(
-                    &step_id,
-                    runner_out.text.clone(),
-                    diff.clone(),
-                    runner_out.session_id.clone(),
-                )?;
-                let mut turn = BotTurn::new(
-                    engine.run().id.clone(),
-                    &step_id,
-                    turn_index,
-                    step.revision,
-                    step.role,
-                    step.runner,
-                    prompt,
-                    runner_out.text,
-                );
-                turn.model = effective_model;
-                turn.session_id = runner_out.session_id;
-                turn.boss_directive = effective_directive;
-                turn.git_snapshot = snapshot_json;
-                turn.git_diff = diff;
-
-                let step_passed = if let Some(check) = shell_check {
-                    let report = VerifierReport {
-                        command: Some(check.command.clone()),
-                        exit_code: Some(check.exit_code),
-                        log: check.combined_log(),
-                        llm_verdict_passed: true,
-                        notes: turn.output.clone(),
-                    };
-                    turn.verifier_exit_code = Some(check.exit_code);
-                    turn.verifier_log = Some(report.formatted_log());
-                    engine.submit_verification(&step_id, report, turn.session_id.clone())?
-                } else {
-                    true
-                };
-
-                turn.passed = Some(step_passed);
-                engine.record_turn(turn)?;
-                completed_ids.push(step_id.clone());
-                results_for_events.push((step_id, step_passed));
-            }
-            Err(err_msg) => {
-                let _ = engine.fail_step(&step_id, err_msg.clone());
-                results_for_events.push((step_id, false));
-                if first_error.is_none() {
-                    first_error = Some(err_msg);
+        let lines = loop {
+            synod_runtime::check_cancelled()?;
+            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(result) => break result?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => {
+                    return Err(RunnerError::ManualHandoffAborted(
+                        "stdin reader exited".into(),
+                    ));
                 }
             }
-        }
+        };
+        Ok(lines.join("\n"))
     }
 
-    store.save_run(engine.run())?;
-
-    for (step_id, passed) in &results_for_events {
-        emit_step_outcome(sink, engine.run(), step_id, *passed);
+    fn waiting(&self, message: &str) {
+        eprintln!("{message}");
     }
-
-    if let Some(err) = first_error {
-        return Err(err.into());
-    }
-    Ok(completed_ids)
 }
 
-fn format_verify_failure_reason(step: &StepNode) -> String {
-    if let Some(code) = step.last_verifier_exit_code
-        && code != 0
-    {
-        if let Some(ref log) = step.last_verifier_log
-            && !log.trim().is_empty()
+#[cfg(unix)]
+fn install_signal_handlers() -> std::io::Result<()> {
+    extern "C" fn cancel(_: libc::c_int) {
+        synod_runtime::request_cancellation();
+    }
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        // The handler only stores a lock-free atomic flag.
+        if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR
         {
-            return format!(
-                "Deterministic verification exited with status {code}:\n{}",
-                log.trim()
-            );
-        }
-        return format!("Deterministic verification exited with status {code}");
-    }
-
-    if let Some(ref output) = step.last_output {
-        if let VerifierVerdict::Reject(Some(reason)) = parse_verifier_verdict_detail(output) {
-            return reason;
-        }
-        if !output.trim().is_empty() {
-            return output.trim().to_string();
+            return Err(std::io::Error::last_os_error());
         }
     }
-
-    match &step.status {
-        StepStatus::Failed(reason) if !reason.trim().is_empty() => reason.clone(),
-        _ => "Verification failed".to_string(),
-    }
-}
-
-fn emit_auto_note(sink: Option<&NdjsonSink>, run_id: &str, step_id: &str, msg: &str) {
-    if let Some(s) = sink {
-        s.emit(&EngineEvent::runner_chunk(
-            run_id,
-            step_id,
-            StreamKind::Stdout,
-            msg,
-        ));
-    }
-}
-
-fn queue_auto_fix_on_step(
-    engine: &mut WorkflowEngine,
-    target_step_id: &str,
-    reason: &str,
-    sink: Option<&NdjsonSink>,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let attempt = match engine.request_bug_fix(target_step_id, reason) {
-        Ok(attempt) => attempt,
-        Err(SynodError::MaxRetriesReached { .. }) => {
-            emit_auto_note(sink, &engine.run().id, target_step_id,
-                &format!("[auto] `{target_step_id}` blocked at the retry limit"));
-            return Ok(false);
-        }
-        Err(err) => return Err(err.into()),
-    };
-    let run_id = engine.run().id.clone();
-    emit_auto_note(
-        sink,
-        &run_id,
-        target_step_id,
-        &format!("[auto] queued fix retry {attempt} for `{target_step_id}`"),
-    );
-    Ok(true)
-}
-
-/// Evaluates post-batch `--auto` state transitions (auto-approve or bounded retry).
-/// Returns `Ok(true)` if autonomous execution should proceed to the next ready batch.
-fn advance_auto_turn(
-    engine: &mut WorkflowEngine,
-    executed_ids: &[String],
-    sink: Option<&NdjsonSink>,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    if engine.is_complete() || engine.has_blocked() {
-        return Ok(false);
-    }
-
-    // 1. Inspect completed Verifier steps first (failures or rejections trigger bounded upstream fix).
-    for step_id in executed_ids {
-        let Some(step) = engine.run().step(step_id).cloned() else {
-            continue;
-        };
-        if step.role != RoleKind::Verifier {
-            continue;
-        }
-
-        let rejection_reason = match &step.status {
-            StepStatus::Failed(_) => Some(format_verify_failure_reason(&step)),
-            StepStatus::NeedsApproval => {
-                match parse_verifier_verdict_detail(step.last_output.as_deref().unwrap_or("")) {
-                    VerifierVerdict::Approve => None,
-                    VerifierVerdict::Reject(reason_opt) => Some(
-                        reason_opt
-                            .filter(|r| !r.trim().is_empty())
-                            .unwrap_or_else(|| format_verify_failure_reason(&step)),
-                    ),
-                }
-            }
-            _ => None,
-        };
-
-        if let Some(reason) = rejection_reason {
-            let upstream_ids: Vec<String> = step
-                .depends_on
-                .iter()
-                .filter(|dep_id| {
-                    engine
-                        .run()
-                        .step(dep_id)
-                        .is_some_and(|dep| dep.role.is_write_capable())
-                })
-                .cloned()
-                .collect();
-
-            let targets = if upstream_ids.is_empty() {
-                step.depends_on.clone()
-            } else {
-                upstream_ids
-            };
-            if targets.is_empty() {
-                return Ok(false);
-            }
-            for dep_id in targets {
-                if !queue_auto_fix_on_step(engine, &dep_id, &reason, sink)? {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-
-    // 2. Retry write-capable steps whose own deterministic `--verify-cmd` failed.
-    for step_id in executed_ids {
-        let Some(step) = engine.run().step(step_id).cloned() else {
-            continue;
-        };
-        if step.role.is_write_capable() && matches!(step.status, StepStatus::Failed(_)) {
-            let reason = format_verify_failure_reason(&step);
-            if !queue_auto_fix_on_step(engine, step_id, &reason, sink)? {
-                return Ok(false);
-            }
-        }
-    }
-
-    // 3. Auto-approve steps currently awaiting approval (Planner, Implementer, passing Verifier).
-    let needs_approval_ids: Vec<String> = engine
-        .run()
-        .steps
-        .iter()
-        .filter(|s| s.status == StepStatus::NeedsApproval)
-        .map(|s| s.id.clone())
-        .collect();
-
-    for id in needs_approval_ids {
-        let Some(step) = engine.run().step(&id).cloned() else {
-            continue;
-        };
-        if step.status != StepStatus::NeedsApproval {
-            continue;
-        }
-        if step.role == RoleKind::Verifier
-            && matches!(
-                parse_verifier_verdict_detail(step.last_output.as_deref().unwrap_or("")),
-                VerifierVerdict::Reject(_)
-            )
-        {
-            return Ok(false);
-        }
-        engine.approve_step(&id)?;
-        let run_id = engine.run().id.clone();
-        emit_auto_note(sink, &run_id, &id, &format!("[auto] approved step `{id}`"));
-    }
-
-    Ok(!engine.is_complete() && !engine.has_blocked() && !select_ready_batch(engine.run()).is_empty())
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1376,102 +726,6 @@ fn build_init_run(
         max_concurrency,
         vec![plan, implement, verify],
     )
-}
-
-fn invoke_runner(
-    step: &StepNode,
-    repo_path: &Path,
-    model: Option<&str>,
-    prompt: &str,
-    handoff_file: Option<&Path>,
-    on_chunk: Option<ChunkCallback<'_>>,
-) -> Result<runner::RunnerOutput, runner::RunnerError> {
-    match step.runner {
-        RunnerKind::CodexCli => {
-            let cfg = CodexConfig::default();
-            run_codex_turn(
-                &cfg,
-                repo_path,
-                &step.role,
-                model,
-                step.session_id.as_deref(),
-                prompt,
-                on_chunk,
-            )
-        }
-        RunnerKind::ClaudeCli => {
-            let cfg = ClaudeConfig::default();
-            run_claude_turn(
-                &cfg,
-                repo_path,
-                &step.role,
-                model,
-                step.session_id.as_deref(),
-                prompt,
-                on_chunk,
-            )
-        }
-        RunnerKind::ManualHandoff => run_manual_handoff(step, prompt, handoff_file, None),
-        RunnerKind::BrowserHandoff => run_browser_handoff(step, prompt, handoff_file, on_chunk),
-    }
-}
-
-fn load_target_run(
-    store: &SqliteStore,
-    run_id: Option<&str>,
-) -> Result<WorkflowRun, Box<dyn std::error::Error>> {
-    match run_id {
-        Some(id) => Ok(store.load_run(id)?),
-        None => store
-            .latest_run()?
-            .ok_or_else(|| "no workflow runs found in database; run `synod init` first".into()),
-    }
-}
-
-// Keep a run's read/execute/save sequence exclusive without holding a SQLite
-// write transaction while waiting for a model or a human.
-fn try_run_lock(store: &SqliteStore, id: &str)
-    -> Result<Option<std::fs::File>, Box<dyn std::error::Error>> {
-    let suffix = uuid::Uuid::parse_str(id)?;
-    let mut lock_path = store.path().canonicalize()?.into_os_string();
-    lock_path.push(".locks");
-    std::fs::create_dir_all(&lock_path)?;
-    let lock_path = PathBuf::from(lock_path).join(suffix.to_string());
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
-    }
-}
-
-fn recover_locked(store: &mut SqliteStore, id: &str)
-    -> Result<WorkflowRun, Box<dyn std::error::Error>> {
-    let mut engine = WorkflowEngine::from_existing(store.load_run(id)?)?;
-    if engine.recover_interrupted_steps()? > 0 {
-        store.save_run(engine.run())?;
-    }
-    Ok(engine.into_run())
-}
-
-fn read_target_run(store: &mut SqliteStore, run_id: Option<&str>)
-    -> Result<WorkflowRun, Box<dyn std::error::Error>> {
-    let run = load_target_run(store,run_id)?;
-    if run.steps.iter().any(|s| s.status.is_running())
-        && let Some(_lock) = try_run_lock(store,&run.id)? {
-        return recover_locked(store,&run.id);
-    }
-    Ok(run)
-}
-
-fn lock_target_run(store: &mut SqliteStore, run_id: Option<&str>)
-    -> Result<(std::fs::File, WorkflowRun), Box<dyn std::error::Error>> {
-    let id = match run_id {
-        Some(id) => id.to_owned(),
-        None => load_target_run(store, None)?.id,
-    };
-    let file = try_run_lock(store,&id)?.ok_or_else(|| format!("cannot lock workflow {id}: busy"))?;
-    Ok((file, recover_locked(store,&id)?))
 }
 
 fn verifier_verdict_label(status: &StepStatus) -> &'static str {
@@ -1611,8 +865,6 @@ fn format_status(run: &WorkflowRun) -> String {
 fn print_status(run: &WorkflowRun) {
     print!("{}", format_status(run));
 }
-
-use crate::runner::ShellCheckResult;
 
 #[cfg(test)]
 mod tests {
@@ -1851,20 +1103,5 @@ mod tests {
         let run = store.latest_run().unwrap().unwrap();
         assert_eq!(run.goal, "From DAG");
         assert_eq!(run.max_concurrency, 3);
-    }
-}
-
-#[cfg(test)]
-mod retry_tests {
-    use super::*;
-    #[test]
-    fn auto_exhaustion_blocks_the_target() {
-        let node = StepNode::new("work","Work",RoleKind::Implementer,RunnerKind::ManualHandoff,"")
-            .with_max_retries(0);
-        let mut engine = WorkflowEngine::new(WorkflowRun::new("test",".",RunnerKind::ManualHandoff,None,1,vec![node])).unwrap();
-        engine.start_step("work",None).unwrap();
-        engine.fail_step("work","failed").unwrap();
-        assert!(!queue_auto_fix_on_step(&mut engine,"work","retry",None).unwrap());
-        assert!(engine.has_blocked());
     }
 }
