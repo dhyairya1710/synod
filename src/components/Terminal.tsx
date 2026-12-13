@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { ActionButton, InputField } from './Controls';
 import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
@@ -21,6 +22,7 @@ interface TermTab {
 }
 
 export function TerminalPanel({ onClose, visible, cwd }: TerminalPanelProps) {
+  const { terminal } = useRuntime();
   const [tabs, setTabs] = useState<TermTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
@@ -45,7 +47,7 @@ export function TerminalPanel({ onClose, visible, cwd }: TerminalPanelProps) {
 
 
   const createTab = () => {
-    if (!window.electronAPI) return;
+    if (!terminal) return;
 
     const id = crypto.randomUUID();
 
@@ -62,33 +64,33 @@ export function TerminalPanel({ onClose, visible, cwd }: TerminalPanelProps) {
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
 
-    // Relay user input to node-pty
+    // Relay input to the active terminal session
     term.onData(data => {
-      window.electronAPI!.writeTerminal(id, data);
+      terminal.write(id, data);
     });
 
     term.onResize(size => {
-      window.electronAPI!.resizeTerminal(id, size.cols, size.rows);
+      terminal.resize(id, size.cols, size.rows);
     });
 
     tabsRef.current = [...tabsRef.current, { id, initialCwd: cwd || "~", name: `Shell ${tabsRef.current.length + 1}`, xterm: term, fitAddon }];
     setTabs(tabsRef.current);
     setActiveTabId(id);
 
-    window.electronAPI.createTerminal(id, cwd);
+    terminal.create(id, cwd);
   };
 
 
   // Listen to pty output
   useEffect(() => {
-    if (!window.electronAPI) return;
-    return window.electronAPI.onTerminalData((id, data) => {
+    if (!terminal) return;
+    return terminal.subscribe((id, data) => {
       const tab = tabsRef.current.find(t => t.id === id);
       if (tab) {
         tab.xterm.write(data);
       }
     });
-  }, []);
+  }, [terminal]);
 
   const openInitialTab = useEffectEvent(createTab);
 
@@ -97,17 +99,17 @@ export function TerminalPanel({ onClose, visible, cwd }: TerminalPanelProps) {
     openInitialTab();
     return () => {
       for (const tab of tabsRef.current) {
-        window.electronAPI?.killTerminal(tab.id);
+        terminal?.kill(tab.id);
         tab.xterm.dispose();
       }
       tabsRef.current = [];
     };
-  }, []);
+  }, [terminal]);
 
   const closeTab = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (window.electronAPI) {
-      window.electronAPI.killTerminal(id);
+    if (terminal) {
+      terminal.kill(id);
     }
 
     const closing = tabsRef.current.find(t => t.id === id);

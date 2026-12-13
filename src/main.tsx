@@ -3,9 +3,14 @@ import { createRoot } from 'react-dom/client'
 import './fonts'
 import './index.css'
 import App from './App.tsx'
+import { bootstrap } from './runtime/createRuntime'
+import { RuntimeProvider } from './runtime/RuntimeProvider'
 
+const initial = bootstrap()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <RuntimeProvider initial={initial}>
+      <App />
+    </RuntimeProvider>
   </StrictMode>,
 )

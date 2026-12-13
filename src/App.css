@@ -21,3 +21,8 @@
 .terminal-resizer:focus-visible::after { background: var(--synod-accent); }
 .terminal-panel { border-radius: inherit; padding-left: 6px; }
 .app-toast-stack, .synod-announcement { bottom: auto; top: 66px; }
+
+.runtime-failure { max-width: 32rem; margin: 16vh auto 0; padding: 24px; line-height: 1.6; }
+.runtime-failure h1 { font-family: var(--font-display); font-size: 24px; }
+.runtime-failure p { margin: 12px 0 20px; color: var(--synod-text-secondary); }
+.demo-indicator { flex: none; padding: 4px; text-align: center; font-size: var(--synod-small); color: var(--synod-text-secondary); background: var(--synod-surface); }

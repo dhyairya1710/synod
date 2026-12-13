@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { ActionButton } from './Controls';
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -153,6 +154,7 @@ const Summary = memo(function Summary({
   verification,
   dev,
 }: Pick<Props, 'events' | 'verification' | 'dev'> & { step: SynodStepNode }) {
+  const { clipboardHandoff } = useRuntime();
   const parsed = useMemo(
     () =>
       dev
@@ -190,7 +192,7 @@ const Summary = memo(function Summary({
           </p>
         )}
       </section>
-      {window.electronAPI && step.runner === 'browser_handoff' && step.status.state === 'running' && (
+      {clipboardHandoff && step.runner === 'browser_handoff' && step.status.state === 'running' && (
         <p className="inspector-prose max-w-prose" role="status">
           Paste the copied prompt into your browser, then copy the reply starting with{' '}
           <code>SYNOD_REPLY:{step.id}</code>.

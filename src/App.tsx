@@ -1,3 +1,4 @@
+import { useRuntime } from './runtime/useRuntime';
 import { changeView } from './utils/transition';
 import { ActionButton } from './components/Controls';
 import { FirstRun } from './components/FirstRun';
@@ -15,7 +16,7 @@ import {
   useState,
 } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import { Maximize2, Minus, TerminalSquare, X } from 'lucide-react';
+import { Maximize2, Minus, X } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { SynodOrchestrator } from './components/SynodOrchestrator';
 import { parseWorkspaceDefaults } from './utils/synodOrchestrator';
@@ -27,27 +28,6 @@ const TerminalPanel = lazy(() =>
   })),
 );
 
-const CONFIG_STORAGE_KEY = 'synod_workspace_config';
-
-function readLocalConfig(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      Object.values(parsed).every((field) => typeof field === 'string')
-    ) {
-      return parsed as Record<string, string>;
-    }
-  } catch {
-    // Ignore corrupt local preview storage
-  }
-  return {};
-}
-
 interface ToastItem {
   id: string;
   msg: string;
@@ -55,18 +35,18 @@ interface ToastItem {
 }
 
 function App() {
-  const preview = !window.electronAPI;
+  const runtime = useRuntime();
+  const { controls } = runtime;
+  const preview = runtime.kind === 'demo';
   const [setup, setSetup] = useState<SetupStep | null>(() => readSetup(preview));
   const [workspaceMounted, setWorkspaceMounted] = useState(!setup);
-  const [models, setModels] = useState(readRoutes);
+  const [models, setModels] = useState(() => readRoutes(preview));
   const [showSettings, setShowSettings] = useState(false);
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const terminalPane = useRef<HTMLDivElement>(null);
   const terminalButton = useRef<HTMLElement | null>(null);
-  const [config, setConfig] = useState<Record<string, string>>(() =>
-    window.electronAPI ? {} : readLocalConfig(),
-  );
-  const [isConfigLoaded, setIsConfigLoaded] = useState(() => !window.electronAPI);
+  const [config, setConfig] = useState<Record<string, string>>({});
+  const [isConfigLoaded, setIsConfigLoaded] = useState(false);
   const [activeRepoPath, setActiveRepoPath] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [configError, setConfigError] = useState(false);
@@ -145,35 +125,15 @@ function App() {
     return () => window.removeEventListener('app-error', handleGlobalError);
   }, [addToast]);
 
-  useEffect(() => {
-    if (!window.electronAPI) return;
-    let disposed = false;
-    window.electronAPI
-      .getConfig()
-      .then((cfg) => {
-        if (disposed) return;
-        setConfig(cfg);
-        setIsConfigLoaded(true);
-      })
-      .catch(() => {
-        if (!disposed) setConfigError(true);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, []);
+  useEffect(() => runtime.config.load((values) => {
+    setConfig(values);
+    setIsConfigLoaded(true);
+  }, () => setConfigError(true)), [runtime]);
 
   const updateConfig = async (updates: Record<string, string>) => {
     if (!isConfigLoaded) throw Error('Workspace defaults unavailable.');
-    if (window.electronAPI) {
-      if (!(await window.electronAPI.saveConfig(updates))) throw Error('Could not save workspace defaults.');
-    } else {
-      try {
-        localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updates));
-      } catch {
-        addToast('Storage unavailable. Defaults apply to this session.', 'error');
-      }
-    }
+    if (await runtime.config.save(updates) === 'session')
+      addToast('Storage unavailable. Defaults apply to this session.', 'error');
     setConfig((prev) => ({ ...prev, ...updates }));
   };
 
@@ -227,7 +187,7 @@ function App() {
     setTerminal('open');
   }
   const terminalShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (setup) return;
+    if (setup || !runtime.terminal) return;
     if (
       !(event.ctrlKey || event.metaKey) ||
       event.code !== 'Backquote' ||
@@ -244,12 +204,12 @@ function App() {
     window.addEventListener('keydown', terminalShortcut, true);
     return () => window.removeEventListener('keydown', terminalShortcut, true);
   }, []);
-  const windowControls = window.electronAPI && (
+  const windowControls = controls && (
     <div className="window-controls">
       {[
-        { name: 'Minimize', Icon: Minus, invoke: window.electronAPI.windowMinimize },
-        { name: 'Maximize', Icon: Maximize2, invoke: window.electronAPI.windowMaximize },
-        { name: 'Close', Icon: X, invoke: window.electronAPI.windowClose },
+        { name: 'Minimize', Icon: Minus, invoke: controls.minimize },
+        { name: 'Maximize', Icon: Maximize2, invoke: controls.maximize },
+        { name: 'Close', Icon: X, invoke: controls.close },
       ].map(({ name, Icon, invoke }) => (
         <ActionButton
           key={name}
@@ -266,7 +226,7 @@ function App() {
     </div>
   );
   function changeModels(value: Routes) {
-    if (!persistRoutes(value)) addToast('Model choices will last for this session.', 'info');
+    if (!persistRoutes(value, preview)) addToast('Model choices will last for this session.', 'info');
     setModels(value);
   }
   const focusWorkspace = useRef(false);
@@ -298,7 +258,7 @@ function App() {
   return (
     <div
       className="app-root"
-      data-native={Boolean(window.electronAPI)}
+      data-native={Boolean(controls)}
       onKeyDown={(event) => {
         if (
           setup ||
@@ -318,6 +278,7 @@ function App() {
         dismissTerminal('hidden');
       }}
     >
+      {preview && <div className="demo-indicator">Demo · Simulated tasks · No project access</div>}
       {configError && (
         <div role="alert" className="synod-error-banner">
           Defaults are locked. Check your keyring and synod-config.json, then reload. Saving is disabled.
@@ -381,7 +342,7 @@ function App() {
           )}
         </div>
 
-        {terminal !== 'closed' && (
+        {runtime.terminal && terminal !== 'closed' && (
           <div
             ref={terminalPane}
             tabIndex={-1}
@@ -422,38 +383,19 @@ function App() {
                 saveWidth(bounded);
               }}
             />
-            {!window.electronAPI ? (
-              <section className="terminal-info">
-                <header>
-                  <TerminalSquare size={18} /> Terminal{' '}
-                  <ActionButton
-                    className="synod-icon-button"
-                    aria-label="Close terminal"
-                    onClick={() => dismissTerminal('closed')}
-                  >
-                    <X size={18} />
-                  </ActionButton>
-                </header>
-                <p>
-                  Open Synod on your desktop to use a shell in this folder. Browser previews can’t run
-                  commands.
-                </p>
-              </section>
-            ) : (
-              <Suspense
-                fallback={
-                  <div className="workspace-loading" role="status">
-                    Opening terminal…
-                  </div>
-                }
-              >
-                <TerminalPanel
-                  visible={terminal === 'open'}
-                  onClose={() => dismissTerminal('closed')}
-                  cwd={terminalCwd}
-                />
-              </Suspense>
-            )}
+            <Suspense
+              fallback={
+                <div className="workspace-loading" role="status">
+                  Opening terminal…
+                </div>
+              }
+            >
+              <TerminalPanel
+                visible={terminal === 'open'}
+                onClose={() => dismissTerminal('closed')}
+                cwd={terminalCwd}
+              />
+            </Suspense>
           </div>
         )}
       </div>

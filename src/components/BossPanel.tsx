@@ -87,7 +87,7 @@ export function ModelButton({
             className="synod-button synod-primary"
             onClick={() => {
               try {
-                checkBoss(values, discovery.scan);
+                checkBoss(values, discovery);
                 change(values);
                 dialog.current?.close();
               } catch (e) {
@@ -412,8 +412,9 @@ export function BossPanel({
                 {stage === 'WAIT_APPROVAL' && (
                   <>
                     <p>
-                      {preview ? 'Preview only.' : 'AGENTS.md saved. No project source has been read.'}{' '}
-                      Approving allows Plan to read the files listed in your brief.
+                      {preview
+                        ? 'Approving starts a simulated plan. No project files will be read.'
+                        : 'AGENTS.md saved. No project source has been read. Approving allows Plan to read the files listed in your brief.'}
                     </p>
                     {!!s.newPaths?.length && <p>New files allowed · {s.newPaths.join(', ')}</p>}
                     {s.priorBoundaryHash && (

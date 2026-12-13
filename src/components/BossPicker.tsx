@@ -48,7 +48,7 @@ export function BossPicker({
   change: (value: Routes) => void;
   discovery: ReturnType<typeof useDiscovery>;
 }) {
-  const preview = !window.electronAPI;
+  const preview = discovery.simulated;
   const group = useId();
   const { scan, failed, refresh } = discovery;
   const choice = selectedBoss(value);

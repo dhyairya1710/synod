@@ -279,7 +279,7 @@ function createWindow() {
     mainWindow = null;
     releaseRenderer();
   });
-  void mainWindow.loadURL(entryURL).catch(err => console.error('Could not load workspace', err));
+  void mainWindow.loadURL(new URL('#synod-desktop', entryURL).href).catch(err => console.error('Could not load workspace', err));
 
 }
 

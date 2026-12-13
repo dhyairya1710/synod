@@ -4,9 +4,9 @@ Synod is a local-first desktop orchestrator. New tasks use Boss AI. Existing eng
 
 ## Boss AI
 
-On Windows, double-click **Start Synod.cmd** after building. Opening index.html starts the offline preview.
+On Windows, double-click **Start Synod.cmd** after building. For an offline demo, open `index.html` and choose **Open demo**.
 
-On first launch, choose your Boss AI and optionally a project folder. Check the team summary, open Synod, or try an in-memory sample review. Setup makes no model requests and never edits the project. **Skip setup** opens the workspace immediately. Reopen it from **Settings → Open setup**. Closing midway resumes at the current step. The browser keeps separate progress and offers a simulated workflow or an interview by copy and paste. Later browser stages are simulated.
+On first launch, choose your Boss AI and optionally a project folder. Check the team summary, open Synod, or try an in-memory sample review. Setup makes no model requests and never edits the project. **Skip setup** opens the workspace immediately. Reopen it from **Settings → Open setup**. Closing midway resumes at the current step. The demo keeps separate progress and offers a simulated workflow or an interview by copy and paste. Later demo stages are simulated.
 
 1. Select your project with **Choose folder**. The composer’s **Boss AI** button displays the current lead once selected. Use **Customize delegation** to choose the planner, builder, verifier and compactor. A greeting stays conversational. Enter a goal or paste a task to start the five-question interview.
 2. Define the stack, expected result, edge cases and exact paths relative to your project. Use forward slashes. Editable files are readable. Leave both lists empty for writing or analysis without project files. Use regular UTF-8 files in existing directories. Keep secrets out of the task, project instructions and file list.
@@ -49,11 +49,11 @@ Electron resolves the engine from `SYNOD_BIN`, local debug or release builds, or
 - Ctrl/Cmd+R runs the ready batch. A approves, F opens feedback and R runs or retries the selected step. Steer creates a revision without consuming a fix retry. Auto can approve and advance up to six batches.
 - Reload cancels active desktop jobs. After an interruption, inspect the working tree and run `synod status` or `synod recover --run-id UUID` before retrying. See [CONTRACT.md](CONTRACT.md) for CLI flags, recovery, events and exit codes.
 
-## Browser preview
+## Browser and demo
 
-After `npm ci`, run `npm run build` once. Double-click the project’s `index.html` or `dist/index.html` to open the preview offline. Keep the generated `dist` folder together. Rebuild after changing the source, or use `npm run dev:web` for live updates.
+After `npm ci`, use `npm run dev:demo` to start the demo directly or `npm run dev:web` to test the ordinary browser launch. This build has no web connection to the local engine. Choose **Open demo** on the unavailable screen to enter simulation. Use `npm run dev` for the desktop engine, saved runs and terminal.
 
-Browser execution uses in-memory sample runs. Reload resets run data. Preview preferences use browser storage when available. Use `npm run dev` for the desktop engine, saved runs and terminal.
+For offline use, run `npm run build`, keep the generated `dist` folder together, then open the project’s `index.html` or `dist/index.html` and choose **Open demo**. The demo uses in-memory runs, has no project, provider or shell access, and keeps preferences in browser storage when available. Reload clears runs and requires a fresh choice on ordinary browser launches. See the [frontend runtime contract](docs/contracts/frontend-runtime-v1.md) for launch rules and smoke tests.
 
 ## Verification
 

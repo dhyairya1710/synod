@@ -1,8 +1,5 @@
 import type { SynodRunnerKind, SynodStepNode } from '../types';
 
-export const modifierKey = (window.electronAPI?.platform === 'darwin' ||
-  (!window.electronAPI && navigator.platform.startsWith('Mac'))) ? '⌘' : 'Ctrl';
-
 export const runnerNames: Record<SynodRunnerKind, string> = {
   claude_cli: 'Claude',
   codex_cli: 'Codex',

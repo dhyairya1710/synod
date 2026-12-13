@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { ActionButton, InputField, SelectField } from './Controls';
 import { useLayoutEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -33,11 +34,12 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
     };
   }, []);
 
+  const { chooseFolder } = useRuntime();
   const handleBrowse = async () => {
-    if (!window.electronAPI?.openProjectFolder) return;
+    if (!chooseFolder) return;
     setBrowseError('');
     try {
-      const selected = await window.electronAPI.openProjectFolder();
+      const selected = await chooseFolder();
       if (selected) {
         setDraft((prev) => ({ ...prev, defaultRepoPath: selected }));
       }
@@ -94,7 +96,7 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
                 placeholder="~/Desktop/synod"
                 onChange={(event) => setDraft({ ...draft, defaultRepoPath: event.target.value })}
               />
-              {window.electronAPI && (
+              {chooseFolder && (
                 <ActionButton
                   type="button"
                   className="synod-icon-button"

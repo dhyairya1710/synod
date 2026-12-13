@@ -7,6 +7,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
+    "dev:demo": "vite --mode demo --host 127.0.0.1",
     "dev:web": "vite --mode browser --host 127.0.0.1",
     "build": "tsc -b && vite build",
     "lint": "oxlint",

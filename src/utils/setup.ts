@@ -23,19 +23,19 @@ export function recordSetup(preview: boolean, value: SetupStep | 'finished' | 's
     return false;
   }
 }
-export function readRoutes(): Routes {
+export function readRoutes(demo = false): Routes {
   try {
-    const stored = JSON.parse(localStorage.getItem('boss.routes') || 'null');
+    const stored = JSON.parse(localStorage.getItem(demo ? 'synod.demo.routes' : 'boss.routes') || 'null');
     validateRoutes(stored);
     return stored;
   } catch {
     return routes;
   }
 }
-export function persistRoutes(value: Routes) {
+export function persistRoutes(value: Routes, demo = false) {
   validateRoutes(value);
   try {
-    localStorage.setItem('boss.routes', JSON.stringify(value));
+    localStorage.setItem(demo ? 'synod.demo.routes' : 'boss.routes', JSON.stringify(value));
     return true;
   } catch {
     return false;

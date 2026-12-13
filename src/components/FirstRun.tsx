@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { ActionButton } from './Controls';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -51,6 +52,7 @@ export function FirstRun({
   saveFolder,
   saveModels,
 }: Props) {
+  const { chooseFolder } = useRuntime();
   const [chosen, setChosen] = useState<string>();
   const [draft, setDraft] = useState(models);
   const discovery = useDiscovery(!preview && (step === 'welcome' || step === 'models'));
@@ -105,10 +107,11 @@ export function FirstRun({
     else navigate(steps[index - 1]);
   };
   async function choose() {
+    if (!chooseFolder) return;
     setBusy(true);
     setError('');
     try {
-      const directory = await window.electronAPI.openProjectFolder();
+      const directory = await chooseFolder();
       if (directory) setChosen(directory);
     } catch {
       setError('Could not open the folder picker. Try again or continue without a folder.');
@@ -125,7 +128,7 @@ export function FirstRun({
         await saveFolder(path);
       }
       if (step === 'models') {
-        checkBoss(draft, discovery.scan);
+        checkBoss(draft, discovery);
         saveModels(draft);
       }
       if (step === 'practice') {
@@ -203,7 +206,7 @@ export function FirstRun({
                 <p>
                   Choose a default project folder. You can switch folders for each task or pick one later.
                 </p>
-                {locked ? (
+                {!chooseFolder ? <p>Set the folder path later in Settings.</p> : locked ? (
                   <p role="alert">
                     Workspace defaults are locked. You can still continue without saving a folder.
                   </p>

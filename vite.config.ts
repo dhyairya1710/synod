@@ -48,7 +48,7 @@ export default defineConfig(({ mode }) => ({
     },
     tailwindcss(),
     react(),
-    ...(mode === 'browser' ? [] : [electron([
+    ...(mode === 'browser' || mode === 'demo' ? [] : [electron([
       {
         entry: 'electron/main.ts',
         vite: {

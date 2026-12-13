@@ -1,10 +1,11 @@
+import { subscribeWorkflow } from '../runtime/subscriptions';
+import { useRuntime } from '../runtime/useRuntime';
 import { InterviewExchange } from './InterviewExchange';
 import { bossName } from '../utils/agents';
 import { changeView } from '../utils/transition';
 import { ActionButton, InputField } from './Controls';
 import { SynodMark } from './SynodMark';
 import { BossPanel, ModelButton } from './BossPanel';
-import { createBossPreview } from '../utils/bossPreview';
 import { type Routes, type Row, type Session } from '../boss';
 import {
   memo,
@@ -12,7 +13,6 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -41,7 +41,6 @@ import type { EngineEvent, ISynodAPI, SynodRunSummary, SynodStepNode, SynodWorkf
 import type { SynodWorkspaceDefaults } from '../utils/synodOrchestrator';
 import { applyEngineEventToRun, getActionAvailability, verificationResult } from '../utils/synodOrchestrator';
 import { StreamLifecycle } from '../utils/streamLifecycle';
-import { createSynodPreviewApi, getPreviewEvents } from '../utils/synodPreview';
 import { StepInspector } from './StepInspector';
 import type { InspectorTab } from './StepInspector';
 import { WorkflowCanvas } from './WorkflowCanvas';
@@ -49,7 +48,7 @@ import { RunList } from './RunList';
 import { Flow } from './Flow';
 import { TaskComposer } from './TaskComposer';
 import { moveTaskFocus, shortcutScope, workspaceShortcut } from '../utils/workspaceKeyboard';
-import { modifierKey, taskStep } from '../utils/workspaceLabels';
+import { taskStep } from '../utils/workspaceLabels';
 import { canSteer, currentStep, folderName, hasGitSnapshot, statusText } from '../utils/flow';
 import './SynodOrchestrator.css';
 
@@ -121,9 +120,8 @@ export function SynodOrchestrator({
   terminalOpen,
   windowControls,
 }: Props) {
-  const preview = !window.electronAPI?.synod;
-  const api = useMemo(() => window.electronAPI?.synod ?? createSynodPreviewApi(), []);
-  const boss = useMemo(() => window.electronAPI?.boss ?? createBossPreview(), []);
+  const { kind, workflows: api, boss, terminal, chooseFolder: pickFolder, initialEvents, modifierKey } = useRuntime();
+  const preview = kind === 'demo';
   const [interviewModels, setInterviewModels] = useState(models);
   const [rows, setRows] = useState<Row[]>([]);
   const [questions, setQuestions] = useState<string[]>([]);
@@ -131,16 +129,22 @@ export function SynodOrchestrator({
   const [greeting, setGreeting] = useState('');
   const [exchange, setExchange] = useState('');
   const inBoss = !!session || !!questions.length || !!exchange;
-  const refreshBoss = useCallback(
-    () =>
-      boss
-        .list()
-        .then(setRows)
-        .catch((e) => setError(String(e))),
-    [boss],
-  );
+  const bossVersion = useRef(0);
+  const refreshBoss = useCallback(async () => {
+    const version = ++bossVersion.current;
+    try {
+      const list = await boss.list();
+      if (version === bossVersion.current) setRows(list);
+    } catch {
+      if (version === bossVersion.current) setError('Could not load recent Boss tasks. Reload to try again.');
+    }
+  }, [boss]);
   useEffect(() => {
+    const generation = bossVersion;
     void refreshBoss();
+    return () => {
+      generation.current++;
+    };
   }, [refreshBoss]);
   const [runs, setRuns] = useState<SynodRunSummary[]>([]);
   const [run, setRun] = useState<SynodWorkflowRun | null>(null);
@@ -161,7 +165,7 @@ export function SynodOrchestrator({
   const [sheet, setSheet] = useState(false);
   const [sidebar, setSidebar] = useState(() => {
     try {
-      return localStorage.getItem('synod.sidebar') !== 'closed';
+      return localStorage.getItem(preview ? 'synod.demo.sidebar' : 'synod.sidebar') !== 'closed';
     } catch {
       return true;
     }
@@ -186,6 +190,7 @@ export function SynodOrchestrator({
   const feed = useRef<HTMLDivElement>(null);
   const runIdRef = useRef<string | null>(null);
   const eventHistory = useRef(new Map<string, EngineEvent[]>());
+  const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [streams] = useState(() => new StreamLifecycle());
   const loadVersion = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -226,7 +231,7 @@ export function SynodOrchestrator({
     }
     setSidebar(open);
     try {
-      localStorage.setItem('synod.sidebar', open ? 'open' : 'closed');
+      localStorage.setItem(preview ? 'synod.demo.sidebar' : 'synod.sidebar', open ? 'open' : 'closed');
     } catch {
       // The current window still remembers its layout.
     }
@@ -328,9 +333,8 @@ export function SynodOrchestrator({
   }
   function chooseFolder() {
     if (session) return;
-    if (!task && window.electronAPI) {
-      void window.electronAPI
-        .openProjectFolder()
+    if (!task && pickFolder) {
+      void pickFolder()
         .then((path) => {
           if (path) setDraft((previous) => ({ ...previous, defaultRepoPath: path }));
         })
@@ -359,6 +363,7 @@ export function SynodOrchestrator({
         const next = await api.getStatus(id);
         if (version !== loadVersion.current) return;
         const t = changeView(() => {
+          if (version !== loadVersion.current) return;
           setExchange('');
           setSession(undefined);
           setQuestions([]);
@@ -372,7 +377,7 @@ export function SynodOrchestrator({
           setGraph(false);
           setNotice('');
           setSelectedId(currentStep(next)?.id ?? null);
-          const history = eventHistory.current.get(next.id) ?? (preview ? getPreviewEvents(next.id) : []);
+          const history = eventHistory.current.get(next.id) ?? initialEvents?.(next.id) ?? [];
           eventHistory.current.set(next.id, history);
           setEvents(history);
           setTab('summary');
@@ -384,20 +389,22 @@ export function SynodOrchestrator({
         if (version === loadVersion.current) setBusy(false);
       }
     },
-    [api, preview],
+    [api, initialEvents],
   );
 
   useEffect(() => {
     let cancelled = false;
     const selectionVersion = loadVersion;
+    const version = ++listVersion.current;
     api
       .listRuns(50)
-      .then(async (list) => {
-        if (cancelled) return;
+      .then((list) => {
+        if (cancelled || version !== listVersion.current) return;
         setRuns(list);
       })
-      .catch((err) => {
-        if (!cancelled) console.warn('Legacy run history unavailable', err);
+      .catch(() => {
+        if (!cancelled && version === listVersion.current)
+          setError('Could not load workflow history. Check the local engine and reload.');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -406,13 +413,13 @@ export function SynodOrchestrator({
       cancelled = true;
       selectionVersion.current++;
     };
-  }, [api, selectRun, preview]);
+  }, [api]);
   const finishStream = useCallback(
     (end: Parameters<Parameters<ISynodAPI['onStreamEnd']>[0]>[0]) => {
       setStreamId(null);
       setNotice('');
       if (end.error) {
-        if (/cancel/i.test(end.error)) setNotice('Execution cancelled.');
+        if (end.error === 'Cancelled by user') setNotice('Execution cancelled.');
         else setError(end.error);
       }
       const id = runIdRef.current;
@@ -457,23 +464,29 @@ export function SynodOrchestrator({
       });
       setRun((previous) => events.reduce(applyEngineEventToRun, previous));
     }
-    const unsubscribe = api.onEvent(({ event, streamId: incoming }) =>
-      streams.receive(incoming, () => {
-        batch.push(event);
-        if (!frame) frame = requestAnimationFrame(flush);
-      }),
-    );
-    const unsubscribeEnd = api.onStreamEnd((end) =>
-      streams.end(end, (result) => {
-        flush();
-        finishStream(result);
-      }),
-    );
-    return () => {
+
+    try {
+      const unsubscribe = subscribeWorkflow(
+        api,
+        ({ event, streamId: incoming }) =>
+          streams.receive(incoming, () => {
+            batch.push(event);
+            if (!frame) frame = requestAnimationFrame(flush);
+          }),
+        (end) =>
+          streams.end(end, (result) => {
+            flush();
+            finishStream(result);
+          }),
+      );
+      return () => {
+        cancelAnimationFrame(frame);
+        unsubscribe();
+      };
+    } catch {
       cancelAnimationFrame(frame);
-      unsubscribe();
-      unsubscribeEnd();
-    };
+      setSubscriptionFailed(true);
+    }
   }, [api, streams, finishStream]);
 
   useEffect(() => {
@@ -604,7 +617,8 @@ export function SynodOrchestrator({
     if (!streamId || busy) return;
     setBusy(true);
     try {
-      await api.cancelRun(streamId);
+      if (!(await api.cancelRun(streamId)) && streams.accepts(streamId))
+        setError('Stop was not confirmed. Check task status before retrying.');
     } catch (err) {
       setError(String(err));
     } finally {
@@ -617,7 +631,7 @@ export function SynodOrchestrator({
     requestAnimationFrame(() => searchRef.current?.focus());
   }
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!active || loading || document.querySelector('dialog[open]')) return;
+    if (!active || loading || subscriptionFailed || document.querySelector('dialog[open]')) return;
     const scope = shortcutScope(event.target);
     if (scope === 'terminal') return;
     if (event.key === 'Escape' && sheet && !terminalOpen && scope === 'workspace') {
@@ -661,6 +675,15 @@ export function SynodOrchestrator({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  if (subscriptionFailed) {
+    return (
+      <main className="runtime-failure">
+        <p role="alert">Could not connect to workflow events. Reload Synod to try again.</p>
+        <button className="synod-button synod-primary" onClick={() => window.location.reload()}>Retry</button>
+      </main>
+    );
+  }
 
   const rollbackCommand =
     task && rollback ? 'synod rollback --run-id=' + quote(task.id) + ' --step=' + quote(rollback.id) : '';
@@ -755,11 +778,12 @@ export function SynodOrchestrator({
         )}
       </nav>
       <footer>
-        {preview && task && <p className="preview-mode">Browser preview</p>}
-        <ActionButton className="rail-item" onClick={openTerminal}>
-          <TerminalSquare size={17} />
-          Terminal<kbd>{modifierKey} `</kbd>
-        </ActionButton>
+        {terminal && (
+          <ActionButton className="rail-item" onClick={openTerminal}>
+            <TerminalSquare size={17} />
+            Terminal<kbd>{modifierKey} `</kbd>
+          </ActionButton>
+        )}
         <div className="rail-bottom">
           <ActionButton
             className="rail-item"
@@ -933,15 +957,17 @@ export function SynodOrchestrator({
               </>
             )}
           </div>
-          <ActionButton
-            className="synod-icon-button top-terminal"
-            aria-label="Toggle terminal"
-            aria-expanded={terminalOpen}
-            title={'Terminal (' + modifierKey + ' + `)'}
-            onClick={openTerminal}
-          >
-            <TerminalSquare size={18} />
-          </ActionButton>
+          {terminal && (
+            <ActionButton
+              className="synod-icon-button top-terminal"
+              aria-label="Toggle terminal"
+              aria-expanded={terminalOpen}
+              title={'Terminal (' + modifierKey + ' + `)'}
+              onClick={openTerminal}
+            >
+              <TerminalSquare size={18} />
+            </ActionButton>
+          )}
           {windowControls}
         </header>
         {error && (
@@ -1199,7 +1225,7 @@ export function SynodOrchestrator({
         {[
           ['New task', modifierKey + ' N'],
           ['Search tasks', modifierKey + ' K'],
-          ['Terminal', modifierKey + ' `'],
+          ...(terminal ? [['Terminal', modifierKey + ' `']] : []),
           ['Run ready steps', modifierKey + ' R'],
           ['Select graph step', 'Arrow keys'],
           ['Output / Changes / Stream', '1 / 2 / 3'],

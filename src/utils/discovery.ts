@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { useEffect, useState } from 'react';
 import { validateRoutes, type Routes } from '../boss';
 import { type AgentScan, agentId } from './agents';
@@ -5,14 +6,15 @@ import { type AgentScan, agentId } from './agents';
 export const serverRoute = (v: string) => !agentId(v) && v !== 'manual' && v !== 'local';
 
 export function useDiscovery(enabled: boolean) {
+  const { discover, kind } = useRuntime();
   const [scan, setScan] = useState<AgentScan>();
   const [count, setCount] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!enabled || !window.electronAPI) return;
+    if (!enabled || !discover) return;
     let live = true;
-    Promise.all([window.electronAPI.installedAgents(), window.electronAPI.modelOrigin()])
-      .then(([installed, origin]) => {
+    discover()
+      .then(({ installed, origin }) => {
         if (live) setScan({ installed, origin });
       })
       .catch(() => {
@@ -21,9 +23,10 @@ export function useDiscovery(enabled: boolean) {
     return () => {
       live = false;
     };
-  }, [enabled, count]);
+  }, [enabled, count, discover]);
   return {
     scan,
+    simulated: kind === 'demo',
     failed,
     refresh: () => {
       setScan(undefined);
@@ -33,11 +36,11 @@ export function useDiscovery(enabled: boolean) {
   };
 }
 
-export function checkBoss(value: Routes, scan?: AgentScan) {
+export function checkBoss(value: Routes, { scan, simulated }: ReturnType<typeof useDiscovery>) {
   if (Object.values(value).some((v) => !v.trim()))
     throw Error('Enter a model ID for each stage using a server.');
   validateRoutes(value);
-  if (!window.electronAPI) return;
+  if (simulated) return;
   if (!scan && Object.values(value).some((v) => v === '@codex' || serverRoute(v)))
     throw Error('Rescan installed apps and wait for the check to finish.');
   if (Object.values(value).includes('@codex') && !scan?.installed.includes('codex'))

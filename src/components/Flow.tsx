@@ -1,3 +1,4 @@
+import { useRuntime } from '../runtime/useRuntime';
 import { ActionButton } from './Controls';
 import { memo, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -64,6 +65,7 @@ const Changes = memo(function Changes({ diff, open }: { diff: string; open: () =
 });
 
 export function Flow({ run, selected, events, dev, locked, inspect, approve, rerun, undo, compose }: Props) {
+  const { clipboardHandoff } = useRuntime();
   return (
     <div className="flow-feed">
       <h1 className="goal">{run.goal}</h1>
@@ -127,7 +129,7 @@ export function Flow({ run, selected, events, dev, locked, inspect, approve, rer
                     Working on it…
                   </p>
                 )}
-                {live && window.electronAPI && step.runner === 'browser_handoff' && (
+                {live && clipboardHandoff && step.runner === 'browser_handoff' && (
                   <p className="flow-note">
                     Paste the prompt from your clipboard into your browser, then copy the answer starting with{' '}
                     <code>SYNOD_REPLY:{step.id}</code>.
