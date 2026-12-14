@@ -3,6 +3,7 @@ import path from 'path';
 import { installedAgents } from './agents';
 import { modelEndpoint } from './bossMemory';
 import { BossHost } from './boss';
+import { ConversationHost } from './conversationHost';
 import { WorkspaceConfig } from './config';
 import { terminalDirectory, validArguments } from './validation';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -57,6 +58,30 @@ const bossHost=()=>boss??=new BossHost(path.join(app.getPath('userData'),'boss')
 handle('synod:boss',(_,input)=>bossHost().request(input));
 handle('synod:boss-list',()=>bossHost().list());
 handle('synod:boss-stop',()=>boss?.stop());
+
+let chat: ConversationHost | undefined;
+let unsubscribeChat: (() => void) | undefined;
+function conversation(event: Electron.IpcMainInvokeEvent) {
+  if (!chat) {
+    if (!app.requestSingleInstanceLock()) {
+      throw Error('Conversation history is open in another Synod instance.');
+    }
+    chat = new ConversationHost(path.join(app.getPath('userData'), 'conversations'));
+  }
+  const source = generation;
+  unsubscribeChat ??= chat.subscribe(payload => {
+    if (source === generation && trusted(event)) event.sender.send('synod:conversation-event', payload);
+  });
+  return chat;
+}
+
+handle('synod:conversation-list', event => conversation(event).list());
+handle('synod:conversation-create', (event, workspace) => conversation(event).create(workspace));
+handle('synod:conversation-get', (event, id) => conversation(event).get(id));
+handle('synod:conversation-send', (event, input) => conversation(event).send(input));
+handle('synod:conversation-stop', (event, id) => conversation(event).stop(id));
+handle('synod:conversation-rename', (event, id, title) => conversation(event).rename(id, title));
+handle('synod:conversation-remove', (event, id) => conversation(event).remove(id));
 
 let config: WorkspaceConfig | undefined;
 function workspaceConfig() {
@@ -266,10 +291,13 @@ function createWindow() {
   });
   const releaseRenderer = () => {
     generation++;
+    unsubscribeChat?.();
+    unsubscribeChat = undefined;
+    const stoppingChat = chat?.stopAll();
     boss?.stop();
     closeTerminals();
     const closing = synodEngineInstance?.cancelAll();
-    drain = Promise.all([drain,closing,Promise.allSettled([...pending])]).then(() => {});
+    drain = Promise.all([drain, closing, stoppingChat, Promise.allSettled([...pending])]).then(() => {});
   };
   contents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument && isAppDocument(event.url, entryURL)) releaseRenderer();
@@ -287,12 +315,13 @@ app.whenReady().then(createWindow);
 
 let waitingToQuit = false;
 app.on('before-quit', event => {
-  if (!synodEngineInstance?.activeRunCount() && !terminals.size && !stopping.size) return;
+  if (!synodEngineInstance?.activeRunCount() && !terminals.size && !stopping.size && !chat?.generating) return;
   event.preventDefault();
   if (waitingToQuit) return;
   waitingToQuit = true;
   closeTerminals();
-  void Promise.all([synodEngineInstance?.cancelAll(), ...Array.from(stopping.values(), t => t.done)]).then(() => {
+  void Promise.all([synodEngineInstance?.cancelAll(), chat?.stopAll(),
+    ...Array.from(stopping.values(), t => t.done)]).then(() => {
     waitingToQuit = false;
     app.quit();
   });

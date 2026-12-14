@@ -2,12 +2,14 @@ import { createBossPreview } from '../utils/bossPreview';
 import { createSynodPreviewApi, getPreviewEvents } from '../utils/synodPreview';
 import { configuration, isConfig } from './configuration';
 import type { Runtime } from './types';
+import { createDemoConversationApi } from '../conversation/demoAdapter';
 
 const key = 'synod_workspace_config'; // Existing browser-only preferences
 
 export function demoRuntime(): Runtime {
   return {
     kind: 'demo',
+    conversation: createDemoConversationApi(),
     clipboardHandoff: false,
     modifierKey: globalThis.navigator?.platform?.startsWith('Mac') ? '⌘' : 'Ctrl',
     workflows: createSynodPreviewApi(),

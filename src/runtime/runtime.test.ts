@@ -175,6 +175,37 @@ describe('desktop delegation', () => {
     expect(r.terminal).toBeUndefined();
     expect(r.controls).toBeUndefined();
     expect(r.chooseFolder).toBeUndefined();
+    expect(r.conversation).toBeUndefined();
+  });
+
+  it('exposes complete optional conversation bridge and rejects incomplete conversation bridge', () => {
+    const bridge: IElectronAPI = {
+      ...desktop(),
+      conversation: {
+        list: vi.fn(),
+        create: vi.fn(),
+        get: vi.fn(),
+        send: vi.fn(),
+        stop: vi.fn(),
+        rename: vi.fn(),
+        remove: vi.fn(),
+        subscribe: vi.fn(),
+      },
+    };
+    const r = connect(bridge);
+    expect(r.conversation).toBe(bridge.conversation);
+
+    const broken: IElectronAPI = {
+      ...desktop(),
+      conversation: {
+        ...bridge.conversation!,
+        subscribe: undefined as unknown as NonNullable<IElectronAPI['conversation']>['subscribe'],
+      },
+    };
+    expect(createRuntime({ desktop: true, demo: false, bridge: broken })).toEqual({
+      kind: 'electron',
+      state: 'error',
+    });
   });
 
   it('owns one event pair per mount and ignores late callbacks after cleanup', () => {
@@ -344,5 +375,28 @@ describe('explicit demo', () => {
     expect(end).toHaveBeenCalledWith(expect.objectContaining({ streamId, exitCode: 0 }));
     off();
     expect(await demo().workflows.listRuns()).toHaveLength(3);
+  });
+
+  it('provides isolated in-memory conversation only in explicit demo mode without network calls', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const r = ready(createRuntime({ ...browser, demo: true }));
+    expect(r.conversation).toBeDefined();
+    const conv = await r.conversation!.create();
+    const reply = await r.conversation!.send({
+      conversationId: conv.id,
+      content: 'Hi Boss!',
+      model: 'gpt-4o',
+      requestId: 'demo-req-1',
+    });
+    expect(reply.messages).toHaveLength(2);
+    expect(reply.messages[1].content).toContain('Demo preview');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Non-demo web launch remains unavailable and never falls back to demo conversation
+    expect(createRuntime({ desktop: false, demo: false })).toEqual({
+      kind: 'web',
+      state: 'unavailable',
+    });
   });
 });

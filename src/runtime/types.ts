@@ -1,4 +1,5 @@
 import type { BossAPI } from '../boss';
+import type { ConversationAPI } from '../conversation/types';
 import type { EngineEvent, ISynodAPI } from '../types';
 import type { AgentScan } from '../utils/agents';
 
@@ -25,6 +26,7 @@ export interface WindowControls {
 }
 
 interface Services {
+  conversation?: ConversationAPI;
   boss: BossAPI;
   workflows: ISynodAPI;
   config: Configuration;

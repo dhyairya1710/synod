@@ -195,6 +195,7 @@ export interface ISynodAPI {
 }
 
 export interface IElectronAPI {
+  conversation?: import('./conversation/types').ConversationAPI;
   boss: import('./boss').BossAPI;
   platform: string;
   synod: ISynodAPI;

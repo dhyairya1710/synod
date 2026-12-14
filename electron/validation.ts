@@ -1,6 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import { record } from './config';
+import {
+  isConversationUuid as conversationId, isSafeNonBlankText as chatText, validateSendMessageInput,
+} from '../src/conversation/validation';
+import { getProviderCapability } from '../src/conversation/capabilities';
 
 type Rule = (value:unknown) => boolean;
 const text = (value:unknown): value is string => typeof value === 'string' && value.length <= 65536 && !!value.trim() && !value.includes('\0');
@@ -18,6 +22,17 @@ function options(required: Record<string,Rule>, fields:Record<string,Rule>): Rul
 }
 const terminal:Rule = value => text(value) && /^[\w-]{1,128}$/.test(value);
 const channels:Record<string,Rule[]> = {
+  'synod:conversation-list': [],
+  'synod:conversation-create': [optional(value => chatText(value, 4096))],
+  'synod:conversation-get': [conversationId],
+  'synod:conversation-send': [value => {
+    try {
+      return getProviderCapability(validateSendMessageInput(value).model).supported;
+    } catch { return false; }
+  }],
+  'synod:conversation-stop': [conversationId],
+  'synod:conversation-rename': [conversationId, value => chatText(value, 120)],
+  'synod:conversation-remove': [conversationId],
   'synod:boss-list':[], 'synod:boss-stop':[],
   'synod:boss':[value=>{
     record(value);

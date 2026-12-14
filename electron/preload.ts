@@ -1,4 +1,5 @@
 import type { IpcRendererEvent } from 'electron';
+import type { ConversationEvent } from '../src/conversation/types';
 import type {
   EngineEvent,
   IElectronAPI,
@@ -10,6 +11,27 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
+  conversation: {
+    list: () => ipcRenderer.invoke('synod:conversation-list'),
+    create: workspace => ipcRenderer.invoke('synod:conversation-create', workspace),
+    get: id => ipcRenderer.invoke('synod:conversation-get', id),
+    send: input => ipcRenderer.invoke('synod:conversation-send', input),
+    stop: id => ipcRenderer.invoke('synod:conversation-stop', id),
+    rename: (id, title) => ipcRenderer.invoke('synod:conversation-rename', id, title),
+    remove: id => ipcRenderer.invoke('synod:conversation-remove', id),
+    subscribe(callback) {
+      let live = true;
+      const listener = (_event: IpcRendererEvent, payload: ConversationEvent) => {
+        if (live) callback(payload);
+      };
+      ipcRenderer.on('synod:conversation-event', listener);
+      return () => {
+        if (!live) return;
+        live = false;
+        ipcRenderer.removeListener('synod:conversation-event', listener);
+      };
+    },
+  },
   boss:{
     request: input=>ipcRenderer.invoke('synod:boss',input),
     list: ()=>ipcRenderer.invoke('synod:boss-list'),

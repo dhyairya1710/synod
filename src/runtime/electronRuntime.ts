@@ -48,9 +48,14 @@ export function electronRuntime(bridge: IElectronAPI): Runtime {
   if (hasShell) complete(shell);
   if (hasChrome) complete(chrome);
   if (openProjectFolder !== undefined) complete([openProjectFolder]);
+  const chat = bridge.conversation;
+  if (chat !== undefined) complete([
+    chat.list, chat.create, chat.get, chat.send, chat.stop, chat.rename, chat.remove, chat.subscribe,
+  ]);
 
   return {
     kind: 'electron',
+    conversation: chat,
     boss,
     workflows: synod,
     clipboardHandoff: true,
