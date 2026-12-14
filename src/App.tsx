@@ -337,6 +337,8 @@ function App() {
               models={models}
               onModels={changeModels}
               defaults={defaults}
+              chatModelConfig={config.chat_model}
+              onSaveChatModel={(model) => updateConfig({ chat_model: model })}
               onRepoChange={setActiveRepoPath}
             />
           )}

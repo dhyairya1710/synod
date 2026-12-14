@@ -3,6 +3,8 @@ import { ActionButton, InputField, SelectField } from './Controls';
 import { useLayoutEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Folder, X } from 'lucide-react';
+import { getProviderCapability } from '../conversation/capabilities';
+import { useDiscovery } from '../utils/discovery';
 import type { SynodDefaultRunner, SynodWorkspaceDefaults } from '../utils/synodOrchestrator';
 import { parseWorkspaceDefaults, workspaceDefaultsToConfig } from '../utils/synodOrchestrator';
 import './SettingsModal.css';
@@ -21,6 +23,11 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
   const id = useId();
   const initialDefaults = parseWorkspaceDefaults(config);
 
+  const { chooseFolder, kind } = useRuntime();
+  const preview = kind === 'demo';
+  const discovery = useDiscovery(!preview);
+  const initialChatModel = config.chat_model ?? (preview ? 'demo-preview' : '');
+  const [chatModel, setChatModel] = useState(initialChatModel);
   const [draft, setDraft] = useState<SynodWorkspaceDefaults>(initialDefaults);
   const [browseError, setBrowseError] = useState('');
 
@@ -34,7 +41,6 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
     };
   }, []);
 
-  const { chooseFolder } = useRuntime();
   const handleBrowse = async () => {
     if (!chooseFolder) return;
     setBrowseError('');
@@ -49,12 +55,28 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
   };
 
   const [saving, setSaving] = useState(false);
+  const buildUpdates = (): Record<string, string> => {
+    const trimmedModel = chatModel.trim();
+    const updates = workspaceDefaultsToConfig(draft);
+    if (trimmedModel || 'chat_model' in config || preview) {
+      updates.chat_model = trimmedModel;
+    }
+    return updates;
+  };
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (saving) return;
+    const trimmedModel = chatModel.trim();
+    if (trimmedModel) {
+      const cap = getProviderCapability(trimmedModel);
+      if (!cap.supported) {
+        setBrowseError(cap.reason);
+        return;
+      }
+    }
     setSaving(true);
     try {
-      await updateConfig(workspaceDefaultsToConfig(draft));
+      await updateConfig(buildUpdates());
       onClose();
     } catch (err) {
       setBrowseError(String(err));
@@ -75,8 +97,8 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
       <form onSubmit={handleSubmit}>
         <div className="dialog-heading">
           <div>
-            <h2 id={`${id}-title`}>Workspace defaults</h2>
-            <p>Choose a folder here. Set Boss AI stage models in the composer.</p>
+            <h2 id={`${id}-title`}>Workspace &amp; model settings</h2>
+            <p>Configure your conversation model and workspace defaults.</p>
           </div>
           <ActionButton type="button" className="synod-icon-button" aria-label="Close defaults" onClick={onClose}>
             <X size={18} />
@@ -84,6 +106,27 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
         </div>
 
         <div className="settings-fields">
+          <div className="setting-row">
+            <label htmlFor={id + '-chat-model'}>
+              Conversation model
+              <small>
+                {preview
+                  ? 'Demo mode simulates responses in memory (default: demo-preview). Clear to preview unavailable setup.'
+                  : `OpenAI-compatible model ID for natural chat. Host endpoint: ${discovery.scan?.origin ?? 'checking…'}. API keys stay in SYNOD_CHAT_KEY.`}
+              </small>
+            </label>
+            <InputField
+              id={id + '-chat-model'}
+              className="settings-mono-input"
+              spellCheck={false}
+              value={chatModel}
+              placeholder={preview ? 'demo-preview' : 'gpt-4o or qwen2.5-coder:14b'}
+              onChange={(event) => {
+                setChatModel(event.target.value);
+                setBrowseError('');
+              }}
+            />
+          </div>
           <div className="setting-row">
             <label htmlFor={id + '-repo'}>
               Workspace path<small>Folder for new tasks.</small>
@@ -182,9 +225,20 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
             onClick={async () => {
               setBrowseError('');
               try {
-                if (JSON.stringify(draft) !== JSON.stringify(initialDefaults)) {
+                if (
+                  JSON.stringify(draft) !== JSON.stringify(initialDefaults) ||
+                  chatModel.trim() !== initialChatModel
+                ) {
+                  const trimmedModel = chatModel.trim();
+                  if (trimmedModel) {
+                    const cap = getProviderCapability(trimmedModel);
+                    if (!cap.supported) {
+                      setBrowseError(cap.reason);
+                      return;
+                    }
+                  }
                   setSaving(true);
-                  await updateConfig(workspaceDefaultsToConfig(draft));
+                  await updateConfig(buildUpdates());
                 }
                 onSetup();
               } catch (err) {
@@ -193,7 +247,10 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
               }
             }}
           >
-            {JSON.stringify(draft) !== JSON.stringify(initialDefaults) ? 'Save & open setup' : 'Open setup'}
+            {JSON.stringify(draft) !== JSON.stringify(initialDefaults) ||
+            chatModel.trim() !== initialChatModel
+              ? 'Save & open setup'
+              : 'Open setup'}
           </ActionButton>
           <ActionButton type="button" className="synod-button" onClick={onClose}>
             Cancel

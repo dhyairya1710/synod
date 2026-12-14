@@ -18,6 +18,7 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Blocks,
   Bug,
@@ -27,6 +28,7 @@ import {
   Clipboard,
   CodeXml,
   Folder,
+  GitBranch,
   GitFork,
   ListTree,
   PanelLeft,
@@ -35,12 +37,28 @@ import {
   Settings,
   SquarePen,
   TerminalSquare,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { EngineEvent, ISynodAPI, SynodRunSummary, SynodStepNode, SynodWorkflowRun } from '../types';
 import type { SynodWorkspaceDefaults } from '../utils/synodOrchestrator';
 import { applyEngineEventToRun, getActionAvailability, verificationResult } from '../utils/synodOrchestrator';
+import {
+  applyConversationEvent,
+  clearConversationError,
+  createInitialConversationState,
+  isConversationStreaming,
+  removeConversationFromState,
+  renameConversationInState,
+  resolveConversationProvider,
+  setConversationSummaries,
+  setPendingSubmission,
+  upsertConversationRecord,
+  type ConversationStoreState,
+} from '../utils/conversationState';
+import { useDiscovery } from '../utils/discovery';
 import { StreamLifecycle } from '../utils/streamLifecycle';
+import { ChatWorkspace } from './ChatWorkspace';
 import { StepInspector } from './StepInspector';
 import type { InspectorTab } from './StepInspector';
 import { WorkflowCanvas } from './WorkflowCanvas';
@@ -71,6 +89,8 @@ interface Props {
   settingsReady: boolean;
   models: Routes;
   onModels(models: Routes): void;
+  chatModelConfig?: string;
+  onSaveChatModel?: (model: string) => Promise<void>;
   onSettings(): void;
   onTerminal(): void;
   terminalOpen: boolean;
@@ -116,12 +136,21 @@ export function SynodOrchestrator({
   settingsReady,
   models,
   onModels,
+  chatModelConfig,
+  onSaveChatModel,
   onTerminal,
   terminalOpen,
   windowControls,
 }: Props) {
-  const { kind, workflows: api, boss, terminal, chooseFolder: pickFolder, initialEvents, modifierKey } = useRuntime();
+  const { kind, workflows: api, boss, conversation, terminal, chooseFolder: pickFolder, initialEvents, modifierKey } = useRuntime();
   const preview = kind === 'demo';
+  const chatDiscovery = useDiscovery(!preview && !!conversation);
+  const [chatState, setChatState] = useState<ConversationStoreState>(createInitialConversationState);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const [showWorkflowLauncher, setShowWorkflowLauncher] = useState(false);
+  const chatLoadVersion = useRef(0);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const [interviewModels, setInterviewModels] = useState(models);
   const [rows, setRows] = useState<Row[]>([]);
   const [questions, setQuestions] = useState<string[]>([]);
@@ -146,6 +175,29 @@ export function SynodOrchestrator({
       generation.current++;
     };
   }, [refreshBoss]);
+
+  useEffect(() => {
+    if (!conversation) return;
+    let cancelled = false;
+    void conversation
+      .list()
+      .then((list) => {
+        if (!cancelled) setChatState((prev) => setConversationSummaries(prev, list));
+      })
+      .catch((err) => {
+        if (!cancelled) setError(`Could not load conversations. ${String(err)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation]);
+
+  useEffect(() => {
+    if (!conversation) return;
+    return conversation.subscribe((event) => {
+      setChatState((prev) => applyConversationEvent(prev, event));
+    });
+  }, [conversation]);
   const [runs, setRuns] = useState<SynodRunSummary[]>([]);
   const [run, setRun] = useState<SynodWorkflowRun | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -202,6 +254,19 @@ export function SynodOrchestrator({
   const useFix = selected?.status.state === 'failed' && availability.canFixSelectedStep;
   const messageKey = JSON.stringify([task?.id, selected?.id]);
   const repo = session?.brief.repo || task?.repo_path || settings.defaultRepoPath;
+  const providerStatus = resolveConversationProvider({
+    hasConversationApi: !!conversation,
+    preview,
+    configuredChatModel: chatModelConfig,
+    bossTriageRoute: models.triage_grill,
+    scan: chatDiscovery.scan,
+  });
+  const activeConversation = activeChatId ? (chatState.threads[activeChatId] ?? null) : null;
+  const activeChatKey = activeChatId ?? '__new__';
+  const activeChatStreaming = isConversationStreaming(chatState, activeChatId);
+  const filteredConversations = chatState.summaries.filter((item) =>
+    (item.title + ' ' + (item.workspace ?? '')).toLowerCase().includes(filter.toLowerCase()),
+  );
   const filteredRuns = runs.filter((item) =>
     (item.goal + ' ' + item.repo_path).toLowerCase().includes(filter.toLowerCase()),
   );
@@ -275,13 +340,16 @@ export function SynodOrchestrator({
   }
   function newTask() {
     if (busy || streamId || loading) return;
-    if (inBoss || task) changeView(clearTask, true);
+    if (inBoss || task || showWorkflowLauncher) changeView(clearTask, true);
     else clearTask();
   }
   function clearTask() {
     setExchange('');
     ++loadVersion.current;
+    ++chatLoadVersion.current;
     runIdRef.current = null;
+    setActiveChatId(null);
+    setShowWorkflowLauncher(false);
     setSession(undefined);
     setQuestions([]);
     setGreeting('');
@@ -297,7 +365,122 @@ export function SynodOrchestrator({
     setGraphMounted(false);
     setAutoMode(false);
     mobileRail.current?.close();
-    requestAnimationFrame(() => input.current?.focus());
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }
+  function openWorkflowLauncher(seedGoal?: string) {
+    if (busy || streamId || loading) return;
+    mobileRail.current?.close();
+    changeView(() => {
+      clearTask();
+      setShowWorkflowLauncher(true);
+      if (seedGoal) setGoal(seedGoal);
+      requestAnimationFrame(() => input.current?.focus());
+    });
+  }
+  async function selectConversation(id: string) {
+    if (busy || streamId || loading || !conversation) return;
+    const version = ++chatLoadVersion.current;
+    mobileRail.current?.close();
+    changeView(() => {
+      setExchange('');
+      setSession(undefined);
+      setQuestions([]);
+      setGreeting('');
+      setRun(null);
+      setSelectedId(null);
+      setSheet(false);
+      setGraph(false);
+      setShowWorkflowLauncher(false);
+      setActiveChatId(id);
+      requestAnimationFrame(() => chatInputRef.current?.focus());
+    });
+    try {
+      const loaded = await conversation.get(id);
+      if (version !== chatLoadVersion.current) return;
+      setChatState((prev) => upsertConversationRecord(prev, loaded));
+    } catch (err) {
+      if (version === chatLoadVersion.current) {
+        setError(`Could not open conversation. ${String(err)}`);
+      }
+    }
+  }
+  async function executeChatSend(
+    targetId: string | null,
+    content: string,
+    existingRequestId?: string,
+  ) {
+    if (!conversation || !providerStatus.available || !content.trim()) return;
+    const requestId = existingRequestId ?? crypto.randomUUID();
+    let convId = targetId;
+    if (!convId) {
+      try {
+        const created = await conversation.create(repo || undefined);
+        convId = created.id;
+        setChatState((prev) => upsertConversationRecord(prev, created));
+        setActiveChatId(convId);
+      } catch (err) {
+        setError(`Could not start conversation. ${String(err)}`);
+        return;
+      }
+    }
+    if (!existingRequestId) {
+      setChatDrafts((prev) => ({
+        ...prev,
+        [targetId ?? '__new__']: '',
+        [convId!]: '',
+      }));
+    }
+    setChatState((prev) =>
+      clearConversationError(
+        setPendingSubmission(prev, convId!, {
+          requestId,
+          content,
+          model: providerStatus.model,
+          status: 'sending',
+        }),
+        convId!,
+      ),
+    );
+    try {
+      const updated = await conversation.send({
+        conversationId: convId,
+        content,
+        model: providerStatus.model,
+        requestId,
+      });
+      setChatState((prev) =>
+        setPendingSubmission(upsertConversationRecord(prev, updated), convId!, null),
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setChatState((prev) =>
+        setPendingSubmission(prev, convId!, {
+          requestId,
+          content,
+          model: providerStatus.model,
+          status: 'failed',
+          error: message,
+        }),
+      );
+    }
+  }
+  async function renameConversation(id: string, title: string) {
+    if (!conversation) return;
+    await conversation.rename(id, title);
+    setChatState((prev) => renameConversationInState(prev, id, title));
+  }
+  async function deleteConversation(id: string) {
+    if (!conversation) return;
+    setChatState((prev) => removeConversationFromState(prev, id));
+    if (activeChatId === id) {
+      setActiveChatId(null);
+      requestAnimationFrame(() => chatInputRef.current?.focus());
+    }
+    try {
+      await conversation.remove(id);
+    } catch (err) {
+      setError(`Could not delete conversation. ${String(err)}`);
+    }
   }
   function readStep(node: SynodStepNode) {
     requestAnimationFrame(() => {
@@ -581,6 +764,7 @@ export function SynodOrchestrator({
         (r) =>
           changeView(() => {
             clearTask();
+            setShowWorkflowLauncher(false);
             setSession(r.session);
           })?.updateCallbackDone,
       )
@@ -713,7 +897,7 @@ export function SynodOrchestrator({
       </header>
       <ActionButton className="rail-item new-task" onClick={newTask} disabled={busy || loading || !!streamId}>
         <SquarePen size={17} />
-        New task<kbd>{modifierKey} N</kbd>
+        New chat<kbd>{modifierKey} N</kbd>
       </ActionButton>
       <label className="rail-item search-tasks">
         <Search size={17} />
@@ -739,14 +923,68 @@ export function SynodOrchestrator({
           }}
           type="search"
           value={filter}
-          placeholder="Search tasks"
-          aria-label="Search tasks"
+          placeholder="Search history"
+          aria-label="Search chats and tasks"
           onChange={(e) => setFilter(e.target.value)}
         />
         {!filter && <kbd>{modifierKey} K</kbd>}
       </label>
-      <h2>Recent tasks</h2>
-      <nav aria-label="Recent tasks">
+      <nav aria-label="Conversations and tasks">
+        <div className="rail-section-head">
+          <h2>Conversations</h2>
+        </div>
+        {filteredConversations.map((conv) => {
+          const streamingConv = isConversationStreaming(chatState, conv.id);
+          const selectedConv = !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
+          return (
+            <div className="chat-nav-row" key={conv.id}>
+              <ActionButton
+                type="button"
+                className="run-row"
+                onKeyDown={moveTaskFocus}
+                aria-current={selectedConv || undefined}
+                disabled={busy || loading || !!streamId}
+                onClick={() => void selectConversation(conv.id)}
+                title={conv.title + (conv.workspace ? ' · ' + conv.workspace : '')}
+              >
+                <i data-state={streamingConv ? 'streaming' : undefined} aria-hidden="true" />
+                <span className="truncated">{conv.title}</span>
+                <time dateTime={conv.updatedAt}>
+                  {new Date(conv.updatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </time>
+              </ActionButton>
+              <ActionButton
+                type="button"
+                className="synod-icon-button chat-nav-delete"
+                aria-label={`Delete ${conv.title}`}
+                title="Delete conversation"
+                onClick={() => void deleteConversation(conv.id)}
+              >
+                <Trash2 size={14} />
+              </ActionButton>
+            </div>
+          );
+        })}
+        {!filteredConversations.length && (
+          <p>{filter ? 'No matching conversations.' : 'Start a natural chat with Boss.'}</p>
+        )}
+
+        <div className="rail-section-head">
+          <h2>Workflows</h2>
+          <ActionButton
+            type="button"
+            className="rail-section-btn"
+            disabled={busy || loading || !!streamId}
+            onClick={() => openWorkflowLauncher()}
+            title="Start a staged file-editing workflow"
+          >
+            <GitBranch size={12} />
+            New
+          </ActionButton>
+        </div>
         {bossRows.map((row) => (
           <ActionButton
             type="button"
@@ -770,11 +1008,13 @@ export function SynodOrchestrator({
           disabled={busy || !!streamId}
           onSelect={(id) => {
             mobileRail.current?.close();
+            setShowWorkflowLauncher(false);
+            setActiveChatId(null);
             void selectRun(id);
           }}
         />
         {!filteredRuns.length && !bossRows.length && (
-          <p>{loading ? 'Loading tasks…' : filter ? 'No matching tasks.' : 'Your tasks will appear here.'}</p>
+          <p>{loading ? 'Loading workflows…' : filter ? 'No matching workflows.' : 'No file workflows yet.'}</p>
         )}
       </nav>
       <footer>
@@ -923,9 +1163,21 @@ export function SynodOrchestrator({
           <div className="view-tools">
             {!task ? (
               <span className="boss-mode">
-                <Blocks size={15} /> Boss AI
-                {inBoss && (
-                  <span className="truncated">{bossName(session?.brief.models ?? interviewModels)}</span>
+                <Blocks size={15} />{' '}
+                {inBoss || showWorkflowLauncher ? (
+                  <>
+                    Workflow
+                    {inBoss && (
+                      <span className="truncated">{bossName(session?.brief.models ?? interviewModels)}</span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    Boss Chat
+                    <span className="truncated">
+                      {providerStatus.available ? providerStatus.model : 'Setup needed'}
+                    </span>
+                  </>
                 )}
               </span>
             ) : (
@@ -1017,12 +1269,20 @@ export function SynodOrchestrator({
               else changeView(() => setQuestions([]), true);
             }}
           />
-        ) : !task ? (
+        ) : !task && showWorkflowLauncher ? (
           <div className="home grain">
             {contours}
             <section className="home-center">
+              <ActionButton
+                type="button"
+                className="synod-button workflow-back-btn"
+                onClick={() => setShowWorkflowLauncher(false)}
+              >
+                <ArrowLeft size={15} />
+                Back to chat
+              </ActionButton>
               <SynodMark />
-              <h1>{greeting || 'What shall we build?'}</h1>
+              <h1>{greeting || 'Start a staged workflow'}</h1>
               {run && <p className="flow-note">This task has no steps. Start a new one below.</p>}
               {composer}
               {busy ? (
@@ -1049,10 +1309,63 @@ export function SynodOrchestrator({
             </section>
             <span className="preview-note">
               {preview
-                ? 'Browser preview · Tasks are simulated'
+                ? 'Browser preview · Staged workflows are simulated'
                 : 'Synod asks before planning or editing files.'}
             </span>
           </div>
+        ) : !task ? (
+          <ChatWorkspace
+            conversation={activeConversation}
+            draft={chatDrafts[activeChatKey] ?? ''}
+            onDraftChange={(value) =>
+              setChatDrafts((prev) => ({ ...prev, [activeChatKey]: value }))
+            }
+            inputRef={chatInputRef}
+            preview={preview}
+            repoPath={repo}
+            onChooseFolder={chooseFolder}
+            providerStatus={providerStatus}
+            onSaveChatModel={async (model) => {
+              if (onSaveChatModel) {
+                await onSaveChatModel(model);
+              }
+            }}
+            onOpenSettings={onSettings}
+            onStartWorkflow={(seed) => openWorkflowLauncher(seed)}
+            isStreaming={activeChatStreaming}
+            pendingSubmission={
+              activeChatId ? chatState.pendingByConversation[activeChatId] : undefined
+            }
+            conversationError={
+              activeChatId ? chatState.errorsByConversation[activeChatId] : undefined
+            }
+            onSend={(text) => void executeChatSend(activeChatId, text)}
+            onRetry={() => {
+              if (!activeChatId) return;
+              const pending = chatState.pendingByConversation[activeChatId];
+              if (pending?.status === 'failed') {
+                void executeChatSend(activeChatId, pending.content, pending.requestId);
+              }
+            }}
+            onRegenerate={(prompt) => {
+              if (!activeChatId) return;
+              void executeChatSend(activeChatId, prompt, crypto.randomUUID());
+            }}
+            onStop={() => {
+              if (activeChatId) {
+                void conversation?.stop(activeChatId).catch((err) => setError(String(err)));
+              }
+            }}
+            onRename={renameConversation}
+            onDelete={deleteConversation}
+            onDismissError={() => {
+              if (activeChatId) {
+                setChatState((prev) =>
+                  setPendingSubmission(clearConversationError(prev, activeChatId), activeChatId, null),
+                );
+              }
+            }}
+          />
         ) : (
           <div className="workspace-body" data-sheet={sheet}>
             <div className="reader" inert={narrow && sheet}>
@@ -1223,8 +1536,8 @@ export function SynodOrchestrator({
           </ActionButton>
         </div>
         {[
-          ['New task', modifierKey + ' N'],
-          ['Search tasks', modifierKey + ' K'],
+          ['New chat', modifierKey + ' N'],
+          ['Search chats & tasks', modifierKey + ' K'],
           ...(terminal ? [['Terminal', modifierKey + ' `']] : []),
           ['Run ready steps', modifierKey + ' R'],
           ['Select graph step', 'Arrow keys'],

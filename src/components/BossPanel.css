@@ -32,6 +32,9 @@
   overflow-wrap: anywhere;
   transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease);
 }
+.boss-panel:has(.rc-workspace) {
+  width: min(100%, 1180px);
+}
 .boss-goal {
   background: var(--synod-surface);
   border: 1px solid var(--synod-border);
