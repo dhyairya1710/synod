@@ -5,15 +5,15 @@ use synod_core::{
     SynodError, VerifierReport, WorkflowEngine, WorkflowRun, select_ready_batch,
 };
 
-use crate::runner::{self, ShellCheckResult};
+use crate::runner::{self, ProviderContext, ShellCheckResult};
 use crate::runner::{
     ChunkCallback, ClaudeConfig, CodexConfig, GitSnapshot, VerifierVerdict, capture_git_diff,
     create_git_snapshot, parse_verifier_verdict, parse_verifier_verdict_detail,
     run_browser_handoff, run_claude_turn, run_codex_turn, run_manual_handoff, run_shell_verify,
 };
 use crate::{
-    EventSink, ExecutionOptions, ExecutionResult, Handoff, LockedRun, RuntimeError, process,
-    recover_locked,
+    CancellationToken, Cancelled, EventSink, ExecutionOptions, ExecutionResult, Handoff, LockedRun,
+    RuntimeError, recover_locked,
 };
 
 impl LockedRun<'_> {
@@ -24,6 +24,18 @@ impl LockedRun<'_> {
         options: ExecutionOptions<'_>,
         sink: Option<&dyn EventSink>,
     ) -> Result<ExecutionResult<'_>, RuntimeError> {
+        self.execute_cancellable(options, sink, &CancellationToken::new())
+    }
+
+    /// Clones of the supplied token may request cancellation from any thread.
+    /// Return only after workers have joined and their outcomes have been reconciled.
+    pub fn execute_cancellable(
+        &mut self,
+        options: ExecutionOptions<'_>,
+        sink: Option<&dyn EventSink>,
+        cancel: &CancellationToken,
+    ) -> Result<ExecutionResult<'_>, RuntimeError> {
+        cancel.check()?;
         let ExecutionOptions {
             step,
             directive,
@@ -37,7 +49,7 @@ impl LockedRun<'_> {
         let turn_limit = auto_turns.unwrap_or(1);
 
         for _turn in 0..turn_limit {
-            process::check_cancelled()?;
+            cancel.check()?;
             let batch = if let Some(specific) = step {
                 vec![specific.to_owned()]
             } else {
@@ -48,7 +60,8 @@ impl LockedRun<'_> {
                 selected
             };
 
-            let batch_result = execute_batch(store, engine, &batch, directive, handoff, sink);
+            let batch_result =
+                execute_batch(store, engine, &batch, directive, handoff, sink, cancel);
             let batch_done = match batch_result {
                 Ok(done) => done,
                 Err(error) => {
@@ -65,14 +78,25 @@ impl LockedRun<'_> {
                 }
             }
 
-            if !auto || step.is_some() {
+            // A final durable outcome wins. Cancellation can still veto any new decision.
+            if !auto || step.is_some() || engine.is_complete() || engine.has_blocked() {
                 break;
             }
-
-            let continue_auto = advance_auto_turn(engine, &batch_done, sink)?;
+            let continue_auto = match advance_auto_turn(engine, &batch_done, sink, cancel) {
+                Err(error) if error.is_cancelled() => {
+                    // An auto note may have triggered cancellation between decisions.
+                    // Persist the decisions already made before reporting cancellation.
+                    store.save_run(engine.run())?;
+                    return Err(error);
+                }
+                result => result?,
+            };
             store.save_run(engine.run())?;
-
-            if !continue_auto || engine.is_complete() || engine.has_blocked() {
+            if engine.is_complete() || engine.has_blocked() {
+                break;
+            }
+            cancel.check()?;
+            if !continue_auto {
                 break;
             }
         }
@@ -130,12 +154,15 @@ fn run_prepared_step(
     mut prep: PreparedStep,
     handoff: Handoff<'_>,
     sink: Option<&dyn EventSink>,
+    cancel: &CancellationToken,
 ) -> Result<WorkerOutcome, runner::RunnerError> {
+    cancel.check()?;
     let run_id = prep.run_id.clone();
     let step_id = prep.step.id.clone();
 
     if prep.step.role == RoleKind::Verifier {
         let shell_check = if let Some(cmd) = &prep.step.verify_command {
+            cancel.check()?;
             if let Some(s) = sink {
                 s.emit(&EngineEvent::verify_shell_started(&run_id, &step_id, cmd));
             }
@@ -145,6 +172,7 @@ fn run_prepared_step(
                 }
             };
             let check = run_shell_verify(
+                cancel,
                 &prep.repo_path,
                 cmd,
                 sink.map(|_| &mut shell_chunk as ChunkCallback<'_>),
@@ -163,7 +191,7 @@ fn run_prepared_step(
             None
         };
 
-        let live_diff = capture_git_diff(&prep.repo_path, None, Some(&prep.database))?;
+        let live_diff = capture_git_diff(cancel, &prep.repo_path, None, Some(&prep.database))?;
         if !live_diff.trim().is_empty() && !prep.prompt.contains("```diff") {
             prep.prompt.push_str(&format!(
                 "\n\n## Verbatim Live Working Tree Diff\n```diff\n{}\n```",
@@ -199,6 +227,7 @@ fn run_prepared_step(
             &prep.prompt,
             handoff,
             sink.map(|_| &mut runner_chunk as ChunkCallback<'_>),
+            cancel,
         )?;
 
         let report = VerifierReport {
@@ -237,10 +266,12 @@ fn run_prepared_step(
             &prep.prompt,
             handoff,
             sink.map(|_| &mut runner_chunk as ChunkCallback<'_>),
+            cancel,
         )?;
 
         let diff = if prep.step.role.is_write_capable() {
             let captured = capture_git_diff(
+                cancel,
                 &prep.repo_path,
                 prep.snapshot.as_ref(),
                 Some(&prep.database),
@@ -257,6 +288,7 @@ fn run_prepared_step(
         let shell_check = if prep.step.role.is_write_capable()
             && let Some(ref cmd) = prep.step.verify_command
         {
+            cancel.check()?;
             if let Some(s) = sink {
                 s.emit(&EngineEvent::verify_shell_started(&run_id, &step_id, cmd));
             }
@@ -266,6 +298,7 @@ fn run_prepared_step(
                 }
             };
             let check = run_shell_verify(
+                cancel,
                 &prep.repo_path,
                 cmd,
                 sink.map(|_| &mut shell_chunk as ChunkCallback<'_>),
@@ -332,7 +365,9 @@ fn execute_batch(
     directive: Option<&str>,
     handoff: Handoff<'_>,
     sink: Option<&dyn EventSink>,
+    cancel: &CancellationToken,
 ) -> Result<Vec<String>, RuntimeError> {
+    cancel.check()?;
     if step_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -342,6 +377,7 @@ fn execute_batch(
     let mut prepared = Vec::with_capacity(step_ids.len());
 
     for (idx, step_id) in step_ids.iter().enumerate() {
+        cancel.check()?;
         let (step_snapshot_needed, effective_directive) = {
             let target_step = engine
                 .run()
@@ -363,13 +399,14 @@ fn execute_batch(
         };
 
         let snapshot = if step_snapshot_needed {
-            Some(create_git_snapshot(&repo_path, Some(store.path()))?)
+            Some(create_git_snapshot(cancel, &repo_path, Some(store.path()))?)
         } else {
             None
         };
         let snapshot_json = snapshot.as_ref().map(serde_json::to_string).transpose()?;
         let prompt = engine.build_verbatim_context(step_id, effective_directive.as_deref())?;
 
+        cancel.check()?;
         engine.start_step(step_id, snapshot_json.clone())?;
         let step = engine
             .run()
@@ -392,6 +429,7 @@ fn execute_batch(
         });
     }
 
+    cancel.check()?;
     // Persist all selected steps as `Running` before spawning worker threads.
     store.save_run(engine.run())?;
 
@@ -413,7 +451,11 @@ fn execute_batch(
                 .into_iter()
                 .map(|prep| {
                     let step_id = prep.step.id.clone();
-                    let handle = scope.spawn(move || run_prepared_step(prep, handoff, sink));
+                    // All prepared steps are durable Running records, including those
+                    // skipped after cancellation. Give each exactly one outcome.
+                    let handle = (!cancel.is_cancelled()).then(|| {
+                        scope.spawn(move || run_prepared_step(prep, handoff, sink, cancel))
+                    });
                     (step_id, handle)
                 })
                 .collect();
@@ -421,12 +463,14 @@ fn execute_batch(
             handles
                 .into_iter()
                 .map(|(step_id, handle)| {
-                    let res = match handle.join() {
-                        Ok(inner) => inner.map_err(|source| RuntimeError::Worker {
-                            step_id: step_id.clone(),
-                            source,
-                        }),
-                        Err(_) => Err(RuntimeError::WorkerPanic(step_id.clone())),
+                    let worker = |source| RuntimeError::Worker {
+                        step_id: step_id.clone(),
+                        source,
+                    };
+                    let res = match handle.map(|h| h.join()) {
+                        None => Err(worker(Cancelled.into())),
+                        Some(Ok(inner)) => inner.map_err(worker),
+                        Some(Err(_)) => Err(RuntimeError::WorkerPanic(step_id.clone())),
                     };
                     (step_id, res)
                 })
@@ -436,6 +480,7 @@ fn execute_batch(
     let mut completed_ids = Vec::new();
     let mut results_for_events = Vec::with_capacity(outcomes.len());
     let mut first_error = None;
+    let mut cancellation = None;
 
     for (step_id, outcome) in outcomes {
         match outcome {
@@ -537,8 +582,12 @@ fn execute_batch(
                 results_for_events.push((step_id, step_passed));
             }
             Err(error) => {
-                let _ = engine.fail_step(&step_id, error.to_string());
-                first_error.get_or_insert(error);
+                engine.fail_step(&step_id, error.to_string())?;
+                if error.is_cancelled() {
+                    cancellation.get_or_insert(error);
+                } else {
+                    first_error.get_or_insert(error);
+                }
                 results_for_events.push((step_id, false));
             }
         }
@@ -550,7 +599,7 @@ fn execute_batch(
         emit_step_outcome(sink, engine.run(), step_id, *passed);
     }
 
-    if let Some(err) = first_error {
+    if let Some(err) = first_error.or(cancellation) {
         return Err(err);
     }
     Ok(completed_ids)
@@ -602,7 +651,9 @@ fn queue_auto_fix_on_step(
     target_step_id: &str,
     reason: &str,
     sink: Option<&dyn EventSink>,
+    cancel: &CancellationToken,
 ) -> Result<bool, RuntimeError> {
+    cancel.check()?;
     let attempt = match engine.request_bug_fix(target_step_id, reason) {
         Ok(attempt) => attempt,
         Err(SynodError::MaxRetriesReached { .. }) => {
@@ -632,13 +683,13 @@ fn advance_auto_turn(
     engine: &mut WorkflowEngine,
     executed_ids: &[String],
     sink: Option<&dyn EventSink>,
+    cancel: &CancellationToken,
 ) -> Result<bool, RuntimeError> {
-    if engine.is_complete() || engine.has_blocked() {
-        return Ok(false);
-    }
+    cancel.check()?;
 
     // 1. Inspect completed Verifier steps first (failures or rejections trigger bounded upstream fix).
     for step_id in executed_ids {
+        cancel.check()?;
         let Some(step) = engine.run().step(step_id).cloned() else {
             continue;
         };
@@ -683,7 +734,7 @@ fn advance_auto_turn(
                 return Ok(false);
             }
             for dep_id in targets {
-                if !queue_auto_fix_on_step(engine, &dep_id, &reason, sink)? {
+                if !queue_auto_fix_on_step(engine, &dep_id, &reason, sink, cancel)? {
                     return Ok(false);
                 }
             }
@@ -692,12 +743,13 @@ fn advance_auto_turn(
 
     // 2. Retry write-capable steps whose own deterministic `--verify-cmd` failed.
     for step_id in executed_ids {
+        cancel.check()?;
         let Some(step) = engine.run().step(step_id).cloned() else {
             continue;
         };
         if step.role.is_write_capable() && matches!(step.status, StepStatus::Failed(_)) {
             let reason = format_verify_failure_reason(&step);
-            if !queue_auto_fix_on_step(engine, step_id, &reason, sink)? {
+            if !queue_auto_fix_on_step(engine, step_id, &reason, sink, cancel)? {
                 return Ok(false);
             }
         }
@@ -727,14 +779,15 @@ fn advance_auto_turn(
         {
             return Ok(false);
         }
+        cancel.check()?;
         engine.approve_step(&id)?;
         let run_id = engine.run().id.clone();
         emit_auto_note(sink, &run_id, &id, &format!("[auto] approved step `{id}`"));
     }
 
-    Ok(!engine.is_complete()
-        && !engine.has_blocked()
-        && !select_ready_batch(engine.run()).is_empty())
+    // The caller saves these decisions and checks for completion before the
+    // next turn selects its ready batch.
+    Ok(true)
 }
 
 fn invoke_runner(
@@ -744,13 +797,15 @@ fn invoke_runner(
     prompt: &str,
     handoff: Handoff<'_>,
     on_chunk: Option<ChunkCallback<'_>>,
+    cancel: &CancellationToken,
 ) -> Result<runner::RunnerOutput, runner::RunnerError> {
-    match step.runner {
+    cancel.check()?;
+    let output = match step.runner {
         RunnerKind::CodexCli => {
             let cfg = CodexConfig::default();
             run_codex_turn(
                 &cfg,
-                repo_path,
+                ProviderContext { repo_path, cancel },
                 &step.role,
                 model,
                 step.session_id.as_deref(),
@@ -762,7 +817,7 @@ fn invoke_runner(
             let cfg = ClaudeConfig::default();
             run_claude_turn(
                 &cfg,
-                repo_path,
+                ProviderContext { repo_path, cancel },
                 &step.role,
                 model,
                 step.session_id.as_deref(),
@@ -770,9 +825,11 @@ fn invoke_runner(
                 on_chunk,
             )
         }
-        RunnerKind::ManualHandoff => run_manual_handoff(step, prompt, handoff),
-        RunnerKind::BrowserHandoff => run_browser_handoff(step, prompt, handoff, on_chunk),
-    }
+        RunnerKind::ManualHandoff => run_manual_handoff(cancel, step, prompt, handoff),
+        RunnerKind::BrowserHandoff => run_browser_handoff(cancel, step, prompt, handoff, on_chunk),
+    }?;
+    cancel.check()?;
+    Ok(output)
 }
 
 fn truncate_single_line(text: &str, max_chars: usize) -> String {
@@ -809,7 +866,16 @@ mod retry_tests {
         .unwrap();
         engine.start_step("work", None).unwrap();
         engine.fail_step("work", "failed").unwrap();
-        assert!(!queue_auto_fix_on_step(&mut engine, "work", "retry", None).unwrap());
+        assert!(
+            !queue_auto_fix_on_step(
+                &mut engine,
+                "work",
+                "retry",
+                None,
+                &CancellationToken::new()
+            )
+            .unwrap()
+        );
         assert!(engine.has_blocked());
     }
 }

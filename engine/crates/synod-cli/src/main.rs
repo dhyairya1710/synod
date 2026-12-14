@@ -7,8 +7,8 @@ use synod_core::{
     WorkflowEngine, WorkflowRun, parse_dag_json,
 };
 use synod_runtime::{
-    EventSink, ExecutionOptions, Handoff, Interaction, RunnerError, list_runs, lock_target_run,
-    read_target_run,
+    CancellationToken, EventSink, ExecutionOptions, Handoff, Interaction, RunnerError, list_runs,
+    lock_target_run, read_target_run,
 };
 
 fn default_db_path() -> PathBuf {
@@ -448,17 +448,29 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
             let handoff_file = handoff_file.as_deref().map(expand_path).transpose()?;
             let sink = stream_json.then(NdjsonSink::stdout);
-            let result = locked.execute(
-                ExecutionOptions {
-                    step: step.as_deref(),
-                    directive: directive.as_deref(),
-                    handoff: handoff_file
-                        .as_deref()
-                        .map_or(Handoff::Interactive(&Terminal), Handoff::File),
-                    auto_turns: auto.then_some(max_turns),
-                },
-                sink.as_ref().map(|sink| sink as &dyn EventSink),
-            )?;
+            let cancel = CancellationToken::new();
+            let terminal = Terminal {
+                cancel: &cancel,
+                #[cfg(unix)]
+                input: Default::default(),
+            };
+            let options = ExecutionOptions {
+                step: step.as_deref(),
+                directive: directive.as_deref(),
+                handoff: handoff_file
+                    .as_deref()
+                    .map_or(Handoff::Interactive(&terminal), Handoff::File),
+                auto_turns: auto.then_some(max_turns),
+            };
+            let result = std::thread::scope(|_scope| {
+                #[cfg(unix)]
+                let _shutdown = relay_signals(_scope, &cancel);
+                locked.execute_cancellable(
+                    options,
+                    sink.as_ref().map(|sink| sink as &dyn EventSink),
+                    &cancel,
+                )
+            })?;
             if stream_json {
                 // Events already streamed line-by-line as NDJSON.
             } else if json {
@@ -602,11 +614,68 @@ impl EventSink for NdjsonSink {
     }
 }
 
-struct Terminal;
+struct Terminal<'a> {
+    cancel: &'a CancellationToken,
+    #[cfg(unix)]
+    input: std::sync::Mutex<Option<std::io::BufReader<std::fs::File>>>,
+}
 
-impl Interaction for Terminal {
-    fn manual(&self, step: &StepNode, prompt: &str) -> Result<String, RunnerError> {
+#[cfg(unix)]
+impl Terminal<'_> {
+    // Keep read-ahead for the next handoff. Poll again even in the middle of a
+    // partial line, without leaving a background thread blocked on stdin.
+    fn read_line(&self, line: &mut String) -> Result<usize, RunnerError> {
         use std::io::{self, BufRead};
+        use std::os::fd::{AsFd, AsRawFd};
+        let mut input = self.input.lock().expect("stdin lock poisoned");
+        if input.is_none() {
+            let fd = io::stdin().as_fd().try_clone_to_owned()?;
+            *input = Some(io::BufReader::new(std::fs::File::from(fd)));
+        }
+        let reader = input.as_mut().expect("initialized stdin");
+        let mut bytes = Vec::new();
+        loop {
+            self.cancel.check()?;
+            if reader.buffer().is_empty() {
+                let mut fd = libc::pollfd {
+                    fd: reader.get_ref().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid descriptor, backed by the reader for the whole call.
+                match unsafe { libc::poll(&mut fd, 1, 50) } {
+                    0 => continue,
+                    -1 => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(error.into());
+                    }
+                    _ => self.cancel.check()?,
+                }
+            }
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            let end = available.iter().position(|&b| b == b'\n');
+            let count = end.map_or(available.len(), |n| n + 1);
+            bytes.extend_from_slice(&available[..count]);
+            reader.consume(count);
+            if end.is_some() {
+                break;
+            }
+        }
+        *line =
+            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        Ok(line.len())
+    }
+}
+
+impl Interaction for Terminal<'_> {
+    fn manual(&self, step: &StepNode, prompt: &str) -> Result<String, RunnerError> {
+        self.cancel.check()?;
         eprintln!(
             "\n========== SYNOD MANUAL HANDOFF: `{}` ({}) ==========",
             step.id, step.role
@@ -617,34 +686,26 @@ impl Interaction for Terminal {
             "Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):"
         );
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = (|| -> io::Result<Vec<String>> {
-                let stdin = io::stdin();
-                let mut lines = Vec::new();
-                for line in stdin.lock().lines() {
-                    let line = line?;
-                    if line.trim() == "<<<END_SYNOD>>>" {
-                        break;
-                    }
-                    lines.push(line);
-                }
-                Ok(lines)
-            })();
-            let _ = tx.send(result);
-        });
-        let lines = loop {
-            synod_runtime::check_cancelled()?;
-            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(result) => break result?,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => {
-                    return Err(RunnerError::ManualHandoffAborted(
-                        "stdin reader exited".into(),
-                    ));
+        let mut lines = Vec::new();
+        loop {
+            self.cancel.check()?;
+            let mut line = String::new();
+            #[cfg(unix)]
+            let count = self.read_line(&mut line)?;
+            #[cfg(not(unix))]
+            let count = std::io::stdin().read_line(&mut line)?;
+            self.cancel.check()?;
+            if count == 0 || line.trim() == "<<<END_SYNOD>>>" {
+                break;
+            }
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
                 }
             }
-        };
+            lines.push(line);
+        }
         Ok(lines.join("\n"))
     }
 
@@ -653,10 +714,39 @@ impl Interaction for Terminal {
     }
 }
 
+// This CLI handles one command per process. The signal handler only notifies
+// ordinary code, which owns the active execution's token.
+#[cfg(unix)]
+static SIGNAL_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+fn relay_signals<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    cancel: &'scope CancellationToken,
+) -> std::sync::mpsc::SyncSender<()> {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    let (shutdown, rx) = sync_channel(0);
+    if SIGNAL_PENDING.load(Ordering::Relaxed) {
+        cancel.cancel();
+    }
+    scope.spawn(move || {
+        while !SIGNAL_PENDING.load(Ordering::Relaxed) {
+            if rx.recv_timeout(std::time::Duration::from_millis(10))
+                != Err(RecvTimeoutError::Timeout)
+            {
+                return;
+            }
+        }
+        cancel.cancel();
+    });
+    shutdown
+}
+
 #[cfg(unix)]
 fn install_signal_handlers() -> std::io::Result<()> {
     extern "C" fn cancel(_: libc::c_int) {
-        synod_runtime::request_cancellation();
+        SIGNAL_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     for sig in [libc::SIGINT, libc::SIGTERM] {
         // The handler only stores a lock-free atomic flag.

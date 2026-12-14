@@ -1,4 +1,4 @@
-use crate::Handoff;
+use crate::{CancellationToken, Cancelled, Handoff};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -18,7 +18,10 @@ pub(crate) type ChunkCallback<'a> = &'a mut dyn FnMut(StreamKind, &str);
 #[derive(Debug, Error)]
 pub enum RunnerError {
     #[error("i/o error: {0}")]
-    Io(#[from] io::Error),
+    Io(#[source] io::Error),
+
+    #[error(transparent)]
+    Cancelled(#[from] Cancelled),
 
     #[error("git command `{command}` failed: {stderr}")]
     GitFailed { command: String, stderr: String },
@@ -43,6 +46,21 @@ pub enum RunnerError {
 
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl From<io::Error> for RunnerError {
+    fn from(error: io::Error) -> Self {
+        if Cancelled::is_io(&error) {
+            Self::Cancelled(Cancelled)
+        } else {
+            Self::Io(error)
+        }
+    }
+}
+
+pub(crate) struct ProviderContext<'a> {
+    pub repo_path: &'a Path,
+    pub cancel: &'a CancellationToken,
 }
 
 /// Captured repository state before a write-capable step executes.
@@ -127,11 +145,16 @@ impl Default for ClaudeConfig {
     }
 }
 
-fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
+fn git(
+    cancel: &CancellationToken,
+    repo: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(repo).args(args);
     if let Some(index) = index { cmd.env("GIT_INDEX_FILE", index); }
-    let out = crate::process::output(&mut cmd)?;
+    let out = crate::process::output(cancel, &mut cmd)?;
     if !out.status.success() {
         return Err(RunnerError::GitFailed {
             command: args.join(" "), stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -156,36 +179,66 @@ fn workspace_paths(repo: &Path, database: Option<&Path>) -> Result<Vec<String>> 
     Ok(paths)
 }
 
-fn git_paths(repo: &Path, index: Option<&Path>, args: &[&str], paths: &[String]) -> Result<String> {
+fn git_paths(
+    cancel: &CancellationToken,
+    repo: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+    paths: &[String],
+) -> Result<String> {
     let mut command = args.to_vec();
     command.push("--");
     command.extend(paths.iter().map(String::as_str));
-    git(repo, index, &command)
+    git(cancel, repo, index, &command)
 }
 
 // Ask Git to handle path bytes, rename detection, binary blobs and file modes.
 // The real index is never used for staging the working copy.
-fn working_index(repo: &Path, index: &Path, paths: &[String]) -> Result<String> {
-    let staged = git(repo, None, &["write-tree"])?;
-    git(repo, Some(index), &["read-tree", staged.trim()])?;
-    git_paths(repo, Some(index), &["add", "-A"], paths)?;
+fn working_index(
+    cancel: &CancellationToken,
+    repo: &Path,
+    index: &Path,
+    paths: &[String],
+) -> Result<String> {
+    let staged = git(cancel, repo, None, &["write-tree"])?;
+    git(cancel, repo, Some(index), &["read-tree", staged.trim()])?;
+    git_paths(cancel, repo, Some(index), &["add", "-A"], paths)?;
     Ok(staged.trim().to_owned())
 }
 
-pub(crate) fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Result<GitSnapshot> {
+pub(crate) fn create_git_snapshot(
+    cancel: &CancellationToken,
+    repo: &Path,
+    database: Option<&Path>,
+) -> Result<GitSnapshot> {
     let mut snap = GitSnapshot {
-        is_git_repo: is_git_repo(repo)?, head_commit: None, stash_commit: None,
-        ref_name: None, pre_existing_untracked: Vec::new(), work_tree: None, index_tree: None,
+        is_git_repo: is_git_repo(cancel, repo)?,
+        head_commit: None,
+        stash_commit: None,
+        ref_name: None,
+        pre_existing_untracked: Vec::new(),
+        work_tree: None,
+        index_tree: None,
     };
     if snap.is_git_repo {
         let tmp = tempfile::tempdir()?;
         let index = tmp.path().join("index");
-        let staged = working_index(repo, &index, &workspace_paths(repo, database)?)?;
-        let work = git(repo, Some(&index), &["write-tree"])?;
+        let staged = working_index(cancel, repo, &index, &workspace_paths(repo, database)?)?;
+        let work = git(cancel, repo, Some(&index), &["write-tree"])?;
         let reference = format!("refs/synod/snapshots/{}", Uuid::new_v4());
-        git(repo, None, &["update-ref", &format!("{reference}/work"), work.trim()])?;
-        git(repo, None, &["update-ref", &format!("{reference}/index"), &staged])?;
-        snap.head_commit = git_rev_parse_head(repo)?;
+        git(
+            cancel,
+            repo,
+            None,
+            &["update-ref", &format!("{reference}/work"), work.trim()],
+        )?;
+        git(
+            cancel,
+            repo,
+            None,
+            &["update-ref", &format!("{reference}/index"), &staged],
+        )?;
+        snap.head_commit = git_rev_parse_head(cancel, repo)?;
         snap.ref_name = Some(format!("{reference}/work"));
         snap.work_tree = Some(work.trim().to_owned());
         snap.index_tree = Some(staged);
@@ -194,28 +247,30 @@ pub(crate) fn create_git_snapshot(repo: &Path, database: Option<&Path>) -> Resul
 }
 
 pub(crate) fn capture_git_diff(
+    cancel: &CancellationToken,
     repo: &Path,
     snapshot: Option<&GitSnapshot>,
     database: Option<&Path>,
 ) -> Result<String> {
-    if !is_git_repo(repo)? {
+    if !is_git_repo(cancel, repo)? {
         return Ok(String::new());
     }
     let tmp = tempfile::tempdir()?;
     let index = tmp.path().join("index");
     let paths = workspace_paths(repo, database)?;
-    working_index(repo, &index, &paths)?;
+    working_index(cancel, repo, &index, &paths)?;
     let mut args = vec!["diff", "--no-ext-diff", "--cached"];
     let base = match snapshot {
         Some(s) => s.work_tree.clone().or_else(|| s.stash_commit.clone()).or_else(|| s.head_commit.clone()),
-        None => git_rev_parse_head(repo)?,
+        None => git_rev_parse_head(cancel, repo)?,
     };
     if let Some(base) = base.as_deref() { args.push(base); }
-    git_paths(repo, Some(&index), &args, &paths)
+    git_paths(cancel, repo, Some(&index), &args, &paths)
 }
 
 /// Rolls the repository back to a previously captured `GitSnapshot`.
 pub(crate) fn rollback_git_snapshot(
+    cancel: &CancellationToken,
     repo_path: &Path,
     snapshot: &GitSnapshot,
     database: Option<&Path>,
@@ -224,7 +279,7 @@ pub(crate) fn rollback_git_snapshot(
         return Ok(());
     }
 
-    if git_rev_parse_head(repo_path)? != snapshot.head_commit {
+    if git_rev_parse_head(cancel, repo_path)? != snapshot.head_commit {
         return Err(io::Error::other("HEAD moved since this snapshot; restore the original checkout before rollback").into());
     }
 
@@ -234,7 +289,7 @@ pub(crate) fn rollback_git_snapshot(
         (None, None) => {
             // Older versions stored only the names of untracked files, with
             // Git quoting and whitespace trimming. Never guess a path to delete.
-            let files = list_untracked_files(repo_path)?;
+            let files = list_untracked_files(cancel, repo_path)?;
             if files.iter().any(|f| f.trim() != f || !f.is_ascii() || f.contains(['"', '\\', '\t', '\n', '\r']))
                 || snapshot.pre_existing_untracked.iter().any(|f| f.starts_with('"'))
             {
@@ -250,17 +305,49 @@ pub(crate) fn rollback_git_snapshot(
     };
 
     // Resolve both saved trees before modifying either the worktree or index.
-    let work = git(repo_path, None, &["rev-parse", "--verify", "--end-of-options", &format!("{work}^{{tree}}")])?;
-    let staged = git(repo_path, None, &["rev-parse", "--verify", "--end-of-options", &format!("{staged}^{{tree}}")])?;
+    let work = git(
+        cancel,
+        repo_path,
+        None,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{work}^{{tree}}"),
+        ],
+    )?;
+    let staged = git(
+        cancel,
+        repo_path,
+        None,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{staged}^{{tree}}"),
+        ],
+    )?;
     let tmp = tempfile::tempdir()?;
     let index = tmp.path().join("index");
-    let current_staged = working_index(repo_path, &index, &paths)?;
-    let current_work = git(repo_path, Some(&index), &["write-tree"])?;
+    let current_staged = working_index(cancel, repo_path, &index, &paths)?;
+    let current_work = git(cancel, repo_path, Some(&index), &["write-tree"])?;
     if current_work.trim() != work.trim() {
-        git_paths(repo_path, Some(&index), &["restore", "--source", work.trim(), "--staged", "--worktree"], &paths)?;
+        git_paths(
+            cancel,
+            repo_path,
+            Some(&index),
+            &["restore", "--source", work.trim(), "--staged", "--worktree"],
+            &paths,
+        )?;
     }
     if current_staged != staged.trim() {
-        git_paths(repo_path, None, &["restore", "--source", staged.trim(), "--staged"], &paths)?;
+        git_paths(
+            cancel,
+            repo_path,
+            None,
+            &["restore", "--source", staged.trim(), "--staged"],
+            &paths,
+        )?;
     }
 
     Ok(())
@@ -286,6 +373,7 @@ fn read_stream_lines<R: io::Read>(
 }
 
 fn spawn_and_stream(
+    cancel: &CancellationToken,
     mut cmd: Command,
     stdin_bytes: Option<&[u8]>,
     mut on_chunk: Option<ChunkCallback<'_>>,
@@ -298,7 +386,7 @@ fn spawn_and_stream(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 
-    let mut child = crate::process::spawn(&mut cmd)?;
+    let mut child = crate::process::spawn(cancel, &mut cmd)?;
     let input = child.stdin.take().zip(stdin_bytes);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -314,12 +402,16 @@ fn spawn_and_stream(
             let tx_err = tx.clone();
             scope.spawn(move || read_stream_lines(err, StreamKind::Stderr, tx_err));
         }
-        let waiter = scope.spawn(move || crate::process::wait(&mut child, None, false));
+        let waiter = scope.spawn(move || crate::process::wait(cancel, &mut child, None, false));
         drop(tx);
 
         let mut stdout_buf = String::new();
         let mut stderr_buf = String::new();
         while let Ok((stream, line)) = rx.recv() {
+            // Keep draining owned pipes while the waiter stops the child.
+            if cancel.is_cancelled() {
+                continue;
+            }
             match stream {
                 StreamKind::Stdout => stdout_buf.push_str(&line),
                 StreamKind::Stderr => stderr_buf.push_str(&line),
@@ -334,12 +426,14 @@ fn spawn_and_stream(
             let result = writer.join().expect("stdin writer panicked");
             if status.success() { result?; }
         }
+        cancel.check()?;
         Ok((status, stdout_buf, stderr_buf))
     })
 }
 
 /// Runs a deterministic shell verification command inside `repo_path`.
 pub(crate) fn run_shell_verify(
+    cancel: &CancellationToken,
     repo_path: &Path,
     command: &str,
     on_chunk: Option<ChunkCallback<'_>>,
@@ -352,7 +446,7 @@ pub(crate) fn run_shell_verify(
         .env("NO_COLOR", "1")
         .env("CI", "1");
 
-    let (status, stdout, stderr) = spawn_and_stream(cmd, None, on_chunk)?;
+    let (status, stdout, stderr) = spawn_and_stream(cancel, cmd, None, on_chunk)?;
     let duration_ms = start.elapsed().as_millis();
 
     Ok(ShellCheckResult {
@@ -423,13 +517,15 @@ fn build_codex_args(
 /// Executes a turn via `codex exec` or `codex exec resume` with role-appropriate sandboxing.
 pub(crate) fn run_codex_turn(
     config: &CodexConfig,
-    repo_path: &Path,
+    context: ProviderContext<'_>,
     role: &RoleKind,
     model: Option<&str>,
     session_id: Option<&str>,
     prompt: &str,
     on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
+    let ProviderContext { repo_path, cancel } = context;
+    cancel.check()?;
     let last_msg_file = NamedTempFile::new()?;
     let last_msg_path = last_msg_file.path().to_path_buf();
 
@@ -438,7 +534,7 @@ pub(crate) fn run_codex_turn(
     cmd.current_dir(repo_path).args(args);
 
     let (status, stdout_str, stderr_str) =
-        spawn_and_stream(cmd, Some(prompt.as_bytes()), on_chunk)?;
+        spawn_and_stream(cancel, cmd, Some(prompt.as_bytes()), on_chunk)?;
 
     if !status.success() {
         return Err(RunnerError::CodexFailed {
@@ -516,20 +612,22 @@ fn build_claude_args(
 /// Executes a turn via `claude -p` (`json` or `stream-json --verbose`) with role-appropriate permission modes.
 pub(crate) fn run_claude_turn(
     config: &ClaudeConfig,
-    repo_path: &Path,
+    context: ProviderContext<'_>,
     role: &RoleKind,
     model: Option<&str>,
     session_id: Option<&str>,
     prompt: &str,
     on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
+    let ProviderContext { repo_path, cancel } = context;
+    cancel.check()?;
     let streaming = on_chunk.is_some();
     let args = build_claude_args(role, model, session_id, streaming);
     let mut cmd = Command::new(&config.binary);
     cmd.current_dir(repo_path).args(args);
 
     let (status, stdout_str, stderr_str) =
-        spawn_and_stream(cmd, Some(prompt.as_bytes()), on_chunk)?;
+        spawn_and_stream(cancel, cmd, Some(prompt.as_bytes()), on_chunk)?;
 
     let (parsed_sid, parsed_text, raw_events, is_error) = parse_claude_json(&stdout_str);
 
@@ -557,12 +655,15 @@ pub(crate) fn run_claude_turn(
 
 /// Runs a Manual Handoff turn (paste-back from Antigravity / browser model, or from a file).
 pub(crate) fn run_manual_handoff(
+    cancel: &CancellationToken,
     step: &StepNode,
     prompt: &str,
     handoff: Handoff<'_>,
 ) -> Result<RunnerOutput> {
+    cancel.check()?;
     if let Handoff::File(path) = handoff {
         let text = fs::read_to_string(path)?;
+        cancel.check()?;
         if text.trim().is_empty() {
             return Err(RunnerError::ManualHandoffAborted(format!(
                 "handoff response file '{}' is empty",
@@ -581,7 +682,11 @@ pub(crate) fn run_manual_handoff(
             "interactive handoff disabled".into(),
         ));
     };
-    let text = ui.manual(step, prompt)?.trim().to_string();
+    let text = ui
+        .manual_cancellable(step, prompt, cancel)?
+        .trim()
+        .to_string();
+    cancel.check()?;
     if text.is_empty() {
         return Err(RunnerError::ManualHandoffAborted(
             "no response text provided".into(),
@@ -597,13 +702,16 @@ pub(crate) fn run_manual_handoff(
 
 /// Executes a Smart Clipboard Handoff turn for a `BrowserHandoff` step.
 pub(crate) fn run_browser_handoff(
+    cancel: &CancellationToken,
     step: &StepNode,
     prompt: &str,
     handoff: Handoff<'_>,
     mut on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<RunnerOutput> {
+    cancel.check()?;
     if let Handoff::File(path) = handoff {
         let raw = fs::read_to_string(path)?;
+        cancel.check()?;
         let outgoing = crate::clipboard::format_browser_handoff_prompt(step, prompt);
         let body = crate::clipboard::parse_clipboard_reply(&step.id, &outgoing, &raw)
             .unwrap_or_else(|| raw.trim().to_string());
@@ -629,12 +737,17 @@ pub(crate) fn run_browser_handoff(
             "interactive handoff disabled".into(),
         ));
     };
-    crate::clipboard::write_clipboard(&outgoing)?;
-    crate::clipboard::notify_desktop(&format!(
-        "Prompt for `{}` ({}) copied to clipboard. Paste into AI and copy reply starting with SYNOD_REPLY:{}",
-        step.id, step.role, step.id
-    ));
+    crate::clipboard::write_clipboard(cancel, &outgoing)?;
+    cancel.check()?;
+    crate::clipboard::notify_desktop(
+        cancel,
+        &format!(
+            "Prompt for `{}` ({}) copied to clipboard. Paste into AI and copy reply starting with SYNOD_REPLY:{}",
+            step.id, step.role, step.id
+        ),
+    );
 
+    cancel.check()?;
     let waiting_msg = format!(
         "[browser_handoff] Prompt for step `{}` copied to clipboard. Waiting for reply starting with `SYNOD_REPLY:{}`...",
         step.id, step.id
@@ -651,8 +764,8 @@ pub(crate) fn run_browser_handoff(
         &outgoing,
         crate::clipboard::DEFAULT_POLL_INTERVAL,
         timeout,
-        Some(&crate::process::CANCELLED),
-        crate::clipboard::read_clipboard,
+        cancel,
+        || crate::clipboard::read_clipboard(cancel),
     )
     .map_err(|err| match err {
         crate::clipboard::PollError::Timeout {
@@ -661,9 +774,7 @@ pub(crate) fn run_browser_handoff(
         } => RunnerError::BrowserHandoffFailed(format!(
             "timed out after {timeout_secs}s waiting for `SYNOD_REPLY:{step_id}`"
         )),
-        crate::clipboard::PollError::Cancelled { step_id } => RunnerError::BrowserHandoffFailed(
-            format!("cancelled while waiting for `SYNOD_REPLY:{step_id}`"),
-        ),
+        crate::clipboard::PollError::Cancelled { .. } => RunnerError::Cancelled(Cancelled),
         crate::clipboard::PollError::Io(msg) => RunnerError::BrowserHandoffFailed(msg),
     })?;
 
@@ -717,17 +828,25 @@ pub(crate) fn parse_verifier_verdict(text: &str) -> bool {
     matches!(parse_verifier_verdict_detail(text), VerifierVerdict::Approve)
 }
 
-fn is_git_repo(repo_path: &Path) -> Result<bool> {
-    let out = crate::process::output(Command::new("git").arg("-C").arg(repo_path)
-        .args(["rev-parse", "--is-inside-work-tree"]))?;
+fn is_git_repo(cancel: &CancellationToken, repo_path: &Path) -> Result<bool> {
+    let out = crate::process::output(
+        cancel,
+        Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(["rev-parse", "--is-inside-work-tree"]),
+    )?;
     Ok(out.status.success() && out.stdout.starts_with(b"true"))
 }
 
-fn git_rev_parse_head(repo_path: &Path) -> Result<Option<String>> {
-    let out = crate::process::output(Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["rev-parse", "--verify", "HEAD"]))?;
+fn git_rev_parse_head(cancel: &CancellationToken, repo_path: &Path) -> Result<Option<String>> {
+    let out = crate::process::output(
+        cancel,
+        Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(["rev-parse", "--verify", "HEAD"]),
+    )?;
     if out.status.success() {
         Ok(Some(
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -737,11 +856,16 @@ fn git_rev_parse_head(repo_path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn list_untracked_files(repo_path: &Path) -> Result<Vec<String>> {
-    let out = crate::process::output(Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["ls-files", "-z", "--others", "--exclude-standard"]))?;
+fn list_untracked_files(cancel: &CancellationToken, repo_path: &Path) -> Result<Vec<String>> {
+    let out = crate::process::output(
+        cancel,
+        Command::new("git").arg("-C").arg(repo_path).args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+        ]),
+    )?;
     if !out.status.success() {
         return Err(RunnerError::GitFailed {
             command: "git ls-files".into(),
@@ -930,7 +1054,7 @@ mod tests {
         let dir = tempdir().unwrap();
         init_git_repo(dir.path());
 
-        let snap = create_git_snapshot(dir.path(), None).unwrap();
+        let snap = create_git_snapshot(&CancellationToken::new(), dir.path(), None).unwrap();
         assert!(snap.is_git_repo);
         assert!(snap.head_commit.is_some());
 
@@ -938,11 +1062,12 @@ mod tests {
         fs::write(dir.path().join("lib.rs"), "pub fn x() -> i32 { 999 }\n").unwrap();
         fs::write(dir.path().join("extra.rs"), "pub fn y() {}\n").unwrap();
 
-        let diff = capture_git_diff(dir.path(), Some(&snap), None).unwrap();
+        let diff =
+            capture_git_diff(&CancellationToken::new(), dir.path(), Some(&snap), None).unwrap();
         assert!(diff.contains("+pub fn x() -> i32 { 999 }"));
         assert!(diff.contains("extra.rs"));
 
-        rollback_git_snapshot(dir.path(), &snap, None).unwrap();
+        rollback_git_snapshot(&CancellationToken::new(), dir.path(), &snap, None).unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join("lib.rs")).unwrap(),
             "pub fn x() -> i32 { 1 }\n"
@@ -953,11 +1078,23 @@ mod tests {
     #[test]
     fn shell_verify_captures_real_exit_code() {
         let dir = tempdir().unwrap();
-        let ok = run_shell_verify(dir.path(), "echo hello && true", None).unwrap();
+        let ok = run_shell_verify(
+            &CancellationToken::new(),
+            dir.path(),
+            "echo hello && true",
+            None,
+        )
+        .unwrap();
         assert_eq!(ok.exit_code, 0);
         assert!(ok.stdout.contains("hello"));
 
-        let fail = run_shell_verify(dir.path(), "echo boom >&2 && exit 42", None).unwrap();
+        let fail = run_shell_verify(
+            &CancellationToken::new(),
+            dir.path(),
+            "echo boom >&2 && exit 42",
+            None,
+        )
+        .unwrap();
         assert_eq!(fail.exit_code, 42);
         assert!(fail.stderr.contains("boom"));
     }
@@ -965,7 +1102,13 @@ mod tests {
     #[test]
     fn shell_verify_sets_no_color_and_ci() {
         let dir = tempdir().unwrap();
-        let res = run_shell_verify(dir.path(), "echo NO_COLOR=$NO_COLOR CI=$CI", None).unwrap();
+        let res = run_shell_verify(
+            &CancellationToken::new(),
+            dir.path(),
+            "echo NO_COLOR=$NO_COLOR CI=$CI",
+            None,
+        )
+        .unwrap();
         assert_eq!(res.exit_code, 0);
         assert!(res.stdout.contains("NO_COLOR=1"));
         assert!(res.stdout.contains("CI=1"));
@@ -1004,7 +1147,10 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
         let cfg = CodexConfig { binary: mock_bin };
         let res1 = run_codex_turn(
             &cfg,
-            dir.path(),
+            ProviderContext {
+                repo_path: dir.path(),
+                cancel: &CancellationToken::new(),
+            },
             &RoleKind::Planner,
             Some("gpt-5.4"),
             None,
@@ -1017,7 +1163,10 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
 
         let res2 = run_codex_turn(
             &cfg,
-            dir.path(),
+            ProviderContext {
+                repo_path: dir.path(),
+                cancel: &CancellationToken::new(),
+            },
             &RoleKind::Implementer,
             Some("gpt-5.4"),
             res1.session_id.as_deref(),
@@ -1088,7 +1237,13 @@ echo '{{"type":"thread.started","thread_id":"thread-abc-123"}}'
             synod_core::RunnerKind::ManualHandoff,
             "Verify",
         );
-        let out = run_manual_handoff(&step, "prompt", Handoff::File(&resp_path)).unwrap();
+        let out = run_manual_handoff(
+            &CancellationToken::new(),
+            &step,
+            "prompt",
+            Handoff::File(&resp_path),
+        )
+        .unwrap();
         assert!(!parse_verifier_verdict(&out.text));
     }
 
@@ -1217,7 +1372,10 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
         let cfg = ClaudeConfig { binary: mock_bin };
         let res1 = run_claude_turn(
             &cfg,
-            dir.path(),
+            ProviderContext {
+                repo_path: dir.path(),
+                cancel: &CancellationToken::new(),
+            },
             &RoleKind::Planner,
             Some("sonnet"),
             None,
@@ -1230,7 +1388,10 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude re
 
         let res2 = run_claude_turn(
             &cfg,
-            dir.path(),
+            ProviderContext {
+                repo_path: dir.path(),
+                cancel: &CancellationToken::new(),
+            },
             &RoleKind::Implementer,
             None,
             res1.session_id.as_deref(),
@@ -1296,7 +1457,10 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
 
         let out = run_claude_turn(
             &cfg,
-            dir.path(),
+            ProviderContext {
+                repo_path: dir.path(),
+                cancel: &CancellationToken::new(),
+            },
             &RoleKind::Implementer,
             Some("sonnet"),
             None,
@@ -1356,7 +1520,13 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "head -c 262144 /dev/zero >&2; wc -c; sleep 15 &"]);
         let start = Instant::now();
-        let (status, stdout, stderr) = spawn_and_stream(cmd, Some(&vec![b'x'; 262144]), None).unwrap();
+        let (status, stdout, stderr) = spawn_and_stream(
+            &CancellationToken::new(),
+            cmd,
+            Some(&vec![b'x'; 262144]),
+            None,
+        )
+        .unwrap();
         assert!(status.success());
         assert_eq!(stdout.trim(), "262144");
         assert_eq!(stderr.len(), 262144);
@@ -1381,20 +1551,24 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
         fs::write(&db, "previous db").unwrap();
         fs::write(&odd, [0, 255, 23]).unwrap();
         fs::write(repo.join("lib.rs"), "staged").unwrap();
-        git(repo, None, &["add", "lib.rs"]).unwrap();
+        git(&CancellationToken::new(), repo, None, &["add", "lib.rs"]).unwrap();
         fs::write(repo.join("lib.rs"), "unstaged").unwrap();
-        let snapshot = create_git_snapshot(repo, Some(&db)).unwrap();
+        let snapshot = create_git_snapshot(&CancellationToken::new(), repo, Some(&db)).unwrap();
         fs::write(&db, "current db").unwrap();
         fs::write(&odd, [0, 42]).unwrap();
         fs::rename(repo.join("lib.rs"), repo.join("-renamed")).unwrap();
         std::os::unix::fs::symlink("missing", repo.join("dangling")).unwrap();
-        let diff = capture_git_diff(repo, Some(&snapshot), Some(&db)).unwrap();
+        let diff =
+            capture_git_diff(&CancellationToken::new(), repo, Some(&snapshot), Some(&db)).unwrap();
         assert!(diff.contains("Binary files") && diff.contains("-renamed"));
         assert!(!diff.contains("current db"));
-        rollback_git_snapshot(repo, &snapshot, Some(&db)).unwrap();
+        rollback_git_snapshot(&CancellationToken::new(), repo, &snapshot, Some(&db)).unwrap();
         assert_eq!(fs::read(odd).unwrap(), [0, 255, 23]);
         assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap(), "unstaged");
-        assert_eq!(git(repo, None, &["show", ":lib.rs"]).unwrap(), "staged");
+        assert_eq!(
+            git(&CancellationToken::new(), repo, None, &["show", ":lib.rs"]).unwrap(),
+            "staged"
+        );
         assert!(repo.join("dangling").symlink_metadata().is_err());
         assert_eq!(fs::read_to_string(db).unwrap(), "current db");
     }
@@ -1413,9 +1587,16 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
         let tmp = tempdir().unwrap();
         init_git_repo(tmp.path());
         let missing_db = tmp.path().join("does-not-exist.db");
-        let snap = create_git_snapshot(tmp.path(), Some(&missing_db)).unwrap();
+        let snap =
+            create_git_snapshot(&CancellationToken::new(), tmp.path(), Some(&missing_db)).unwrap();
         assert!(snap.is_git_repo);
-        let diff = capture_git_diff(tmp.path(), Some(&snap), Some(&missing_db)).unwrap();
+        let diff = capture_git_diff(
+            &CancellationToken::new(),
+            tmp.path(),
+            Some(&snap),
+            Some(&missing_db),
+        )
+        .unwrap();
         assert!(diff.is_empty());
     }
 
@@ -1427,24 +1608,41 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Streamed 
         let sub = repo.join("sub");
         fs::create_dir(&sub).unwrap();
         fs::write(sub.join("inside"), "baseline").unwrap();
-        git(repo, None, &["add", "sub"]).unwrap();
-        git(repo, None, &["commit", "-m", "nested workspace"]).unwrap();
+        git(&CancellationToken::new(), repo, None, &["add", "sub"]).unwrap();
+        git(
+            &CancellationToken::new(),
+            repo,
+            None,
+            &["commit", "-m", "nested workspace"],
+        )
+        .unwrap();
         let snap = GitSnapshot {
-            is_git_repo: true, head_commit: git_rev_parse_head(repo).unwrap(), stash_commit: None,
-            ref_name: None, pre_existing_untracked: vec!["draft".into()], work_tree: None, index_tree: None,
+            is_git_repo: true,
+            head_commit: git_rev_parse_head(&CancellationToken::new(), repo).unwrap(),
+            stash_commit: None,
+            ref_name: None,
+            pre_existing_untracked: vec!["draft".into()],
+            work_tree: None,
+            index_tree: None,
         };
         fs::write(repo.join("lib.rs"), "outside edit").unwrap();
         fs::write(sub.join("inside"), "runner edit").unwrap();
         fs::write(sub.join("draft"), "preserve").unwrap();
         fs::write(sub.join("extra"), "remove").unwrap();
-        rollback_git_snapshot(&sub, &snap, None).unwrap();
+        rollback_git_snapshot(&CancellationToken::new(), &sub, &snap, None).unwrap();
         assert_eq!(fs::read_to_string(repo.join("lib.rs")).unwrap(), "outside edit");
         assert_eq!(fs::read_to_string(sub.join("inside")).unwrap(), "baseline");
         assert_eq!(fs::read_to_string(sub.join("draft")).unwrap(), "preserve");
         assert!(!sub.join("extra").exists());
-        git(repo, None, &["commit", "--allow-empty", "-m", "new head"]).unwrap();
+        git(
+            &CancellationToken::new(),
+            repo,
+            None,
+            &["commit", "--allow-empty", "-m", "new head"],
+        )
+        .unwrap();
         fs::write(sub.join("later"), "keep").unwrap();
-        assert!(rollback_git_snapshot(&sub, &snap, None).is_err());
+        assert!(rollback_git_snapshot(&CancellationToken::new(), &sub, &snap, None).is_err());
         assert!(sub.join("later").exists());
     }
 

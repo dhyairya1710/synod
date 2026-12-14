@@ -1,26 +1,12 @@
 //! Own the lifetime of commands and their pipe readers, including cancellation
 //! while a child is blocked on input or a descendant still holds a pipe.
+use crate::CancellationToken;
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(crate) static CANCELLED: AtomicBool = AtomicBool::new(false);
-
-/// Request cancellation for the whole process. The CLI calls this from its Unix signal handler.
-pub fn request_cancellation() {
-    CANCELLED.store(true, Ordering::Relaxed);
-}
-
-pub fn check_cancelled() -> io::Result<()> {
-    if CANCELLED.load(Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "execution cancelled"));
-    }
-    Ok(())
-}
-
-pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
-    check_cancelled()?;
+pub(crate) fn spawn(cancel: &CancellationToken, command: &mut Command) -> io::Result<Child> {
+    cancel.check()?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(target_os = "linux")]
@@ -34,10 +20,18 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
         supervise_group(command);
     }
     for attempt in 0..3 {
+        cancel.check()?;
         match command.spawn() {
+            Ok(mut child) => {
+                if let Err(error) = cancel.check() {
+                    stop_group(&mut child)?;
+                    return Err(error.into());
+                }
+                return Ok(child);
+            }
             Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 2 => {
                 std::thread::sleep(Duration::from_millis(20));
-                check_cancelled()?;
+                cancel.check()?;
             }
             result => return result,
         }
@@ -131,19 +125,23 @@ fn stop_group(child: &mut Child) -> io::Result<()> {
 }
 
 pub(crate) fn wait(
+    cancel: &CancellationToken,
     child: &mut Child,
     timeout: Option<Duration>,
     keep_owner: bool,
 ) -> io::Result<ExitStatus> {
     let start = Instant::now();
     loop {
-        if let Err(err) = check_cancelled().and_then(|()| {
-            if timeout.is_some_and(|limit| start.elapsed() >= limit) {
-                Err(io::Error::new(io::ErrorKind::TimedOut, "clipboard command timed out"))
-            } else { Ok(()) }
-        }) {
+        if let Err(cancelled) = cancel.check() {
             stop_group(child)?;
-            return Err(err);
+            return Err(cancelled.into());
+        }
+        if timeout.is_some_and(|limit| start.elapsed() >= limit) {
+            stop_group(child)?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "clipboard command timed out",
+            ));
         }
         let result = child.try_wait().inspect_err(|_| {
             let _ = stop_group(child);
@@ -156,19 +154,25 @@ pub(crate) fn wait(
     }
 }
 
-pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
+pub(crate) fn output(cancel: &CancellationToken, command: &mut Command) -> io::Result<Output> {
     fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         pipe.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
-    let mut child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let mut child = spawn(
+        cancel,
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     std::thread::scope(|scope| {
         let out = scope.spawn(|| drain(stdout));
         let err = scope.spawn(|| drain(stderr));
-        let status = wait(&mut child, None, false)?;
+        let status = wait(cancel, &mut child, None, false)?;
         Ok(Output {
             status,
             stdout: out.join().expect("stdout reader panicked")?,
@@ -182,10 +186,36 @@ pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
 fn completed_command_leaves_no_live_or_zombie_group_members() {
     let mut command = Command::new("sh");
     command.args(["-c", "sleep 20 & exit 0"]);
-    let mut child = spawn(&mut command).unwrap();
+    let cancel = CancellationToken::new();
+    let mut child = spawn(&cancel, &mut command).unwrap();
     let group = child.id() as i32;
-    assert!(wait(&mut child, None, false).unwrap().success());
+    assert!(wait(&cancel, &mut child, None, false).unwrap().success());
     // Signal zero probes the entire group, including zombies awaiting waitpid.
     assert_eq!(unsafe { libc::kill(-group, 0) }, -1);
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[cfg(test)]
+#[test]
+fn cancellation_reaps_a_managed_child_waiting_on_open_stdin() {
+    let cancel = CancellationToken::new();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "echo ready; read answer"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = spawn(&cancel, &mut command).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    let mut pipe = child.stdout.take().unwrap();
+    let error = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut marker = [0u8; 5];
+            pipe.read_exact(&mut marker).unwrap();
+            assert_eq!(&marker, b"ready");
+            cancel.cancel();
+        });
+        wait(&cancel, &mut child, Some(Duration::from_secs(5)), false).unwrap_err()
+    });
+    assert!(crate::Cancelled::is_io(&error));
+    assert!(!child.try_wait().unwrap().unwrap().success());
 }

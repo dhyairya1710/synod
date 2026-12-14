@@ -1,4 +1,5 @@
 //! Synchronous execution of stored SYNOD workflows. No application startup or signal setup.
+mod cancellation;
 mod clipboard;
 mod execution;
 mod process;
@@ -9,7 +10,7 @@ use synod_core::{
     EngineEvent, RunSummary, SqliteStore, StepNode, SynodError, WorkflowEngine, WorkflowRun,
 };
 
-pub use process::{check_cancelled, request_cancellation};
+pub use cancellation::{CancellationToken, Cancelled};
 pub use runner::RunnerError;
 use runner::{GitSnapshot, rollback_git_snapshot};
 
@@ -22,6 +23,17 @@ pub trait EventSink: Send + Sync {
 /// Explicit terminal policy. Only interactive callers opt into system clipboard access.
 pub trait Interaction: Sync {
     fn manual(&self, step: &StepNode, prompt: &str) -> Result<String, RunnerError>;
+    /// Override for long waits. Legacy callbacks are checked on entry and return.
+    fn manual_cancellable(
+        &self,
+        step: &StepNode,
+        prompt: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, RunnerError> {
+        cancel.check()?;
+        self.manual(step, prompt)
+    }
+
     fn waiting(&self, message: &str);
 }
 
@@ -53,6 +65,8 @@ pub struct ExecutionResult<'a> {
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error(transparent)]
+    Cancelled(#[from] Cancelled),
+    #[error(transparent)]
     Core(#[from] SynodError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -77,6 +91,21 @@ pub enum RuntimeError {
     MissingStep(String),
     #[error("step '{0}' has no recorded git snapshot")]
     MissingSnapshot(String),
+}
+
+impl RuntimeError {
+    /// Covers cancellation at the coordinator, during preparation, or inside a worker.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled(_)
+                | Self::Runner(RunnerError::Cancelled(_))
+                | Self::Worker {
+                    source: RunnerError::Cancelled(_),
+                    ..
+                }
+        )
+    }
 }
 
 /// Holds the per-database, per-run file lock until dropped. No SQLite transaction spans a turn.
@@ -126,7 +155,9 @@ impl LockedRun<'_> {
             .ok_or_else(|| RuntimeError::MissingSnapshot(step.into()))?;
         let snapshot: GitSnapshot = serde_json::from_str(json)?;
         self.engine.rollback_step(step)?;
+        // Rollback is a separate explicit mutation, never part of a cancelled execution.
         rollback_git_snapshot(
+            &CancellationToken::new(),
             Path::new(&self.run().repo_path),
             &snapshot,
             Some(self.store.path()),

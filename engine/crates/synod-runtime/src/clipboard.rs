@@ -1,3 +1,4 @@
+use crate::{CancellationToken, Cancelled};
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
@@ -5,7 +6,6 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use synod_core::{RoleKind, StepNode};
@@ -82,15 +82,22 @@ fn select_system_backend() -> io::Result<ClipboardBackend> {
     ))
 }
 
-fn run_command_write(bin: &str, args: &[&str], text: &str, detach_stdio: bool) -> io::Result<()> {
+fn run_command_write(
+    cancel: &CancellationToken,
+    bin: &str,
+    args: &[&str],
+    text: &str,
+    detach_stdio: bool,
+) -> io::Result<()> {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::piped());
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = crate::process::spawn(&mut cmd)?;
+    let mut child = crate::process::spawn(cancel, &mut cmd)?;
     let mut pipe = child.stdin.take().expect("piped stdin");
     let status = std::thread::scope(|scope| -> io::Result<_> {
         let writer = scope.spawn(move || pipe.write_all(text.as_bytes()));
-        let status = crate::process::wait(&mut child, Some(command_timeout()), detach_stdio)?;
+        let status =
+            crate::process::wait(cancel, &mut child, Some(command_timeout()), detach_stdio)?;
         writer.join().expect("clipboard writer panicked")?;
         Ok(status)
     })?;
@@ -103,15 +110,20 @@ fn run_command_write(bin: &str, args: &[&str], text: &str, detach_stdio: bool) -
     }
 }
 
-fn run_command_read(bin: &str, args: &[&str], allow_empty_failure: bool) -> io::Result<String> {
+fn run_command_read(
+    cancel: &CancellationToken,
+    bin: &str,
+    args: &[&str],
+    allow_empty_failure: bool,
+) -> io::Result<String> {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = crate::process::spawn(&mut cmd)?;
+    let mut child = crate::process::spawn(cancel, &mut cmd)?;
     let mut pipe = child.stdout.take().expect("piped stdout");
     let mut bytes = Vec::new();
     let status = std::thread::scope(|scope| -> io::Result<_> {
         let reader = scope.spawn(|| pipe.read_to_end(&mut bytes));
-        let status = crate::process::wait(&mut child, Some(command_timeout()), false)?;
+        let status = crate::process::wait(cancel, &mut child, Some(command_timeout()), false)?;
         reader.join().expect("clipboard reader panicked")?;
         Ok(status)
     })?;
@@ -144,7 +156,8 @@ fn write_clipboard_file(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Writes UTF-8 text to the active clipboard (`SYNOD_CLIPBOARD_FILE` or OS clipboard).
-pub fn write_clipboard(text: &str) -> io::Result<()> {
+pub fn write_clipboard(cancel: &CancellationToken, text: &str) -> io::Result<()> {
+    cancel.check()?;
     if let Ok(file_path) = env::var("SYNOD_CLIPBOARD_FILE")
         && !file_path.trim().is_empty()
     {
@@ -152,19 +165,20 @@ pub fn write_clipboard(text: &str) -> io::Result<()> {
     }
 
     match select_system_backend()? {
-        ClipboardBackend::Wayland => run_command_write("wl-copy", &[], text, true),
+        ClipboardBackend::Wayland => run_command_write(cancel, "wl-copy", &[], text, true),
         ClipboardBackend::Xclip => {
-            run_command_write("xclip", &["-selection", "clipboard"], text, true)
+            run_command_write(cancel, "xclip", &["-selection", "clipboard"], text, true)
         }
         ClipboardBackend::Xsel => {
-            run_command_write("xsel", &["--clipboard", "--input"], text, true)
+            run_command_write(cancel, "xsel", &["--clipboard", "--input"], text, true)
         }
-        ClipboardBackend::MacOs => run_command_write("pbcopy", &[], text, false),
+        ClipboardBackend::MacOs => run_command_write(cancel, "pbcopy", &[], text, false),
     }
 }
 
 /// Reads UTF-8 text from the active clipboard (`SYNOD_CLIPBOARD_FILE` or OS clipboard).
-pub fn read_clipboard() -> io::Result<String> {
+pub fn read_clipboard(cancel: &CancellationToken) -> io::Result<String> {
+    cancel.check()?;
     if let Ok(file_path) = env::var("SYNOD_CLIPBOARD_FILE")
         && !file_path.trim().is_empty()
     {
@@ -176,22 +190,29 @@ pub fn read_clipboard() -> io::Result<String> {
     }
 
     match select_system_backend()? {
-        ClipboardBackend::Wayland => run_command_read("wl-paste", &["--no-newline"], true),
-        ClipboardBackend::Xclip => run_command_read("xclip", &["-selection", "clipboard", "-o"], true),
-        ClipboardBackend::Xsel => run_command_read("xsel", &["--clipboard", "--output"], true),
-        ClipboardBackend::MacOs => run_command_read("pbpaste", &[], false),
+        ClipboardBackend::Wayland => run_command_read(cancel, "wl-paste", &["--no-newline"], true),
+        ClipboardBackend::Xclip => {
+            run_command_read(cancel, "xclip", &["-selection", "clipboard", "-o"], true)
+        }
+        ClipboardBackend::Xsel => {
+            run_command_read(cancel, "xsel", &["--clipboard", "--output"], true)
+        }
+        ClipboardBackend::MacOs => run_command_read(cancel, "pbpaste", &[], false),
     }
 }
 
 /// Sends a best-effort non-blocking desktop notification using `notify-send`.
-pub fn notify_desktop(message: &str) {
+pub fn notify_desktop(cancel: &CancellationToken, message: &str) {
+    if cancel.is_cancelled() {
+        return;
+    }
     if !command_exists("notify-send") {
         return;
     }
     let mut command = Command::new("notify-send");
     command.args(["Synod", message]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Ok(mut child) = crate::process::spawn(&mut command) {
-        let _ = crate::process::wait(&mut child, Some(Duration::from_millis(500)), false);
+    if let Ok(mut child) = crate::process::spawn(cancel, &mut command) {
+        let _ = crate::process::wait(cancel, &mut child, Some(Duration::from_millis(500)), false);
     }
 }
 
@@ -284,13 +305,13 @@ pub enum PollError {
 }
 
 /// Polls a clipboard reader until a valid `SYNOD_REPLY:<step_id>` reply arrives,
-/// `cancel` becomes `true`, or `timeout` elapses.
+/// cancellation is requested, or `timeout` elapses.
 pub fn poll_clipboard_reply_with<F>(
     step_id: &str,
     outgoing_prompt: &str,
     poll_interval: Duration,
     timeout: Duration,
-    cancel: Option<&AtomicBool>,
+    cancel: &CancellationToken,
     mut read_fn: F,
 ) -> Result<String, PollError>
 where
@@ -298,13 +319,26 @@ where
 {
     let start = Instant::now();
     loop {
-        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        if cancel.is_cancelled() {
             return Err(PollError::Cancelled {
                 step_id: step_id.to_string(),
             });
         }
 
-        let current = read_fn().map_err(|e| PollError::Io(e.to_string()))?;
+        let current = read_fn().map_err(|error| {
+            if Cancelled::is_io(&error) {
+                PollError::Cancelled {
+                    step_id: step_id.into(),
+                }
+            } else {
+                PollError::Io(error.to_string())
+            }
+        })?;
+        if cancel.is_cancelled() {
+            return Err(PollError::Cancelled {
+                step_id: step_id.into(),
+            });
+        }
         if let Some(reply) = parse_clipboard_reply(step_id, outgoing_prompt, &current) {
             return Ok(reply);
         }
@@ -316,7 +350,12 @@ where
             });
         }
 
-        std::thread::sleep(poll_interval);
+        // Preserve the clipboard read cadence without waiting a full interval to stop.
+        let pause = Instant::now();
+        while !cancel.is_cancelled() && pause.elapsed() < poll_interval {
+            let remaining = poll_interval.saturating_sub(pause.elapsed());
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
     }
 }
 
@@ -408,6 +447,32 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_a_read_vetoes_only_that_clipboard_reply() {
+        let a = CancellationToken::new();
+        let b = CancellationToken::new();
+        let poll = |token: &CancellationToken| {
+            poll_clipboard_reply_with(
+                "plan",
+                "outgoing",
+                DEFAULT_POLL_INTERVAL,
+                Duration::from_secs(1),
+                token,
+                || {
+                    a.cancel();
+                    Ok("SYNOD_REPLY:plan\nreply".into())
+                },
+            )
+        };
+        assert_eq!(
+            poll(&a),
+            Err(PollError::Cancelled {
+                step_id: "plan".into()
+            })
+        );
+        assert_eq!(poll(&b).unwrap(), "reply");
+    }
+
+    #[test]
     fn poll_clipboard_reply_handles_retry_timeout_and_cancellation() {
         let attempts = RefCell::new(0usize);
         let outgoing = "Prompt text\nStart your response on line 1 with: SYNOD_REPLY:plan";
@@ -416,7 +481,7 @@ mod tests {
             outgoing,
             Duration::from_millis(5),
             Duration::from_secs(1),
-            None,
+            &CancellationToken::new(),
             || {
                 let mut count = attempts.borrow_mut();
                 *count += 1;
@@ -432,13 +497,14 @@ mod tests {
         assert_eq!(*attempts.borrow(), 3);
 
         // Cancellation
-        let cancel = AtomicBool::new(true);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
         let cancel_err = poll_clipboard_reply_with(
             "plan",
             outgoing,
             Duration::from_millis(5),
             Duration::from_secs(1),
-            Some(&cancel),
+            &cancel,
             || Ok(outgoing.to_string()),
         )
         .unwrap_err();
@@ -455,7 +521,7 @@ mod tests {
             outgoing,
             Duration::from_millis(5),
             Duration::from_millis(15),
-            None,
+            &CancellationToken::new(),
             || Ok("still unrelated".to_string()),
         )
         .unwrap_err();
