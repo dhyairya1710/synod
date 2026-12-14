@@ -1,10 +1,31 @@
-import { ActionButton } from './Controls';
-import { useState, useMemo, memo } from 'react';
-import { FilePlus2, FilePenLine, ChevronLeft, ChevronRight, Copy, Check } from 'lucide-react';
-import { reviewDiff } from '../utils/reviewDiff';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { Session } from '../boss';
+import {
+  buildReviewFiles,
+  countReviewedFiles,
+  fingerprintFile,
+  getReviewStageInfo,
+  isFileReviewed,
+  readReviewedMap,
+  reconcileReviewedMap,
+  summarizeReviewTotals,
+  toggleFileReviewed,
+  writeReviewedMap,
+  type ReviewFileEntry,
+} from '../utils/review/reviewModel';
+import {
+  filterReviewFiles,
+  resolveSelectedPath,
+  stepFileSelection,
+  type ReviewFilter,
+} from '../utils/review/reviewNavigation';
+import { ReviewHeader } from './review/ReviewHeader';
+import { ReviewFileList } from './review/ReviewFileList';
+import { ReviewDiffViewer } from './review/ReviewDiffViewer';
+import { ReviewEvidence } from './review/ReviewEvidence';
+import './review/ReviewCentre.css';
 
-const pageSize = 150;
 export const FileReview = memo(function FileReview({
   name,
   before,
@@ -14,163 +35,198 @@ export const FileReview = memo(function FileReview({
   before: string | null | undefined;
   after: string;
 }) {
-  const diff = useMemo(() => (before === undefined ? null : reviewDiff(before, after)), [before, after]);
-  const [mode, setMode] = useState<'diff' | 'original' | 'proposed'>(diff ? 'diff' : 'proposed');
-  const [page, setPage] = useState(0);
-  const pages = Math.ceil((diff?.lines.length ?? 0) / pageSize);
+  const [reviewed, setReviewed] = useState(false);
+  const entry = useMemo<ReviewFileEntry>(() => {
+    const idx = name.lastIndexOf('/');
+    const directory = idx === -1 ? '' : name.slice(0, idx);
+    const shortName = idx === -1 ? name : name.slice(idx + 1);
+    const status = before === null ? 'new' : typeof before === 'string' ? 'modified' : 'unknown_base';
+    return {
+      path: name,
+      directory,
+      name: shortName,
+      status,
+      before,
+      after,
+      fingerprint: fingerprintFile(name, before, after),
+      stats: { status: 'unavailable' },
+    };
+  }, [name, before, after]);
+
   return (
-    <article className="change-card">
-      <header>
-        {before === null ? <FilePlus2 size={17} /> : <FilePenLine size={17} />}
-        <span>{before === null ? 'Create' : 'Replace'}</span>
-        <strong>{name}</strong>
-        {diff && (
-          <code aria-label={diff.added + ' added and ' + diff.removed + ' removed'}>
-            +{diff.added} −{diff.removed}
-          </code>
-        )}
-      </header>
-      <nav aria-label={'View ' + name}>
-        {diff && (
-          <ActionButton aria-pressed={mode === 'diff'} onClick={() => setMode('diff')}>
-            Changes
-          </ActionButton>
-        )}
-        {typeof before === 'string' && (
-          <ActionButton aria-pressed={mode === 'original'} onClick={() => setMode('original')}>
-            Original
-          </ActionButton>
-        )}
-        <ActionButton aria-pressed={mode === 'proposed'} onClick={() => setMode('proposed')}>
-          Proposed
-        </ActionButton>
-      </nav>
-      {!diff && (
-        <p>
-          {before === undefined
-            ? 'Original unavailable for this older task.'
-            : 'Large change. Compare the complete texts.'}
-        </p>
-      )}
-      {mode === 'diff' && diff ? (
-        <div className="review-lines" tabIndex={0} key={page} role="region" aria-label={'Diff for ' + name}>
-          {diff.lines.slice(page * pageSize, (page + 1) * pageSize).map(({ tone, number, text }, i) => (
-            <div data-tone={tone} key={i}>
-              <small>{number || ''}</small>
-              <b>{tone === 'add' ? '+' : tone === 'remove' ? '−' : tone === 'gap' ? '…' : ''}</b>
-              <span>{text}</span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <pre tabIndex={0}>{mode === 'original' ? before : after}</pre>
-      )}
-      {mode === 'diff' && pages > 1 && (
-        <footer>
-          <ActionButton disabled={!page} aria-label="Previous diff page" onClick={() => setPage(page - 1)}>
-            <ChevronLeft size={16} />
-          </ActionButton>
-          {page + 1} / {pages}
-          <ActionButton disabled={page + 1 === pages} aria-label="Next diff page" onClick={() => setPage(page + 1)}>
-            <ChevronRight size={16} />
-          </ActionButton>
-        </footer>
-      )}
-    </article>
+    <div className="rc-root">
+      <ReviewDiffViewer
+        file={entry}
+        isReviewed={reviewed}
+        canSplit={false}
+        onToggleReviewed={() => setReviewed((v) => !v)}
+      />
+    </div>
   );
 });
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 export function ChangeReview({ s }: { s: Session }) {
-  const [copy, setCopy] = useState('Copy answer');
-  const edits = Object.keys(s.proposal);
-  const reviewing = s.stage === 'REVIEW' || s.stage === 'RECOVERY';
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(700);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<ReviewFilter>('all');
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [reviewedMap, setReviewedMap] = useState<Record<string, string>>(() =>
+    readReviewedMap(s.id),
+  );
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const initial = Math.round(el.clientWidth || 700);
+    setContainerWidth(initial);
+    let rafId = 0;
+    const observer = new ResizeObserver((entries) => {
+      const raw = entries[0]?.contentRect.width;
+      if (typeof raw !== 'number' || raw <= 0) return;
+      const rounded = Math.round(raw);
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        setContainerWidth((prev) => (prev === rounded ? prev : rounded));
+      });
+    });
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, []);
+
+  const files = useMemo(() => buildReviewFiles(s), [s]);
+  const totals = useMemo(() => summarizeReviewTotals(files), [files]);
+  const stageInfo = useMemo(() => getReviewStageInfo(s, files.length), [s, files.length]);
+
+  useEffect(() => {
+    const stored = readReviewedMap(s.id);
+    const reconciled = reconcileReviewedMap(stored, files);
+    setReviewedMap(reconciled);
+    writeReviewedMap(s.id, reconciled);
+  }, [s.id, files]);
+
+  useEffect(() => {
+    setQuery('');
+    setFilter('all');
+  }, [s.id]);
+
+  const visibleFiles = useMemo(
+    () => filterReviewFiles(files, query, filter, reviewedMap),
+    [files, query, filter, reviewedMap],
+  );
+
+  const activePath = useMemo(
+    () => resolveSelectedPath(visibleFiles, files, selectedPath),
+    [visibleFiles, files, selectedPath],
+  );
+
+  useEffect(() => {
+    if (activePath !== selectedPath) {
+      setSelectedPath(activePath);
+    }
+  }, [activePath, selectedPath]);
+
+  const activeFile = useMemo(
+    () => files.find((f) => f.path === activePath) ?? null,
+    [files, activePath],
+  );
+
+  const reviewedCount = useMemo(
+    () => countReviewedFiles(reviewedMap, files),
+    [reviewedMap, files],
+  );
+
+  const handleToggleReviewed = (file: ReviewFileEntry) => {
+    setReviewedMap((prev) => {
+      const next = toggleFileReviewed(prev, file);
+      writeReviewedMap(s.id, next);
+      return next;
+    });
+  };
+
+  const canSplit = navCollapsed ? containerWidth >= 560 : containerWidth >= 780;
+
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!stageInfo.isReviewing || files.length === 0) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isEditableTarget(e.target)) return;
+
+    if (e.key === 'j' || e.key === 'J') {
+      e.preventDefault();
+      const next = stepFileSelection(visibleFiles, activePath, 1);
+      if (next) setSelectedPath(next);
+    } else if (e.key === 'k' || e.key === 'K') {
+      e.preventDefault();
+      const prev = stepFileSelection(visibleFiles, activePath, -1);
+      if (prev) setSelectedPath(prev);
+    } else if (e.key === 'v' || e.key === 'V') {
+      if (activeFile) {
+        e.preventDefault();
+        handleToggleReviewed(activeFile);
+      }
+    } else if (e.key === 'Escape' && (query || filter !== 'all')) {
+      e.preventDefault();
+      setQuery('');
+      setFilter('all');
+    }
+  };
+
   return (
-    <>
-      {reviewing && edits.length > 0 ? (
-        <p className="build-result">{s.summary}</p>
-      ) : (
-        s.summary && (
-          <details open={reviewing || s.stage === 'DONE'} key={s.stage}>
-            <summary>{reviewing && !edits.length ? 'Answer' : 'Build result'}</summary>
-            <pre>{s.summary}</pre>
-            {!edits.length && (
-              <ActionButton
-                className="synod-button"
-                onClick={() =>
-                  void navigator.clipboard.writeText(s.summary).then(
-                    () => setCopy('Copied'),
-                    () => setCopy('Select text to copy'),
-                  )
-                }
-              >
-                {copy === 'Copied' ? <Check size={15} /> : <Copy size={15} />}
-                {copy}
-              </ActionButton>
-            )}
-          </details>
-        )
-      )}
-      {reviewing && (
-        <div className="review-heading">
-          <strong>
-            {edits.length
-              ? edits.length + ' proposed file ' + (edits.length === 1 ? 'change' : 'changes')
-              : 'No file changes proposed'}
-          </strong>
-          <p>
-            {s.brief.writes.length && !edits.length
-              ? 'The builder returned no edits. Verify the answer only if it meets your goal. '
-              : ''}
-            Acceptance criteria · {s.brief.acceptance}
-          </p>
-        </div>
-      )}
-      {s.recovery && (
-        <div className="recovery-note" role="status">
-          <strong>{s.stage === 'CANCELLED' ? 'Recovery finished' : 'Apply was interrupted'}</strong>
-          {Object.entries(s.recovery).map(([file, status]) => (
-            <p key={file}>
-              {file} ·{' '}
-              {status === 'written' ? 'Saved' : status === 'pending' ? 'Original state' : 'Changed elsewhere'}
-            </p>
-          ))}
-          {s.stage === 'RECOVERY' && (
-            <p>
-              Resume skips saved files. Restore returns matching replacements to their original contents and
-              cancels the task. New files and external edits are kept.
-            </p>
+    <div
+      ref={rootRef}
+      className="rc-root"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+    >
+      <ReviewHeader
+        session={s}
+        stageInfo={stageInfo}
+        totals={totals}
+        reviewedCount={reviewedCount}
+      />
+
+      {stageInfo.isReviewing && files.length > 0 && (
+        <div className="rc-workspace" data-collapsed={navCollapsed}>
+          <ReviewFileList
+            files={files}
+            visibleFiles={visibleFiles}
+            selectedPath={activePath}
+            reviewedMap={reviewedMap}
+            query={query}
+            filter={filter}
+            collapsed={navCollapsed}
+            searchInputRef={searchInputRef}
+            onSelect={(path) => setSelectedPath(path)}
+            onToggleReviewed={handleToggleReviewed}
+            onQueryChange={setQuery}
+            onFilterChange={setFilter}
+            onToggleCollapse={() => setNavCollapsed((c) => !c)}
+          />
+
+          {activeFile && (
+            <ReviewDiffViewer
+              file={activeFile}
+              isReviewed={isFileReviewed(reviewedMap, activeFile)}
+              canSplit={canSplit}
+              onToggleReviewed={() => handleToggleReviewed(activeFile)}
+            />
           )}
         </div>
       )}
-      {reviewing &&
-        edits.map((name) => (
-          <FileReview key={name} name={name} before={s.originals?.[name]} after={s.proposal[name]!} />
-        ))}
-      {s.changed.length > 0 && <p>Saved files · {s.changed.join(', ')}</p>}
-      {s.stage === 'VERIFY' && (
-        <p role="status">{s.changed.length ? 'Changes saved. ' : ''}Verification incomplete.</p>
-      )}
-      {s.report && (
-        <details open>
-          <summary>
-            {['BUILD', 'REVIEW', 'RECOVERY'].includes(s.stage) ? 'Previous findings' : 'Verification'} ·{' '}
-            {s.evidence.slice(0, 12)}
-          </summary>
-          <p>Acceptance criteria · {s.brief.acceptance}</p>
-          {s.checks && (
-            <p>
-              Host checks ·{' '}
-              {s.checks.length
-                ? s.checks.join(' · ')
-                : s.brief.reads.length + s.brief.writes.length
-                  ? 'File revision and content checks passed'
-                  : 'No project files to check'}
-            </p>
-          )}
-          <strong>Reviewer’s evidence</strong>
-          <pre>{s.report}</pre>
-        </details>
-      )}
-    </>
+
+      <ReviewEvidence session={s} stageInfo={stageInfo} />
+    </div>
   );
 }
