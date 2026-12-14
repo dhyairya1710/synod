@@ -1,10 +1,10 @@
 # Frontend runtime v1
 
-Phase 01B changes how React chooses and reaches a transport. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. Web execution and reconnection remain open under [P0-07](boss-migration-gaps.md).
+Phase 04B adds an authenticated metadata adapter to the Phase 01B runtime selection boundary. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. Browser execution and recovery of in-flight work remain open under [P0-07](boss-migration-gaps.md).
 
 ## Launch policy
 
-`src/main.tsx` calls `bootstrap()` once before rendering StrictMode. `createRuntime` selects the complete pair of Boss and workflow services in one decision. Read the table from top to bottom.
+`src/main.tsx` calls `bootstrap()` once before rendering StrictMode. `createRuntime` checks the Electron and explicit demo cases before inspecting the [browser transport](web-runtime-v1.md). Read the table from top to bottom.
 
 | Launch intent | Preload bridge | Result |
 | --- | --- | --- |
@@ -13,7 +13,9 @@ Phase 01B changes how React chooses and reaches a transport. The [Boss contract]
 | Explicit demo without desktop marker | Ignored, even if present | Demo ready, or demo error if construction fails |
 | Ordinary launch | Valid | Electron ready |
 | Ordinary launch | Present but invalid, or throws | Electron error |
-| Ordinary launch | Absent | Web unavailable |
+| Ordinary launch with a callable `window.synodWeb.read` | Absent | Initialize the metadata session |
+| Broken web helper, or embedded page missing the helper after refresh | Absent | Web error with instructions for a new launch |
+| Standalone browser without a helper | Absent | Web unavailable with an explicit demo option |
 
 Electron main appends `#synod-desktop` to its entry document so a failed preload is distinguishable from a browser. The fragment only requires a valid bridge. It grants no IPC access. Existing main-process document and sender checks remain authoritative. Query parameters and user-agent strings play no role. A browser that supplies the fragment without a bridge sees the desktop error.
 
@@ -21,7 +23,7 @@ Only Vite mode `demo` or a click on **Open demo** from web unavailable requests 
 
 ## Interface and capabilities
 
-`src/runtime/types.ts` defines `RuntimeKind` and a separate `Connection` union. Only `ready` carries a usable runtime. `RuntimeProvider` supplies a stable object to `useRuntime()`. Unavailable and error states render launch guidance outside the workspace. Initialization exceptions are reduced to a fixed message with a reload action. `initializing` and `disconnected` are reserved for asynchronous transports. No live connection monitor runs today.
+`src/runtime/types.ts` defines the `Connection` union. Only `ready` supplies the complete Electron or demo services to `useRuntime()` and mounts the workspace. The `web` branch owns a separate [metadata session](../../src/runtime/webRuntime.ts). Its [status view](../../src/runtime/WebStatus.tsx) displays connectivity, the authenticated session, embedding status, unavailable features and recovery instructions. It never mounts App, the chat composer, configuration, terminal or project components. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
 
 | Member | Electron | Demo |
 | --- | --- | --- |
@@ -72,8 +74,15 @@ Install with `npm ci`. Use a disposable checkout for `npm run build` if the gene
 4. In a browser open the built page with `#synod-desktop` and reload. Expect a desktop error and **Retry**. Repeat with a browser test harness injecting `window.electronAPI = { boss: {} }` before page scripts. Neither case should show sample runs.
 5. Run `npm run dev` or launch the built Electron app with a local CLI available. Use a saved manual CLI run to check history, Flow and Graph. Change a default folder, save and reload. Verify the saved path. Open the terminal, wait for the shell prompt and close it.
 6. Select manual Boss routes in the disposable workspace. Answer the interview, review the brief, confirm the scratch AGENTS file, approve the plan and submit controlled plan, build and verification replies. Accept the result. Do not select a paid provider.
-7. Run `npx --no-install vitest run src/runtime/runtime.test.ts` for selection, delegation, storage, cleanup and isolation checks. Run `npx --no-install vitest run electron/bossConformance.test.ts` for the existing Boss contract.
+7. Run `npx --no-install vitest run src/runtime` for selection, delegation, metadata validation, cleanup, recovery and isolation checks. Run `npx --no-install vitest run electron/bossConformance.test.ts` for the existing Boss contract.
+8. Follow the [embedded build procedure](web-runtime-v1.md#development-and-release-builds). Open a fresh launch link. Verify that the fragment disappears and the session connects. Reuse the link in a second tab, then refresh that tab. Expect authorization failure followed by fresh-link guidance. Take the first tab offline, wait for connection loss, restore the network and use **Retry connection**. The browser should issue only metadata reads during retry. Stop the server and check that a fresh launch connects.
 
-## Future web adapter
+## Browser session lifecycle
 
-A future implementation needs a real local service, validated access to workspace operations, explicit capability negotiation, safe errors, authoritative run status, event replay or reconciliation and recovery after a lost connection. Verify that reconnecting mid-task neither duplicates execution nor treats lost contact as cancellation. Phase 01B issues no web backend requests and defines no HTTP endpoints.
+The server-supplied helper owns the only ticket exchange. React receives only an endpoint-limited read function. The adapter checks API version 1 on every reply, requires healthy status and authenticated state, and copies only the seven declared boolean capability fields. Advertised flags remain metadata. Each new operation needs an implemented interface and server authorization before its controls can appear.
+
+The first subscriber schedules initialization in a microtask. React StrictMode can dispose the first subscription before I/O. The last unsubscribe cancels the timer and invalidates outstanding results. A generation check also discards late replies after timeout or retry. Only one check is scheduled at a time. Connected sessions check authenticated health ten seconds after each successful check. Background tab throttling can delay detection.
+
+Each check has a 20-second deadline. A lost connection stops polling. **Retry connection** repeats discovery on the same helper, with no new exchange. Authentication errors, failed bootstrap, malformed replies and unsupported versions require a fresh launch or a compatible installation. Errors use fixed text. The adapter stores no credentials, raw errors or unrecognized server fields. See [reauthorization](web-runtime-v1.md#future-reauthorization) for refresh limitations.
+
+Future execution needs authoritative run status, replay or reconciliation and operation-specific permissions. A lost connection cannot establish that a remote task stopped. Reconnection must never duplicate a submission.

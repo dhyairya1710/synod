@@ -58,6 +58,22 @@ afterEach(() => {
 });
 
 describe('runtime selection', () => {
+  it('never inspects browser transport for desktop, failed preload or explicit demo', () => {
+    const access = vi.fn();
+    const launch = {
+      ...browser,
+      get web() { return access(); },
+    };
+    expect(ready(createRuntime({ ...browser, bridge: desktop(), get web() { return access(); } })).kind)
+      .toBe('electron');
+    launch.desktop = true;
+    expect(createRuntime(launch)).toEqual({ state: 'error', kind: 'electron' });
+    launch.desktop = false;
+    launch.demo = true;
+    expect(ready(createRuntime(launch)).kind).toBe('demo');
+    expect(access).not.toHaveBeenCalled();
+  });
+
   it('binds both real services to one desktop bridge without subscribing', () => {
     const bridge = desktop();
     const runtime = connect(bridge);

@@ -2,6 +2,7 @@ import type { BossAPI } from '../boss';
 import type { ConversationAPI } from '../conversation/types';
 import type { EngineEvent, ISynodAPI } from '../types';
 import type { AgentScan } from '../utils/agents';
+import type { WebRuntime } from './webRuntime';
 
 export type RuntimeKind = 'electron' | 'web' | 'demo';
 export type Config = Record<string, string>;
@@ -56,6 +57,7 @@ export type Runtime = Services &
 
 export type Connection =
   | { state: 'ready'; runtime: Runtime }
+  | { state: 'web'; kind: 'web'; session: WebRuntime }
   | { state: 'unavailable'; kind: 'web' }
-  | { state: 'error'; kind: 'electron' | 'demo' }
-  | { state: 'initializing' | 'disconnected'; kind: RuntimeKind };
+  | { state: 'error'; kind: 'web'; reason: 'missing' | 'transport' }
+  | { state: 'error'; kind: 'electron' | 'demo' };

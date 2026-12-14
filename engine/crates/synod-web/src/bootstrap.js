@@ -4,16 +4,28 @@
   if (!fragment.startsWith('#bootstrap=')) return;
   history.replaceState(null, '', location.pathname);
   const ticket = fragment.slice('#bootstrap='.length);
-  const request = (path, method, authorization) => fetch('/api/v1/' + path, {
-    method, headers: { Authorization: authorization }, cache: 'no-store',
-    // A no-referrer policy can turn the same-origin POST's Origin into "null".
-    credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
-  }).then(response => {
-    if (!response.ok) throw new Error('Synod session unavailable');
-    return response.json();
-  });
+  const failure = code => Object.assign(new Error('Synod session unavailable'), { code });
+  const request = async (path, method, authorization) => {
+    const offline = method === 'POST' ? 'bootstrap' : 'disconnected';
+    const response = await fetch('/api/v1/' + path, {
+      method, headers: { Authorization: authorization }, cache: 'no-store',
+      // A no-referrer policy can turn the same-origin POST's Origin into "null".
+      credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => { throw failure(offline); });
+    if (response.status === 401 || response.status === 403) throw failure('authentication');
+    if (!response.ok) throw failure(offline);
+    return response.json().catch(error => {
+      throw failure(error instanceof SyntaxError ? 'malformed' : offline);
+    });
+  };
 
-  const ready = request('bootstrap', 'POST', 'Bootstrap ' + ticket).then(({ token }) => {
+  // A failed one-time exchange cannot be retried. Only metadata reads can be repeated.
+  const ready = request('bootstrap', 'POST', 'Bootstrap ' + ticket).then(reply => {
+    if (!Number.isSafeInteger(reply?.version)) throw failure('malformed');
+    if (reply.version !== 1) throw failure('version');
+    const token = reply.token;
+    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw failure('malformed');
     return async name => {
       if (!['health', 'session', 'capabilities'].includes(name)) throw new Error('Unsupported endpoint');
       return request(name, 'GET', 'Bearer ' + token);

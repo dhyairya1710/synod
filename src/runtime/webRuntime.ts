@@ -1,0 +1,145 @@
+type Endpoint = 'health' | 'session' | 'capabilities';
+
+export interface WebTransport {
+  read(name: Endpoint): Promise<unknown>;
+}
+
+declare global {
+  interface Window {
+    readonly synodWeb?: WebTransport;
+  }
+}
+
+const flags = [
+  'embeddedFrontend', 'conversation', 'workflows', 'streaming',
+  'terminal', 'fileModification', 'workspaceInspection',
+] as const;
+
+export type WebCapabilities = Readonly<Record<typeof flags[number], boolean>>;
+export type WebStatus =
+  | { state: 'initializing' }
+  | { state: 'connected'; capabilities: WebCapabilities }
+  | { state: 'disconnected' }
+  | { state: 'error'; reason: 'authentication' | 'bootstrap' | 'version' | 'malformed' | 'transport' };
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isWebTransport(value: unknown): value is WebTransport {
+  return record(value) && typeof value.read === 'function';
+}
+
+function failure(error: unknown): WebStatus {
+  // Accept only the bootstrap helper's public codes. Never retain a thrown value.
+  let code: unknown;
+  try {
+    code = record(error) ? error.code : undefined;
+  } catch {
+    return { state: 'error', reason: 'transport' };
+  }
+  switch (code) {
+    case 'authentication':
+    case 'bootstrap':
+    case 'version':
+    case 'malformed':
+    case 'transport':
+      return { state: 'error', reason: code };
+    default:
+      return { state: 'disconnected' };
+  }
+}
+
+class InvalidReply extends Error {
+  constructor(readonly code: 'transport' | 'malformed' | 'version') {
+    super(code);
+  }
+}
+
+async function read(transport: WebTransport, name: Endpoint) {
+  const pending = transport.read(name);
+  if (!pending || typeof pending.then !== 'function') throw new InvalidReply('transport');
+  const reply = await pending;
+  if (!record(reply) || !Number.isSafeInteger(reply.version)) throw new InvalidReply('malformed');
+  if (reply.version !== 1) throw new InvalidReply('version');
+  return reply;
+}
+
+async function check(transport: WebTransport, previous: WebStatus, current: () => boolean): Promise<WebStatus> {
+  try {
+    const health = await read(transport, 'health');
+    if (health.status !== 'ok') return { state: 'error', reason: 'malformed' };
+    // Every health read is authenticated. Capabilities are fixed for this server lifetime.
+    if (previous.state === 'connected' || !current()) return previous;
+    const session = await read(transport, 'session');
+    if (!current()) return previous;
+    if (session.authenticated === false) return { state: 'error', reason: 'authentication' };
+    if (session.authenticated !== true) return { state: 'error', reason: 'malformed' };
+    const reply = await read(transport, 'capabilities');
+    const capabilities = {} as Record<typeof flags[number], boolean>;
+    for (const flag of flags) {
+      const value = reply[flag];
+      if (typeof value !== 'boolean') return { state: 'error', reason: 'malformed' };
+      capabilities[flag] = value;
+    }
+    return { state: 'connected', capabilities: Object.freeze(capabilities) };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+// One external store per launch. StrictMode can subscribe, dispose and subscribe
+// again before the first microtask. No work starts for the discarded subscription.
+export function webRuntime(transport: WebTransport) {
+  const listeners = new Set<() => void>();
+  let status: WebStatus = { state: 'initializing' };
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout>;
+
+  function publish(next: WebStatus) {
+    if (status === next) return;
+    status = next;
+    for (const listener of listeners) listener();
+  }
+
+  function probe() {
+    const id = ++generation;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      generation++;
+      publish({ state: 'disconnected' });
+    }, 20_000);
+    void check(transport, status, () => id === generation).then((next) => {
+      if (id !== generation) return;
+      clearTimeout(timer);
+      if (next.state === 'connected') timer = setTimeout(probe, 10_000);
+      publish(next);
+    });
+  }
+
+  return {
+    getSnapshot: () => status,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        const id = ++generation;
+        queueMicrotask(() => {
+          if (id === generation) probe();
+        });
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size) return;
+        generation++;
+        clearTimeout(timer);
+        status = { state: 'initializing' };
+      };
+    },
+    retry() {
+      if (!listeners.size || status.state !== 'disconnected') return;
+      publish({ state: 'initializing' });
+      probe();
+    },
+  };
+}
+
+export type WebRuntime = ReturnType<typeof webRuntime>;

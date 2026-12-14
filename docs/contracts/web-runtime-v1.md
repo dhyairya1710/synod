@@ -1,6 +1,6 @@
 # Local web runtime v1
 
-Phase 04A provides a loopback transport and authenticated metadata. The [React runtime](frontend-runtime-v1.md) still reports web unavailable. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. No chat, file, terminal, job or workflow operations are mounted.
+Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. No chat, file, terminal, job or workflow operations are mounted.
 
 ## Launch and lifecycle
 
@@ -81,8 +81,16 @@ The binary is `engine/target/release/synod` on Unix and `engine\target\release\s
 
 For isolated builds set `SYNOD_WEB_DIST` to the absolute path of the trusted browser-mode build output before invoking Cargo. Never use demo artifacts. The script validates the layout, not the provenance of a JavaScript bundle. Asset selection uses fixed names and introduces no timestamps. For repeatable releases retain the generated dependency lock and toolchain versions with the release inputs. The repository ignores `engine/Cargo.lock` and `dist/`. Building with no Rust lock can resolve newer compatible dependencies.
 
-## Frontend adapter handoff
+## Browser adapter
 
-The existing React application can still report web unavailable after a successful bootstrap. It does not consume these APIs yet. A future web adapter should feature-detect the in-memory `window.synodWeb.read` function and call `read('health')`, `read('session')` and `read('capabilities')`. Check the API version and feature booleans before enabling controls. Handle absent credentials, expiry and disconnected states explicitly. Never retry a mutation automatically or substitute demo mode on failure.
+The synchronous bootstrap script installs a frozen `window.synodWeb` object. Every read awaits the same single-use exchange. The helper validates the exchange version and bearer format before issuing any metadata request. The [adapter](../../src/runtime/webRuntime.ts) calls `read('health')`, `read('session')` and `read('capabilities')`. Each returns a promise with untrusted data. Only validated replies produce a connected view. The browser can report health and authenticated session status. It has no project access or conversation service.
+
+The helper limits each fetch to eight seconds. It rejects with fixed public codes and discards response bodies on HTTP failures. A 401 or 403 maps to `authentication`, an interrupted exchange to `bootstrap`, invalid data to `malformed`, an incompatible version to `version` and an interrupted metadata read to `disconnected`. Only the last case offers connection retry. It keeps the original helper, rechecks all three endpoints and never repeats the POST. A restarted process requires the new launch link. A standalone page with no helper never probes local ports or selects demo automatically.
+
+## Future reauthorization
+
+Refresh discards the helper and its bearer. Restart `synod ui` for a fresh launch link. A future server could support an explicit reauthorization action in the initiating terminal. Bind a new short-lived, single-use ticket to the running session and exact listener, invalidate earlier tickets, and rotate the bearer on successful exchange. Require a trusted user action and limit attempts. Never grant a new ticket based solely on a loopback request. This flow is not implemented.
+
+## Future streaming
 
 Keep authentication inside the transport. For future streaming, extend the same helper to use a same-origin fetch with an Authorization header, a readable response stream and AbortSignal. Native EventSource cannot set arbitrary headers. Never put credentials into a stream URL. Ownership, durable event IDs, replay, reconnection, cancellation and tool permissions are separate work. Reuse existing runtime supervision and workspace coordination before exposing execution.

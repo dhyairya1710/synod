@@ -1,0 +1,55 @@
+.web-status {
+  display: flex;
+  height: 100dvh;
+  overflow: auto;
+  padding: 36px 20px;
+  color: var(--synod-text-muted);
+  font-size: var(--synod-reading);
+  line-height: 1.65;
+  text-align: center;
+  text-wrap: pretty;
+}
+.web-status-content { width: min(100%, 540px); margin: auto; }
+.web-status .synod-mark {
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 20px;
+  color: var(--synod-text);
+  stroke-width: 1.6;
+}
+.web-status h1 {
+  color: var(--synod-text);
+  font-size: clamp(1.65rem, 4vw, 2.125rem);
+  font-weight: 600;
+  line-height: 1.12;
+  text-wrap: balance;
+  margin-bottom: 12px;
+}
+.web-status p { text-wrap: balance; }
+.web-capabilities {
+  margin-top: 28px;
+  padding: 8px clamp(16px, 4vw, 24px) 20px;
+  background: var(--synod-surface);
+  border: 1px solid var(--synod-border);
+  border-radius: var(--synod-radius-panel);
+  font-size: var(--synod-body);
+  text-align: left;
+}
+.web-capabilities dl > div, .web-capabilities dt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.web-capabilities dl > div {
+  justify-content: space-between;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--synod-border);
+}
+.web-capabilities svg { width: 17px; height: 17px; }
+.web-capabilities dd, .web-capabilities h2 { color: var(--synod-text); font-weight: 600; }
+.web-capabilities h2 { margin: 18px 0 4px; font: 600 1rem var(--font-display); }
+.web-capabilities p { text-wrap: pretty; }
+.web-recovery { margin: 22px auto 0; max-width: 440px; font-size: var(--synod-small); }
+.web-recovery :is(code, kbd) { color: var(--synod-text); white-space: nowrap; }
+.web-status .synod-button { margin-top: 22px; min-height: 40px; padding-inline: 16px; }
