@@ -1,6 +1,6 @@
 # Shared Rust execution runtime v1
 
-Phase 02A extracted synchronous execution from the `synod` binary. Phase 02B.1 scopes cancellation to an execution. Phase 02B.2 supervises each managed process tree. The [CLI contract](../../CONTRACT.md) still governs text, JSON, NDJSON and exit status. Electron continues to invoke that binary. The [Boss host](boss-v1.md) remains separate.
+Phase 02A extracted synchronous execution from the `synod` binary. Phase 02B.1 scopes cancellation to an execution. Phase 02B.2 supervises each managed process tree. Phase 02C coordinates execution and rollback by workspace. The [CLI contract](../../CONTRACT.md) still governs text, JSON, NDJSON and exit status. Electron continues to invoke that binary. The [Boss host](boss-v1.md) remains separate.
 
 ```mermaid
 flowchart TD
@@ -71,7 +71,7 @@ This example assumes a trusted workflow using a handoff runner. The file only su
 - `LockedRun::execute` accepts a step ID and directive when supplied. The default executes one ready batch. `auto_turns: Some(n)` permits up to n batches. A specific step stops after its own batch. The CLI passes the existing six-batch default only for automatic runs.
 - `ExecutionResult` borrows the final run and includes the distinct executed step IDs in first-execution order. `incomplete` reports unfinished untargeted automatic execution. The CLI can print the final run before returning exit 1.
 - `approve`, `steer`, `fix` and `rollback` mutate under the same guard. For `fix`, the outer result covers persistence and the inner result carries the core decision. Retry exhaustion saves the blocked run before the CLI emits JSON and reports the error.
-- `RuntimeError` preserves core, I/O, UUID, snapshot, lock, runner and worker failures. A worker failure retains its step ID and `RunnerError`. A worker panic is reported with its step ID. The CLI retains its top-level error presentation. After an error, release ownership and reload before further mutation. A failed verification can be a successfully recorded turn. Inspect step state and turn evidence even on success.
+- `RuntimeError` preserves core, I/O, UUID, snapshot, lock, runner and worker failures. A worker failure retains its step ID and `RunnerError`. A worker panic is reported with its step ID. The CLI retains its top-level error presentation. After an ordinary error, release the run guard and reload before further mutation. See [workspace coordination](#workspace-coordination) for exceptional cleanup failures. A failed verification can be a successfully recorded turn. Inspect step state and turn evidence even on success.
 
 ## Requesting a stop
 
@@ -181,10 +181,46 @@ Only CLI `run` installs application handlers. Unix SIGINT and SIGTERM and Window
 
 [Native Windows tests](../../engine/crates/synod-runtime/src/process/tests.rs) exercise isolated trees, assignment denial, owner death after assignment, retained pipes, blocked writes, helper timeouts, independent cancellation and repeated handle sampling. The CLI test invokes the control callback with a blocked pipe. Physical keyboard delivery and every console host remain unverified. Linux-target checks compile the Unix and Linux paths. Native Linux and macOS execution still require their respective hosts.
 
+## Workspace coordination
+
+Phase 02C gives participating Rust CLI processes and library callers one writer per workspace across run IDs and SQLite databases on a single host. The [workspace guard](../../engine/crates/synod-runtime/src/workspace.rs) belongs to the coordinator. Callers can match `RuntimeError::Workspace(WorkspaceLockError::Busy)` for contention. `Identity`, `Initialize` and `Unsupported` distinguish resolution errors, resource failures and unsupported environments. The existing `RuntimeError::Busy(id)` means the run itself is locked. A rejected CLI run reports the error on stderr and exits with failure without emitting a start event or recording a turn.
+
+### Identity and namespace
+
+1. Canonicalize the existing project directory. Keep that directory as the command working directory and leave the stored path untouched. Walk upward to the nearest `.git` directory or gitfile. Resolve relative `gitdir: ` and `commondir` pointers from their containing directories. Check for an administrative HEAD and common objects and refs directories. This supports conventional local [Git layouts](https://git-scm.com/docs/gitrepository-layout). Missing targets, unreadable or invalid markers and pointers over 64 KiB fail closed. Select a working tree outside bare metadata. Unset inherited `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY` overrides before execution.
+2. Own both the working-tree root and the canonical common Git directory. Subdirectories of one tree share its root. Linked trees sharing metadata serialize even if their roots differ. An independent nested repository has its own identity. When no Git marker is present, own exactly the canonical project directory. Use one consistent root for non-Git projects. Overlapping parent and child roots, writes across repository boundaries, unusual Git configuration, concurrent renames and metadata replacement are outside this guarantee.
+3. Use actual directory objects. Equivalent spellings, filesystem-recognized case variants and aliases converge without manual case folding. Separate directories with the same basename remain independent.
+
+On Unix the runtime opens each directory read-only with close-on-exec, `O_DIRECTORY` and `O_NOFOLLOW`, then calls `File::try_lock`. This requires a filesystem and OS with exclusive directory locks that contend across separate opens, including in one process. See [flock](https://man7.org/linux/man-pages/man2/flock.2.html). Native Unix contention still needs verification.
+
+On [Windows](../../engine/crates/synod-runtime/src/workspace/windows.rs) the runtime holds a non-inheritable directory handle and uses its [volume serial and 128-bit file ID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info) to name a kernel event, `Global\Synod.Workspace.v1.<volume>.<directory-id>`. [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) atomically creates or opens that name. An existing event means busy, including for the same thread. The contender closes its temporary reference immediately. Nothing waits on or signals the event. Null security attributes prevent handle inheritance. The global namespace spans local sessions subject to access controls. Access denial, incompatible objects and unavailable IDs fail closed. Duplicate volume identifiers can cause false contention.
+
+Neither backend writes a workspace lock file. No PID tracking, file deletion or stale-lock timer is needed. Existing SQLite files and per-run sidecars still live at the configured database location. Keep them outside the project when a pristine checkout is required. Use local filesystems with stable identities and compatible lock semantics. Separate hosts, network shares, isolated kernel namespaces and mixed Windows/Unix backends have no shared guarantee.
+
+### Order and lifetime
+
+1. Resolve the run ID, try the canonical database's `.locks/<run UUID>` lock, reload the run and finish any required abandoned-step recovery. SQLite transactions end before workspace acquisition or callbacks.
+2. For execution, check cancellation, resolve identity, try root then common directory once each, and check cancellation again. A failed second try releases the first lease. Rollback parses its stored snapshot and acquires the same resources before changing the engine or Git. There is no wait loop, global coordinator or nested acquisition by a worker.
+3. Keep one guard through all automatic batches, preparation, Running persistence, start events, manual handoffs, providers, shell checks, diff capture, scoped worker joins, managed process cleanup, outcome persistence, terminal events and any required recovery. Existing within-run parallel scheduling continues. Rollback holds ownership through its save. Busy or failed acquisition leaves the workflow and checkout alone apart from independently required database recovery.
+4. Release workspace resources on return, including after ordinary cancellation cleanup. The caller still holds the run guard. A stop during persistence follows the existing completion rules. A synchronous callback or filesystem operation can delay release.
+
+The coordinator checks all joined results before applying them. If a worker panics or managed cleanup reports `ProcessError::Cleanup`, the runtime reports `RuntimeError::WorkspaceQuarantined` and retains the affected OS leases until host exit, even if a separate transition or save also fails. This prevents automatic reuse while the host cannot confirm cleanup. Inspect remaining processes and checkout changes before restarting. On a crash the OS closes the host's resources. An available lock proves nothing about orphaned or detached processes or partial writes. Recovery reconciles database state only.
+
+### Operations
+
+| Class | Operations | Coordination |
+|---|---|---|
+| A · Metadata reads | `status`, history (`runs`), list and read APIs | Read persisted state. If the per-run lock is busy, skip recovery of that run. |
+| B · Database changes | `init`, explicit `recover`, read-triggered recovery, `approve`, `fix`, `steer` | Initialization records a path and may read a supplied DAG. Existing-run changes require the run lock. None need a consistent checkout. |
+| C · Consistent repository reads | HEAD and tree lookups, untracked file enumeration and reading a diff | Covered by the enclosing exclusive operation. |
+| D · Possible repository writes | `run` including automatic and cancellable modes, any provider role, handoffs, verifier shell commands, snapshot creation, diff preparation and `rollback` | Require run and workspace ownership. A verifier can write files. Even with a temporary index, preparing trees can write Git objects. Snapshots also update refs. |
+
+[Identity tests](../../engine/crates/synod-runtime/src/workspace/tests.rs), [library races](../../engine/crates/synod-runtime/tests/workspace.rs) and [CLI races](../../engine/crates/synod-cli/tests/workspace.rs) exercise temporary projects, separate databases, process exit and retry. External editors, standalone Git commands, older clients, the separate Boss host and unrelated tools can still modify files. This is advisory coordination. It provides no filesystem sandbox or transactional approval check.
+
 ## Open limitations
 
 - **P0-04, partially resolved in Phase 02B.2.** Windows-native tree cleanup has regression coverage. Native Unix verification, forced host exit during suspended startup and external pipe ownership remain limitations.
-- **P0-05, Phase 02C.** The lock key is the canonical database path plus `.locks/<run UUID>`. Separate runs or databases can still target one checkout. Coordinate canonical workspaces and stale writes in a later phase.
+- **P0-05, partially resolved in Phase 02C.** The Windows tests demonstrate exclusion across participating Rust processes and databases. Native Unix validation, Boss participation and stale approval protection remain open.
 - **Workspace safety.** Writers still operate in place. Snapshot rollback checks HEAD and can overwrite later edits at that HEAD. Recovery changes workflow state only. It does not undo partial repository writes. See [migration gaps](boss-migration-gaps.md).
 
 The synchronous library isolates cancellation and supervises managed commands. Workspace isolation, service job management, HTTP transport and reconnection remain separate work.

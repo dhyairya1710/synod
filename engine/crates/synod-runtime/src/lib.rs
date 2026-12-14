@@ -4,6 +4,7 @@ mod clipboard;
 mod execution;
 mod process;
 mod runner;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use synod_core::{
@@ -14,6 +15,8 @@ pub use cancellation::{CancellationToken, Cancelled};
 pub use process::ProcessError;
 pub use runner::RunnerError;
 use runner::{GitSnapshot, rollback_git_snapshot};
+use workspace::WorkspaceGuard;
+pub use workspace::WorkspaceLockError;
 
 /// Called synchronously from the coordinator and scoped workers, outside SQLite transactions.
 /// Implementations must tolerate concurrent calls and should neither panic nor re-enter execution.
@@ -84,6 +87,12 @@ pub enum RuntimeError {
     },
     #[error("worker thread for step `{0}` panicked")]
     WorkerPanic(String),
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceLockError),
+    #[error(
+        "process cleanup unconfirmed. Workspace locked until host exit. Inspect remaining processes before retrying. {0}"
+    )]
+    WorkspaceQuarantined(#[source] Box<RuntimeError>),
     #[error("cannot lock workflow {0}: busy")]
     Busy(String),
     #[error("no workflow runs found in database; run `synod init` first")]
@@ -155,14 +164,16 @@ impl LockedRun<'_> {
             .as_deref()
             .ok_or_else(|| RuntimeError::MissingSnapshot(step.into()))?;
         let snapshot: GitSnapshot = serde_json::from_str(json)?;
+        let mut workspace = WorkspaceGuard::acquire(Path::new(&self.run().repo_path))?;
         self.engine.rollback_step(step)?;
         // Rollback is a separate explicit mutation, never part of a cancelled execution.
         rollback_git_snapshot(
             &CancellationToken::new(),
-            Path::new(&self.run().repo_path),
+            workspace.directory(),
             &snapshot,
             Some(self.store.path()),
-        )?;
+        )
+        .map_err(|error| workspace.failure(error.into()))?;
         self.store.save_run(self.engine.run())?;
         Ok(())
     }

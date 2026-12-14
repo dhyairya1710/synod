@@ -13,7 +13,7 @@ use crate::runner::{
 };
 use crate::{
     CancellationToken, Cancelled, EventSink, ExecutionOptions, ExecutionResult, Handoff, LockedRun,
-    RuntimeError, recover_locked,
+    RuntimeError, WorkspaceGuard, recover_locked,
 };
 
 impl LockedRun<'_> {
@@ -36,11 +36,10 @@ impl LockedRun<'_> {
         cancel: &CancellationToken,
     ) -> Result<ExecutionResult<'_>, RuntimeError> {
         cancel.check()?;
+        let mut workspace = WorkspaceGuard::acquire(Path::new(&self.run().repo_path))?;
+        cancel.check()?;
         let ExecutionOptions {
-            step,
-            directive,
-            handoff,
-            auto_turns,
+            step, auto_turns, ..
         } = options;
         let engine = &mut self.engine;
         let store = &mut *self.store;
@@ -60,15 +59,24 @@ impl LockedRun<'_> {
                 selected
             };
 
-            let batch_result =
-                execute_batch(store, engine, &batch, directive, handoff, sink, cancel);
+            let batch_result = execute_batch(
+                store,
+                engine,
+                &batch,
+                &options,
+                sink,
+                cancel,
+                &mut workspace,
+            );
             let batch_done = match batch_result {
                 Ok(done) => done,
                 Err(error) => {
                     // A fallible state transition may have aborted after the Running commit.
                     // Never save a partially applied in-memory batch.
-                    *engine = recover_locked(store, &engine.run().id)?;
-                    return Err(error);
+                    workspace.observe(&error);
+                    *engine = recover_locked(store, &engine.run().id)
+                        .map_err(|e| workspace.failure(e))?;
+                    return Err(workspace.failure(error));
                 }
             };
 
@@ -362,17 +370,18 @@ fn execute_batch(
     store: &mut SqliteStore,
     engine: &mut WorkflowEngine,
     step_ids: &[String],
-    directive: Option<&str>,
-    handoff: Handoff<'_>,
+    options: &ExecutionOptions<'_>,
     sink: Option<&dyn EventSink>,
     cancel: &CancellationToken,
+    workspace: &mut WorkspaceGuard,
 ) -> Result<Vec<String>, RuntimeError> {
+    let (directive, handoff) = (options.directive, options.handoff);
     cancel.check()?;
     if step_ids.is_empty() {
         return Ok(Vec::new());
     }
 
-    let repo_path = PathBuf::from(&engine.run().repo_path);
+    let repo_path = workspace.directory().to_owned();
     let base_turn_index = engine.next_turn_index();
     let mut prepared = Vec::with_capacity(step_ids.len());
 
@@ -476,6 +485,12 @@ fn execute_batch(
                 })
                 .collect()
         });
+
+    for (_, outcome) in &outcomes {
+        if let Err(error) = outcome {
+            workspace.observe(error);
+        }
+    }
 
     let mut completed_ids = Vec::new();
     let mut results_for_events = Vec::with_capacity(outcomes.len());
