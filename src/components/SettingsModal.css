@@ -3,6 +3,7 @@
 .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: center; gap: var(--synod-space-5); border-top: 1px solid var(--synod-border); padding: var(--synod-space-3) 0; }
 .setting-row label { font-size: var(--synod-body); font-weight: 550; }
 .setting-row small { display: block; color: var(--synod-text-muted); font-size: var(--synod-small); font-weight: 400; margin-top: var(--synod-space-1); line-height: 1.5; }
+.settings-env-note { color: var(--synod-text-secondary); font-size: var(--synod-small); line-height: 1.5; }
 .setting-row .settings-mono-input, .setting-row .repo-input input { font-family: var(--font-mono); font-size: var(--synod-small); }
 .settings-dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--synod-space-2); padding-top: var(--synod-space-4); border-top: 1px solid var(--synod-border); }
 @media (max-width: 480px) { .setting-row { grid-template-columns: 1fr; gap: var(--synod-space-2); } }

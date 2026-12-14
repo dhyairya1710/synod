@@ -345,6 +345,12 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
         role="region"
         aria-label={`Code content for ${file.path}`}
       >
+        {effectiveMode === 'split' && (
+          <div className="rc-split-labels" aria-hidden="true">
+            <span>Original</span>
+            <span>Proposed</span>
+          </div>
+        )}
         <div className="rc-diff-table">
           {effectiveMode === 'unified' &&
             expandedLines.slice(startIdx, endIdx).map((line: ReviewLine & { sourceGapStart?: number }, idx) => {

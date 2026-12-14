@@ -2,33 +2,34 @@
 
 :root {
   color-scheme: dark;
-  --synod-canvas: #000000;
-  --synod-track: #000000;
-  --synod-surface: #111111;
-  --synod-surface-elevated: #111111;
-  --synod-surface-hover: #262626;
-  --synod-border: #262626;
-  --synod-border-strong: #262626;
-  --synod-text: #FFFFFF;
-  --synod-text-secondary: #FFFFFF;
-  --synod-text-muted: #A3A3A3;
-  --synod-line: #A3A3A3;
-  --synod-accent: #FFFFFF;
-  --synod-ink: #000000;
-  --synod-ok: #FFFFFF;
-  --synod-ok-soft: #262626;
-  --synod-err: #FFFFFF;
-  --synod-err-soft: #262626;
-  --synod-running: var(--synod-accent);
-  --synod-waiting: #A3A3A3;
-  --synod-sheet-backdrop: rgba(0,0,0,.58);
-  --synod-shadow: rgba(0,0,0,.22);
-  --font-display: 'Bricolage Grotesque', sans-serif;
-  --font-sans: 'Plus Jakarta Sans', sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-  --synod-radius-panel: 20px;
-  --synod-radius-card: 16px;
-  --synod-radius-control: 10px;
+  --synod-canvas: #0C0D0E;
+  --synod-sidebar: #101113;
+  --synod-track: #0C0D0E;
+  --synod-surface: #17181B;
+  --synod-surface-elevated: #17181B;
+  --synod-surface-hover: #202226;
+  --synod-border: #292B30;
+  --synod-border-strong: #32363E;
+  --synod-text: #F2F3F5;
+  --synod-text-secondary: #A1A5AE;
+  --synod-text-muted: #848994;
+  --synod-line: #454A54;
+  --synod-accent: #C1FA6B;
+  --synod-ink: #0C0D0E;
+  --synod-ok: #71D6A1;
+  --synod-ok-soft: #202226;
+  --synod-err: #F08080;
+  --synod-err-soft: #202226;
+  --synod-running: #8FB5FF;
+  --synod-waiting: #EABB67;
+  --synod-sheet-backdrop: rgba(0, 0, 0, .64);
+  --synod-shadow: rgba(0, 0, 0, .36);
+  --font-display: 'Bricolage Grotesque', 'Geist Sans', sans-serif;
+  --font-sans: 'Geist Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --synod-radius-panel: 16px;
+  --synod-radius-card: 12px;
+  --synod-radius-control: 8px;
   --synod-radius-pill: 9999px;
   --synod-space-1: 4px;
   --synod-space-2: 8px;
@@ -39,11 +40,11 @@
   --synod-label: .75rem;
   --synod-small: .8125rem;
   --synod-body: .875rem;
-  --synod-reading: .9375rem;
+  --synod-reading: 1rem;
   --synod-heading: 1.25rem;
   --synod-ease: cubic-bezier(.22, 1, .36, 1);
-  --synod-dur-micro: 180ms;
-  --synod-dur-panel: 320ms;
+  --synod-dur-micro: 160ms;
+  --synod-dur-panel: 260ms;
   --synod-dur-welcome: 740ms;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -71,8 +72,8 @@ svg { flex-shrink: 0; }
 }
 .synod-icon-button { flex-shrink: 0; width: 32px; height: 32px; min-height: 32px; padding: 0; background: transparent; border-color: transparent; }
 @media (hover: hover) and (pointer: fine) { .synod-button:hover:enabled, .synod-icon-button:hover:enabled { color: var(--synod-text); background: var(--synod-surface-hover); } }
-.synod-button.synod-primary:enabled { background: var(--synod-accent); color: var(--synod-ink); border-color: transparent; }
-.synod-button:disabled, .synod-icon-button:disabled { color: var(--synod-text-muted); background: var(--synod-track); border-color: var(--synod-border); }
+.synod-button.synod-primary:enabled { background: var(--synod-text); color: var(--synod-ink); border-color: transparent; }
+.synod-button:disabled, .synod-icon-button:disabled { color: var(--synod-text-muted); background: var(--synod-surface); border-color: var(--synod-border); opacity: 0.6; }
 kbd { line-height: 1.4; font-size: var(--synod-label); font-weight: 500; white-space: nowrap; }
 .synod-button kbd, .run-search kbd { border: 1px solid currentColor; border-radius: 4px; padding: 0 3px; color: inherit; }
 .synod-dialog {
@@ -133,8 +134,8 @@ select option { color: var(--synod-text); background: var(--synod-surface); }
   .workflow-connections .connection-path { stroke: CanvasText; }
 }
 
-:root { accent-color: var(--synod-text); }
-::selection { background: var(--synod-text); color:var(--synod-canvas); }
+:root { accent-color: var(--synod-accent); }
+::selection { background: rgba(193, 250, 107, 0.24); color: var(--synod-text); }
 
 /* Capture navigation once, preserving the mounted workspace and form drafts. */
 :root { --page-travel: 32px; }

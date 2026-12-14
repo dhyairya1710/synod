@@ -24,6 +24,9 @@
   padding: 24px clamp(16px, 5%, 64px) 80px;
   scrollbar-gutter: stable both-edges;
 }
+.boss-scroll.boss-scroll-review {
+  padding: 10px clamp(16px, 3%, 40px) 20px;
+}
 .boss-panel {
   width: min(100%, 700px);
   margin: auto;
@@ -32,8 +35,75 @@
   overflow-wrap: anywhere;
   transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease);
 }
-.boss-panel:has(.rc-workspace) {
-  width: min(100%, 1180px);
+.boss-panel:has(.rc-workspace),
+.boss-panel.boss-panel-review {
+  width: min(100%, 1240px);
+}
+.boss-review-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  margin-bottom: 8px;
+  padding: 2px 0;
+  font-size: 12.5px;
+  color: var(--synod-text-secondary);
+}
+.boss-review-goal {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--synod-text);
+  font-weight: 600;
+}
+.boss-review-stage-crumb {
+  flex: none;
+  color: var(--synod-text-muted);
+  white-space: nowrap;
+}
+.boss-review-preview-tag {
+  flex: none;
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--synod-border);
+  background: var(--synod-surface);
+  color: var(--synod-text-secondary);
+}
+.boss-panel details.boss-review-context {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  flex: none;
+}
+.boss-panel details.boss-review-context > summary {
+  font-size: 12.5px;
+  line-height: 28px;
+  color: var(--synod-text-secondary);
+  white-space: nowrap;
+}
+.boss-review-context-body {
+  position: absolute;
+  right: 0;
+  top: 34px;
+  z-index: 25;
+  width: min(640px, 92vw);
+  max-height: 68vh;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--synod-surface);
+  border: 1px solid var(--synod-border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.boss-actions.boss-actions-review {
+  position: sticky;
+  bottom: 0;
+  z-index: 8;
+  margin-top: 12px;
+  padding: 10px 0 6px;
+  background: var(--synod-canvas);
+  border-top: 1px solid var(--synod-border);
 }
 .boss-goal {
   background: var(--synod-surface);
@@ -208,8 +278,18 @@
   .scope-grid {
     grid-template-columns: 1fr;
   }
-  .boss-panel dl div {
-    grid-template-columns: 1fr;
+  .boss-scroll.boss-scroll-review {
+    padding: 8px 10px 14px;
+  }
+  .boss-review-bar {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .boss-review-stage-crumb {
+    display: none;
+  }
+  .boss-actions.boss-actions-review {
+    position: static;
   }
 }
 @container layout (max-width:460px) {

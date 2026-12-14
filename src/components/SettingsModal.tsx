@@ -111,8 +111,8 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
               Conversation model
               <small>
                 {preview
-                  ? 'Demo mode simulates responses in memory (default: demo-preview). Clear to preview unavailable setup.'
-                  : `OpenAI-compatible model ID for natural chat. Host endpoint: ${discovery.scan?.origin ?? 'checking…'}. API keys stay in SYNOD_CHAT_KEY.`}
+                  ? 'Demo mode simulates responses in memory (default: demo-preview). Clear to test unavailable setup.'
+                  : 'OpenAI-compatible model ID saved locally; reachability is checked when sending.'}
               </small>
             </label>
             <InputField
@@ -152,7 +152,21 @@ export function SettingsModal({ config, updateConfig, onClose, onSetup }: Settin
             </div>
           </div>
           <details>
-            <summary>Legacy engine preferences</summary>
+            <summary>Advanced settings</summary>
+            {!preview && (
+              <div className="setting-row">
+                <label>
+                  Host environment
+                  <small>
+                    Endpoint: <code>{discovery.scan?.origin ?? 'checking…'}</code>
+                  </small>
+                </label>
+                <small className="settings-env-note">
+                  Configured via host <code>SYNOD_CHAT_URL</code> and optional{' '}
+                  <code>SYNOD_CHAT_KEY</code>. Credentials stay outside renderer state.
+                </small>
+              </div>
+            )}
             {(
               [
                 ['defaultPlanRunner', 'Planner', 'Defines the implementation plan.'],

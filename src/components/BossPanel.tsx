@@ -119,8 +119,8 @@ const primary: Partial<Record<Stage, string>> = {
   WAIT_APPROVAL: 'Approve & start Plan',
   PLAN: 'Run Plan',
   BUILD: 'Run Build',
-  REVIEW: 'Apply & verify',
-  RECOVERY: 'Resume & verify',
+  REVIEW: 'Apply changes & verify',
+  RECOVERY: 'Resume apply & verify',
   VERIFY: 'Run Verify',
   ACCEPT: 'Accept result',
 };
@@ -279,23 +279,67 @@ export function BossPanel({
         : ['BUILD', 'REVIEW', 'RECOVERY'].includes(stage)
           ? 3
           : 4;
+  const isReviewSurface =
+    !!s &&
+    (stage === 'REVIEW' || stage === 'RECOVERY') &&
+    Object.keys(s.proposal).length > 0;
   return (
-    <div className="boss-scroll" ref={feed}>
-      <section className="boss-panel">
-        <div className="boss-goal">{s?.brief.goal ?? goal}</div>
-        {stage !== 'CANCELLED' && (
-          <div className="phase-track" aria-label="Workflow">
-            {phases.map((p, i) => (
-              <span key={p} aria-current={i === index ? 'step' : undefined}>
-                {i < index || stage === 'DONE' ? <Check size={13} /> : null}
-                {p}
+    <div className={`boss-scroll${isReviewSurface ? ' boss-scroll-review' : ''}`} ref={feed}>
+      <section className={`boss-panel${isReviewSurface ? ' boss-panel-review' : ''}`}>
+        {isReviewSurface ? (
+          <>
+            <h1 className="sr-only" aria-live="polite">
+              {title}
+            </h1>
+            <div className="boss-review-bar">
+              <span className="boss-review-goal truncated" title={s.brief.goal}>
+                {s.brief.goal}
               </span>
-            ))}
-          </div>
-        )}
-        <h1 aria-live="polite">{title}</h1>
-        {preview && (
-          <p className="boss-note">Browser preview · Simulated stages. No files or models are accessed.</p>
+              <span className="boss-review-stage-crumb" aria-label="Workflow phase">
+                {phases[index]} · Stage {index + 1} of {phases.length}
+              </span>
+              {preview && <span className="boss-review-preview-tag">Demo preview</span>}
+              <details className="boss-review-context" key={'context' + s.stage}>
+                <summary>Brief &amp; permissions</summary>
+                <div className="boss-review-context-body">
+                  {decision}
+                  {s.plan && (
+                    <details>
+                      <summary>Plan</summary>
+                      <pre>{s.plan}</pre>
+                    </details>
+                  )}
+                  <details>
+                    <summary>AGENTS.md · {s.digest.slice(0, 12)}</summary>
+                    <pre>{s.boundary}</pre>
+                    <p>
+                      Task {s.id}
+                      <br />
+                      SHA-256 {s.digest}
+                    </p>
+                  </details>
+                </div>
+              </details>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="boss-goal">{s?.brief.goal ?? goal}</div>
+            {stage !== 'CANCELLED' && (
+              <div className="phase-track" aria-label="Workflow">
+                {phases.map((p, i) => (
+                  <span key={p} aria-current={i === index ? 'step' : undefined}>
+                    {i < index || stage === 'DONE' ? <Check size={13} /> : null}
+                    {p}
+                  </span>
+                ))}
+              </div>
+            )}
+            <h1 aria-live="polite">{title}</h1>
+            {preview && (
+              <p className="boss-note">Browser preview · Simulated stages. No files or models are accessed.</p>
+            )}
+          </>
         )}
         {s?.restored && <p role="status">Previous AGENTS.md restored.</p>}
         {!brief ? (
@@ -438,7 +482,7 @@ export function BossPanel({
                       SHA-256 {s.digest}
                     </p>
                   </details>
-                ) : (
+                ) : !isReviewSurface ? (
                   <details className="boss-context" key={'context' + s.stage}>
                     <summary>
                       {s.plan && stage !== 'BUILD' ? 'Brief, plan and permissions' : 'Brief and permissions'}
@@ -460,7 +504,7 @@ export function BossPanel({
                       </p>
                     </details>
                   </details>
-                )}
+                ) : null}
                 {stage === 'BUILD' && s.plan && (
                   <details open>
                     <summary>Plan</summary>
@@ -519,7 +563,7 @@ export function BossPanel({
                     </label>
                   </div>
                 )}
-                <div className="boss-actions">
+                <div className={`boss-actions${isReviewSurface ? ' boss-actions-review' : ''}`}>
                   {primary[s.stage] ? (
                     <>
                       {stage === 'RECOVERY' ? (
@@ -528,7 +572,7 @@ export function BossPanel({
                           disabled={busy}
                           onClick={() => void submit('restore')}
                         >
-                          Restore & cancel
+                          Restore original &amp; cancel
                         </ActionButton>
                       ) : (
                         <ActionButton disabled={busy} onClick={() => void submit('cancel')}>
@@ -553,7 +597,7 @@ export function BossPanel({
                         {prompt
                           ? 'Submit response'
                           : noEdits
-                            ? 'Verify answer'
+                            ? 'Run Verify only'
                             : stage === 'VERIFY' && error
                               ? 'Retry Verify'
                               : primary[s.stage]}

@@ -7,11 +7,15 @@ import type {
 } from '../conversation/types';
 import type { AgentScan } from './agents';
 
+export type FailureDisposition = 'transport' | 'provider';
+
 export interface PendingSubmission {
   requestId: string;
+  conversationId: string;
   content: string;
   model: string;
   status: 'sending' | 'failed';
+  failureKind?: FailureDisposition;
   error?: string;
 }
 
@@ -19,6 +23,8 @@ export interface ConversationStoreState {
   summaries: ConversationSummary[];
   threads: Record<string, Conversation>;
   deletedIds: Record<string, true>;
+  deletingIds: Record<string, true>;
+  committedRequestIds: Record<string, true>;
   pendingByConversation: Record<string, PendingSubmission>;
   errorsByConversation: Record<string, string>;
 }
@@ -30,11 +36,24 @@ export interface ConversationProviderStatus {
   reason?: string;
 }
 
+export type ConversationRecencyGroup =
+  | 'Today'
+  | 'Yesterday'
+  | 'Previous 7 days'
+  | 'Older';
+
+export interface ConversationGroup {
+  label: ConversationRecencyGroup;
+  items: ConversationSummary[];
+}
+
 export function createInitialConversationState(): ConversationStoreState {
   return {
     summaries: [],
     threads: {},
     deletedIds: {},
+    deletingIds: {},
+    committedRequestIds: {},
     pendingByConversation: {},
     errorsByConversation: {},
   };
@@ -52,6 +71,58 @@ function toSummary(conv: Conversation): ConversationSummary {
     updatedAt: conv.updatedAt,
     ...(conv.workspace ? { workspace: conv.workspace } : {}),
   };
+}
+
+function isTerminalStatus(status: ChatMessage['status']): boolean {
+  return status === 'complete' || status === 'stopped' || status === 'error';
+}
+
+function mergeMessage(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+  const existingTerminal = isTerminalStatus(existing.status);
+  const incomingTerminal = isTerminalStatus(incoming.status);
+
+  // Never let a late streaming snapshot regress a terminal message.
+  if (existingTerminal && !incomingTerminal) {
+    return existing;
+  }
+  if (!existingTerminal && incomingTerminal) {
+    return incoming;
+  }
+  if (!existingTerminal && !incomingTerminal) {
+    return existing.content.length > incoming.content.length ? existing : incoming;
+  }
+  // Both terminal: preserve non-empty content if an older snapshot lacks it.
+  if (!incoming.content && existing.content) {
+    return existing;
+  }
+  return incoming;
+}
+
+function mergeConversationMessages(
+  existingMessages: ChatMessage[],
+  incomingMessages: ChatMessage[],
+): ChatMessage[] {
+  if (existingMessages.length === 0) return incomingMessages;
+  if (incomingMessages.length === 0) return existingMessages;
+
+  const existingById = new Map(existingMessages.map((m) => [m.id, m]));
+  const seen = new Set<string>();
+  const merged: ChatMessage[] = [];
+
+  for (const msg of incomingMessages) {
+    const prev = existingById.get(msg.id);
+    merged.push(prev ? mergeMessage(prev, msg) : msg);
+    seen.add(msg.id);
+  }
+
+  // Retain newer local messages appended while an older snapshot was in flight.
+  for (const prev of existingMessages) {
+    if (!seen.has(prev.id)) {
+      merged.push(prev);
+    }
+  }
+
+  return merged;
 }
 
 export function setConversationSummaries(
@@ -73,26 +144,18 @@ export function upsertConversationRecord(
   const existing = state.threads[conversation.id];
   let merged = conversation;
 
-  // Preserve any newer streamed deltas if a stale snapshot arrives while actively streaming.
   if (existing) {
-    const existingLast = existing.messages.at(-1);
-    const incomingLast = conversation.messages.at(-1);
-    if (
-      existingLast &&
-      incomingLast &&
-      existingLast.id === incomingLast.id &&
-      existingLast.status === 'streaming' &&
-      incomingLast.status === 'streaming' &&
-      existingLast.content.length > incomingLast.content.length
-    ) {
-      merged = {
-        ...conversation,
-        messages: [
-          ...conversation.messages.slice(0, -1),
-          { ...incomingLast, content: existingLast.content },
-        ],
-      };
-    }
+    const mergedMessages = mergeConversationMessages(existing.messages, conversation.messages);
+    const keepExistingMeta = existing.updatedAt > conversation.updatedAt;
+    merged = {
+      ...conversation,
+      title:
+        keepExistingMeta && existing.title
+          ? existing.title
+          : conversation.title || existing.title,
+      updatedAt: keepExistingMeta ? existing.updatedAt : conversation.updatedAt,
+      messages: mergedMessages,
+    };
   }
 
   const nextSummary = toSummary(merged);
@@ -117,7 +180,7 @@ function upsertMessageInList(messages: ChatMessage[], incoming: ChatMessage): Ch
     return [...messages, incoming];
   }
   const next = messages.slice();
-  next[idx] = incoming;
+  next[idx] = mergeMessage(next[idx], incoming);
   return next;
 }
 
@@ -132,11 +195,11 @@ export function applyConversationEvent(
 
   if (event.type === 'message') {
     const msg = event.message;
+    const summaryMeta = state.summaries.find((s) => s.id === convId);
     const base: Conversation = existing ?? {
       id: convId,
-      title:
-        state.summaries.find((s) => s.id === convId)?.title ?? 'New conversation',
-      createdAt: state.summaries.find((s) => s.id === convId)?.createdAt ?? msg.createdAt,
+      title: summaryMeta?.title ?? 'New conversation',
+      createdAt: summaryMeta?.createdAt ?? msg.createdAt,
       updatedAt: msg.createdAt,
       messages: [],
     };
@@ -156,6 +219,17 @@ export function applyConversationEvent(
       }
     }
 
+    // Recording an assistant turn means the host already accepted and consumed this requestId.
+    let nextCommitted = state.committedRequestIds;
+    const activePending = state.pendingByConversation[convId];
+    if (
+      msg.role === 'assistant' &&
+      activePending?.status === 'sending' &&
+      !nextCommitted[activePending.requestId]
+    ) {
+      nextCommitted = { ...nextCommitted, [activePending.requestId]: true };
+    }
+
     const nextSummaries = sortSummaries([
       toSummary(updatedConv),
       ...state.summaries.filter((s) => s.id !== convId),
@@ -168,6 +242,7 @@ export function applyConversationEvent(
         ...state.threads,
         [convId]: updatedConv,
       },
+      committedRequestIds: nextCommitted,
       errorsByConversation: nextErrors,
     };
   }
@@ -209,9 +284,20 @@ export function applyConversationEvent(
     }
   }
 
+  let nextCommitted = state.committedRequestIds;
+  const activePending = state.pendingByConversation[convId];
+  if (
+    event.messageId &&
+    activePending?.status === 'sending' &&
+    !nextCommitted[activePending.requestId]
+  ) {
+    nextCommitted = { ...nextCommitted, [activePending.requestId]: true };
+  }
+
   return {
     ...state,
     threads: nextThread ? { ...state.threads, [convId]: nextThread } : state.threads,
+    committedRequestIds: nextCommitted,
     errorsByConversation: {
       ...state.errorsByConversation,
       [convId]: event.message,
@@ -241,6 +327,26 @@ export function renameConversationInState(
   };
 }
 
+export function setConversationDeleting(
+  state: ConversationStoreState,
+  id: string,
+  deleting: boolean,
+): ConversationStoreState {
+  if (deleting) {
+    return {
+      ...state,
+      deletingIds: { ...state.deletingIds, [id]: true },
+    };
+  }
+  if (!state.deletingIds[id]) return state;
+  const nextDeleting = { ...state.deletingIds };
+  delete nextDeleting[id];
+  return {
+    ...state,
+    deletingIds: nextDeleting,
+  };
+}
+
 export function removeConversationFromState(
   state: ConversationStoreState,
   id: string,
@@ -251,11 +357,15 @@ export function removeConversationFromState(
   delete nextPending[id];
   const nextErrors = { ...state.errorsByConversation };
   delete nextErrors[id];
+  const nextDeleting = { ...state.deletingIds };
+  delete nextDeleting[id];
 
   return {
+    ...state,
     summaries: state.summaries.filter((s) => s.id !== id),
     threads: nextThreads,
     deletedIds: { ...state.deletedIds, [id]: true },
+    deletingIds: nextDeleting,
     pendingByConversation: nextPending,
     errorsByConversation: nextErrors,
   };
@@ -270,12 +380,54 @@ export function setPendingSubmission(
   if (!submission) {
     delete next[conversationId];
   } else {
-    next[conversationId] = submission;
+    const resolvedFailureKind: FailureDisposition | undefined =
+      submission.status === 'failed'
+        ? submission.failureKind ??
+          (state.committedRequestIds[submission.requestId] ? 'provider' : 'transport')
+        : undefined;
+    next[conversationId] = resolvedFailureKind
+      ? { ...submission, failureKind: resolvedFailureKind }
+      : submission;
   }
   return {
     ...state,
     pendingByConversation: next,
   };
+}
+
+export function settleConversationSendSuccess(
+  state: ConversationStoreState,
+  conversationId: string,
+  requestId: string,
+  updated: Conversation,
+): ConversationStoreState {
+  const nextState = upsertConversationRecord(state, updated);
+  const last = nextState.threads[conversationId]?.messages.at(-1);
+  // If a retry hit a deduplicated failed host record, mark requestId consumed so it cannot endlessly retry.
+  if (last?.role === 'assistant' && last.status === 'error') {
+    const existingPending = nextState.pendingByConversation[conversationId];
+    return {
+      ...setPendingSubmission(
+        {
+          ...nextState,
+          committedRequestIds: { ...nextState.committedRequestIds, [requestId]: true },
+        },
+        conversationId,
+        {
+          requestId,
+          conversationId,
+          content: existingPending?.content ?? getLastUserPromptForRegeneration(updated) ?? '',
+          model: existingPending?.model ?? '',
+          status: 'failed',
+          failureKind: 'provider',
+          error:
+            nextState.errorsByConversation[conversationId] ||
+            'The previous provider attempt failed. Retry with a fresh request.',
+        },
+      ),
+    };
+  }
+  return setPendingSubmission(clearConversationError(nextState, conversationId), conversationId, null);
 }
 
 export function clearConversationError(
@@ -301,6 +453,16 @@ export function isConversationStreaming(
   return !!thread?.messages.some((m) => m.status === 'streaming');
 }
 
+export function isConversationFailed(
+  state: ConversationStoreState,
+  conversationId: string,
+): boolean {
+  if (state.pendingByConversation[conversationId]?.status === 'failed') return true;
+  if (conversationId in state.errorsByConversation) return true;
+  const last = state.threads[conversationId]?.messages.at(-1);
+  return last?.role === 'assistant' && last.status === 'error';
+}
+
 export function getLastUserPromptForRegeneration(conversation: Conversation | null): string | null {
   if (!conversation || !conversation.messages.length) return null;
   for (let i = conversation.messages.length - 1; i >= 0; i--) {
@@ -309,6 +471,41 @@ export function getLastUserPromptForRegeneration(conversation: Conversation | nu
     }
   }
   return null;
+}
+
+export function groupConversationsByRecency(
+  summaries: ConversationSummary[],
+  now = Date.now(),
+): ConversationGroup[] {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayMs = startOfToday.getTime();
+  const yesterdayMs = todayMs - 86_400_000;
+  const weekMs = todayMs - 7 * 86_400_000;
+
+  const buckets: Record<ConversationRecencyGroup, ConversationSummary[]> = {
+    Today: [],
+    Yesterday: [],
+    'Previous 7 days': [],
+    Older: [],
+  };
+
+  for (const item of summaries) {
+    const updatedMs = Date.parse(item.updatedAt);
+    if (!Number.isFinite(updatedMs) || updatedMs >= todayMs) {
+      buckets.Today.push(item);
+    } else if (updatedMs >= yesterdayMs) {
+      buckets.Yesterday.push(item);
+    } else if (updatedMs >= weekMs) {
+      buckets['Previous 7 days'].push(item);
+    } else {
+      buckets.Older.push(item);
+    }
+  }
+
+  return (['Today', 'Yesterday', 'Previous 7 days', 'Older'] as const)
+    .filter((label) => buckets[label].length > 0)
+    .map((label) => ({ label, items: buckets[label] }));
 }
 
 export function resolveConversationProvider(options: {
@@ -342,8 +539,7 @@ export function resolveConversationProvider(options: {
       available: false,
       model: '',
       origin: scan?.origin,
-      reason:
-        'Enter an OpenAI-compatible model ID (for example gpt-4o or qwen2.5-coder:14b) to chat.',
+      reason: 'Select an OpenAI-compatible model ID to enable natural chat.',
     };
   }
 
@@ -363,7 +559,7 @@ export function resolveConversationProvider(options: {
       model: candidate,
       origin: scan.origin,
       reason:
-        'SYNOD_CHAT_URL is invalid. Configure an HTTPS or loopback HTTP endpoint in the host environment and restart Synod.',
+        'SYNOD_CHAT_URL is unavailable or invalid. Configure it in the host environment and restart Synod.',
     };
   }
 

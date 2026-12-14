@@ -51,20 +51,82 @@ export function ReviewHeader({ session, stageInfo, totals, reviewedCount }: Prop
                 : 'No file changes proposed'
               : 'Review summary'}
           </h2>
+
+          {stageInfo.isReviewing && editsCount > 0 && (
+            <div className="rc-header-metrics">
+              <span>
+                {editsCount} {editsCount === 1 ? 'file' : 'files'}
+              </span>
+              {totals.omittedCount < editsCount ? (
+                <code aria-label={`${totals.added} added and ${totals.removed} removed`}>
+                  <span className="rc-stat-add">+{totals.added}</span>{' '}
+                  <span className="rc-stat-rem">−{totals.removed}</span>
+                  {!totals.complete && (
+                    <span className="rc-stat-muted">
+                      {' '}
+                      · {totals.omittedCount} omitted
+                    </span>
+                  )}
+                </code>
+              ) : (
+                <span className="rc-stat-muted">Diff totals unavailable</span>
+              )}
+              <div className="rc-progress-wrap">
+                <div
+                  className="rc-progress-bar"
+                  role="progressbar"
+                  aria-label="Files reviewed"
+                  aria-valuemin={0}
+                  aria-valuemax={editsCount}
+                  aria-valuenow={reviewedCount}
+                >
+                  <div className="rc-progress-fill" style={{ width: `${pct}%` }} />
+                </div>
+                <span>
+                  {reviewedCount}/{editsCount} reviewed
+                </span>
+              </div>
+            </div>
+          )}
         </div>
-        {stageInfo.isReviewing && editsCount > 0 && (
-          <button
-            ref={helpButtonRef}
-            type="button"
-            aria-expanded={showHelp}
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts"
-            onClick={() => setShowHelp((prev) => !prev)}
-          >
-            <HelpCircle size={14} />
-            Shortcuts
-          </button>
-        )}
+
+        <div className="rc-header-actions">
+          {stageInfo.isReviewing && (
+            <details className="rc-header-details">
+              <summary>Details</summary>
+              <div className="rc-header-details-body">
+                {session.summary && (
+                  <p className="rc-details-summary">{session.summary}</p>
+                )}
+                <p className="rc-acceptance">
+                  {session.brief.writes.length > 0 && editsCount === 0
+                    ? 'The builder returned no edits. Verify the answer only if it meets your goal. '
+                    : ''}
+                  Acceptance criteria · {session.brief.acceptance}
+                </p>
+                {editsCount > 0 && (
+                  <p className="rc-scope-note">
+                    Reviewed state tracks local reading progress only. Apply changes acts on the
+                    complete proposed change set.
+                  </p>
+                )}
+              </div>
+            </details>
+          )}
+          {stageInfo.isReviewing && editsCount > 0 && (
+            <button
+              ref={helpButtonRef}
+              type="button"
+              aria-expanded={showHelp}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts"
+              onClick={() => setShowHelp((prev) => !prev)}
+            >
+              <HelpCircle size={14} />
+              Shortcuts
+            </button>
+          )}
+        </div>
       </div>
 
       {showHelp && (
@@ -108,45 +170,18 @@ export function ReviewHeader({ session, stageInfo, totals, reviewedCount }: Prop
         </div>
       )}
 
-      {stageInfo.isReviewing && editsCount > 0 && (
-        <div className="rc-header-metrics">
-          <span>
-            {editsCount} {editsCount === 1 ? 'file' : 'files'} changed
-          </span>
-          {totals.omittedCount < editsCount ? (
-            <code aria-label={`${totals.added} added and ${totals.removed} removed`}>
-              <span className="rc-stat-add">+{totals.added}</span>{' '}
-              <span className="rc-stat-rem">−{totals.removed}</span>
-              {!totals.complete && (
-                <span className="rc-stat-muted">
-                  {' '}
-                  (partial · {totals.omittedCount} {totals.omittedCount === 1 ? 'file' : 'files'} omitted)
-                </span>
-              )}
-            </code>
-          ) : (
-            <span className="rc-stat-muted">Diff totals unavailable</span>
-          )}
-          <div className="rc-progress-wrap">
-            <div
-              className="rc-progress-bar"
-              role="progressbar"
-              aria-label="Files reviewed"
-              aria-valuemin={0}
-              aria-valuemax={editsCount}
-              aria-valuenow={reviewedCount}
-            >
-              <div className="rc-progress-fill" style={{ width: `${pct}%` }} />
-            </div>
-            <span>
-              {reviewedCount} of {editsCount} reviewed
-            </span>
-          </div>
+      {stageInfo.isReviewing && editsCount > 0 && session.summary && (
+        <div className="rc-summary-compact" title={session.summary}>
+          {session.summary}
         </div>
       )}
 
-      {stageInfo.isReviewing && editsCount > 0 && session.summary && (
-        <div className="rc-summary-box">{session.summary}</div>
+      {stageInfo.isReviewing && editsCount > 0 && totals.omittedCount > 0 && (
+        <div className="rc-coverage-warning" role="note">
+          Incomplete coverage · {totals.omittedCount}{' '}
+          {totals.omittedCount === 1 ? 'file has' : 'files have'} missing base content or an omitted
+          large diff.
+        </div>
       )}
 
       {(!stageInfo.isReviewing || editsCount === 0) && session.summary && (
@@ -170,23 +205,6 @@ export function ReviewHeader({ session, stageInfo, totals, reviewedCount }: Prop
             </div>
           )}
         </details>
-      )}
-
-      {stageInfo.isReviewing && (
-        <div className="rc-meta-row">
-          <p className="rc-acceptance">
-            {session.brief.writes.length > 0 && editsCount === 0
-              ? 'The builder returned no edits. Verify the answer only if it meets your goal. '
-              : ''}
-            Acceptance criteria · {session.brief.acceptance}
-          </p>
-        </div>
-      )}
-
-      {stageInfo.isReviewing && editsCount > 0 && (
-        <p className="rc-scope-note">
-          Reviewed status tracks local reading progress only. Apply &amp; verify acts on the complete proposed change set.
-        </p>
       )}
     </header>
   );

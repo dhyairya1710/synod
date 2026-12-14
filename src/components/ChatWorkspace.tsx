@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import ReactMarkdown from 'react-markdown';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
@@ -21,6 +21,7 @@ import type { ChatMessage, Conversation } from '../conversation/types';
 import type { ConversationProviderStatus, PendingSubmission } from '../utils/conversationState';
 import { getLastUserPromptForRegeneration } from '../utils/conversationState';
 import { folderName } from '../utils/flow';
+import { ChatMarkdown } from './ChatMarkdown';
 import { ActionButton, InputField, MultilineField } from './Controls';
 import { SynodMark } from './SynodMark';
 import './ChatWorkspace.css';
@@ -38,10 +39,13 @@ interface ChatWorkspaceProps {
   onOpenSettings: () => void;
   onStartWorkflow: (seedGoal?: string) => void;
   isStreaming: boolean;
+  isCreating?: boolean;
+  isDeleting?: boolean;
   pendingSubmission?: PendingSubmission;
   conversationError?: string;
   onSend: (text: string) => void;
   onRetry: () => void;
+  onRetryNewRequest?: () => void;
   onRegenerate: (prompt: string) => void;
   onStop: () => void;
   onRename: (id: string, title: string) => Promise<void>;
@@ -68,10 +72,13 @@ export function ChatWorkspace({
   onOpenSettings,
   onStartWorkflow,
   isStreaming,
+  isCreating = false,
+  isDeleting = false,
   pendingSubmission,
   conversationError,
   onSend,
   onRetry,
+  onRetryNewRequest,
   onRegenerate,
   onStop,
   onRename,
@@ -85,13 +92,21 @@ export function ChatWorkspace({
   const [modelError, setModelError] = useState('');
   const [savingModel, setSavingModel] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [nearBottom, setNearBottom] = useState(true);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const renameButtonRef = useRef<HTMLButtonElement>(null);
+  const nearBottomRef = useRef(true);
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const prevConvIdRef = useRef<string | null>(null);
 
   const messages = conversation?.messages ?? [];
   const isEmpty = messages.length === 0;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
   const regenPrompt = getLastUserPromptForRegeneration(conversation);
+  const lastMessageContent = messages.at(-1)?.content ?? '';
+  const convId = conversation?.id ?? null;
 
   useEffect(() => {
     setRenaming(false);
@@ -102,22 +117,77 @@ export function ChatWorkspace({
     setModelInput(providerStatus.model);
   }, [providerStatus.model]);
 
-  useEffect(() => {
-    setModelInput(providerStatus.model);
-    setModelError('');
-  }, [providerStatus.model]);
-
-  const lastMessageContent = messages.at(-1)?.content ?? '';
-
-  useEffect(() => {
-    if (!isEmpty) {
-      feedEndRef.current?.scrollIntoView({ block: 'end' });
+  // Restore saved scroll position when switching conversations, or land at bottom on first visit.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const prevId = prevConvIdRef.current;
+    if (prevId && prevId !== convId && el) {
+      scrollPositionsRef.current.set(prevId, el.scrollTop);
     }
+    prevConvIdRef.current = convId;
+
+    if (!el || !convId || isEmpty) {
+      nearBottomRef.current = true;
+      setNearBottom(true);
+      return;
+    }
+
+    const saved = scrollPositionsRef.current.get(convId);
+    if (typeof saved === 'number') {
+      el.scrollTop = saved;
+      const close = el.scrollHeight - el.scrollTop - el.clientHeight <= 72;
+      nearBottomRef.current = close;
+      setNearBottom(close);
+    } else {
+      el.scrollTop = el.scrollHeight;
+      nearBottomRef.current = true;
+      setNearBottom(true);
+    }
+  }, [convId, isEmpty]);
+
+  // Follow streaming updates only while the reader stays near the bottom.
+  useEffect(() => {
+    if (isEmpty || !nearBottomRef.current) return;
+    feedEndRef.current?.scrollIntoView({ block: 'end' });
   }, [isEmpty, messages.length, lastMessageContent]);
+
+  // Keep textarea height naturally sized for multiline text across engines.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (draft) {
+      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    }
+  }, [draft, inputRef, isEmpty]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (convId) {
+      scrollPositionsRef.current.set(convId, el.scrollTop);
+    }
+    const close = el.scrollHeight - el.scrollTop - el.clientHeight <= 72;
+    if (close !== nearBottomRef.current) {
+      nearBottomRef.current = close;
+      setNearBottom(close);
+    }
+  };
+
+  const jumpToLatest = () => {
+    nearBottomRef.current = true;
+    setNearBottom(true);
+    feedEndRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  };
+
+  const canSend =
+    !!draft.trim() && !isStreaming && !isCreating && !isDeleting && providerStatus.available;
 
   const submitChat = () => {
     const trimmed = draft.trim();
-    if (!trimmed || isStreaming || !providerStatus.available) return;
+    if (!trimmed || !canSend) return;
+    nearBottomRef.current = true;
+    setNearBottom(true);
     onSend(trimmed);
   };
 
@@ -155,7 +225,10 @@ export function ChatWorkspace({
 
   const copyMessage = (msg: ChatMessage) => {
     void navigator.clipboard.writeText(msg.content).then(
-      () => setCopiedId(msg.id),
+      () => {
+        setCopiedId(msg.id);
+        window.setTimeout(() => setCopiedId((prev) => (prev === msg.id ? null : prev)), 1800);
+      },
       () => setCopiedId(null),
     );
   };
@@ -165,15 +238,18 @@ export function ChatWorkspace({
       <div className="chat-provider-card-head">
         <strong>
           <AlertCircle size={15} />
-          Conversational provider unavailable
+          Connect a chat model
         </strong>
         {preview && <span className="chat-pill">Demo</span>}
       </div>
-      <p>{providerStatus.reason}</p>
+      <p>
+        {providerStatus.reason} Entering a model ID saves it locally; connectivity is verified when you
+        send a message.
+      </p>
       <div className="chat-provider-form">
         <InputField
           aria-label="OpenAI-compatible model ID"
-          placeholder="gpt-4o or qwen2.5-coder:14b"
+          placeholder={preview ? 'demo-preview' : 'gpt-4o or qwen2.5-coder:14b'}
           spellCheck={false}
           value={modelInput}
           onChange={(e) => {
@@ -193,29 +269,35 @@ export function ChatWorkspace({
           disabled={savingModel || !modelInput.trim()}
           onClick={() => void handleSaveInlineModel()}
         >
-          Use model
+          Save model
         </ActionButton>
         <ActionButton type="button" className="synod-button" onClick={onOpenSettings}>
           <Settings size={14} />
-          Settings
+          Open settings
         </ActionButton>
       </div>
       {modelError && (
-        <p role="alert" style={{ color: 'var(--synod-err)' }}>
+        <p role="alert" className="chat-provider-error">
           {modelError}
         </p>
       )}
-      <span className="chat-provider-meta">
-        {providerStatus.origin
-          ? `Host endpoint: ${providerStatus.origin}. API keys stay in SYNOD_CHAT_KEY (never stored in browser state).`
-          : 'Desktop uses SYNOD_CHAT_URL and optional SYNOD_CHAT_KEY from the host environment.'}
-      </span>
+      <details className="chat-provider-advanced">
+        <summary>Host environment setup</summary>
+        <p>
+          {providerStatus.origin
+            ? `Configured endpoint origin: ${providerStatus.origin}. `
+            : 'Desktop reads SYNOD_CHAT_URL (OpenAI-compatible /v1/chat/completions endpoint) from the host environment. '}
+          API keys are read only from <code>SYNOD_CHAT_KEY</code> in the host process and are never
+          requested or saved in browser state.
+        </p>
+      </details>
     </section>
   );
 
   const composer = (
     <form
-      className="composer"
+      className="composer chat-composer"
+      data-empty={isEmpty}
       onSubmit={(event) => {
         event.preventDefault();
         submitChat();
@@ -223,12 +305,12 @@ export function ChatWorkspace({
     >
       <MultilineField
         ref={inputRef}
-        aria-label="Message Boss"
-        rows={isEmpty ? 2 : 1}
+        aria-label="Message Synod"
+        rows={1}
         placeholder={
           providerStatus.available
-            ? 'Message Boss… (Enter to send, Shift+Enter for newline)'
-            : 'Configure a supported OpenAI-compatible model above to chat…'
+            ? 'Ask anything, explore an idea, or describe a change…'
+            : 'Configure a model above to start chatting…'
         }
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
@@ -246,7 +328,7 @@ export function ChatWorkspace({
           onClick={onChooseFolder}
           title={repoPath || 'Optional workspace label (conversation never reads files automatically)'}
         >
-          <Folder size={15} />
+          <Folder size={14} />
           <span className="truncated">{repoPath ? folderName(repoPath) : 'No folder'}</span>
           <ChevronDown size={13} />
         </ActionButton>
@@ -265,11 +347,11 @@ export function ChatWorkspace({
         <ActionButton
           type="button"
           className="chat-workflow-btn"
-          disabled={isStreaming}
+          disabled={isStreaming || isCreating}
           onClick={() => onStartWorkflow(draft.trim() || undefined)}
-          title="Open the staged file-editing workflow (requires explicit approval)"
+          title="Open staged file-editing workflow (requires explicit approval)"
         >
-          <GitBranch size={14} />
+          <GitBranch size={13} />
           Start workflow
         </ActionButton>
 
@@ -280,7 +362,7 @@ export function ChatWorkspace({
             aria-label="Stop response"
             onClick={onStop}
           >
-            <Square size={14} />
+            <Square size={13} />
             Stop
           </ActionButton>
         ) : (
@@ -288,25 +370,49 @@ export function ChatWorkspace({
             type="submit"
             className="synod-button synod-primary send-task"
             aria-label="Send message"
-            disabled={!providerStatus.available || !draft.trim()}
+            disabled={!canSend}
           >
-            <ArrowUp size={18} strokeWidth={2.3} />
+            <ArrowUp size={17} strokeWidth={2.4} />
           </ActionButton>
         )}
       </div>
     </form>
   );
 
+  const isTransportFailure =
+    pendingSubmission?.status === 'failed' && pendingSubmission.failureKind !== 'provider';
+  const isProviderFailure =
+    pendingSubmission?.status === 'failed' && pendingSubmission.failureKind === 'provider';
+
   const errorBanner = (conversationError || pendingSubmission?.status === 'failed') && (
     <div className="chat-error-bar" role="alert">
       <span>{pendingSubmission?.error || conversationError}</span>
       <div className="chat-error-actions">
-        {pendingSubmission?.status === 'failed' && providerStatus.available && !isStreaming && (
-          <ActionButton type="button" className="synod-button" onClick={onRetry}>
+        {isTransportFailure && providerStatus.available && !isStreaming && (
+          <ActionButton
+            type="button"
+            className="synod-button"
+            onClick={onRetry}
+            title={`Retry transport delivery with ${pendingSubmission.model}`}
+          >
             <RotateCcw size={13} />
             Retry
           </ActionButton>
         )}
+        {isProviderFailure &&
+          onRetryNewRequest &&
+          providerStatus.available &&
+          !isStreaming && (
+            <ActionButton
+              type="button"
+              className="synod-button"
+              onClick={onRetryNewRequest}
+              title={`Send a fresh request using ${pendingSubmission.model}`}
+            >
+              <RotateCcw size={13} />
+              Try again
+            </ActionButton>
+          )}
         <ActionButton
           type="button"
           className="synod-icon-button"
@@ -345,7 +451,11 @@ export function ChatWorkspace({
                     }
                   }}
                 />
-                <ActionButton type="submit" className="synod-button" disabled={busyAction || !titleDraft.trim()}>
+                <ActionButton
+                  type="submit"
+                  className="synod-button"
+                  disabled={busyAction || isDeleting || !titleDraft.trim()}
+                >
                   Save
                 </ActionButton>
                 <ActionButton
@@ -370,7 +480,7 @@ export function ChatWorkspace({
                     {folderName(conversation.workspace)}
                   </span>
                 )}
-                {preview && <span className="chat-pill">Demo</span>}
+                {preview && <span className="chat-pill">Demo preview</span>}
               </>
             )}
           </div>
@@ -383,6 +493,7 @@ export function ChatWorkspace({
                 className="synod-icon-button"
                 aria-label="Rename conversation"
                 title="Rename conversation"
+                disabled={isDeleting}
                 onClick={() => {
                   setTitleDraft(conversation.title);
                   setRenaming(true);
@@ -396,7 +507,7 @@ export function ChatWorkspace({
               className="synod-icon-button"
               aria-label="Delete conversation"
               title="Delete conversation"
-              disabled={busyAction}
+              disabled={busyAction || isDeleting}
               onClick={() => {
                 setBusyAction(true);
                 void onDelete(conversation.id).finally(() => setBusyAction(false));
@@ -412,37 +523,48 @@ export function ChatWorkspace({
         <div className="chat-empty-wrap">
           <section className="chat-empty-center">
             <SynodMark />
-            <h1>What are you working on?</h1>
-            <p className="chat-empty-subtitle">
-              {preview
-                ? 'Demo preview · Simulated in-memory chat. No live model server or project files are accessed.'
-                : 'Discuss architecture, debug ideas, or brainstorm with Boss. Conversations never inspect or edit repository files automatically.'}
-            </p>
+            <h1>What are we building?</h1>
+            {preview && (
+              <p className="chat-empty-subtitle">
+                Demo preview · In-memory responses only; no live server or repository files are
+                accessed.
+              </p>
+            )}
             {providerSetupCard}
             {errorBanner}
             {composer}
+            <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>
           </section>
         </div>
       ) : (
         <>
-          <div className="chat-scroll">
+          <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
             <div className="chat-column">
               <ol className="chat-messages" aria-label="Conversation messages">
                 {messages.map((msg) => {
+                  const timeLabel = formatMessageTime(msg.createdAt);
                   if (msg.role === 'user') {
                     return (
                       <li key={msg.id} className="chat-turn chat-turn-user">
                         <div className="chat-user-bubble">{msg.content}</div>
+                        {timeLabel && (
+                          <time className="chat-turn-time" dateTime={msg.createdAt}>
+                            {timeLabel}
+                          </time>
+                        )}
                       </li>
                     );
                   }
 
                   const isLatestAssistant = msg.id === lastAssistantId;
                   return (
-                    <li key={msg.id} className="chat-turn chat-turn-assistant">
+                    <li
+                      key={msg.id}
+                      className="chat-turn chat-turn-assistant"
+                      data-status={msg.status}
+                    >
                       <div className="chat-assistant-meta">
-                        <span className="chat-assistant-role">Boss</span>
-                        {preview && <span className="chat-status-badge">Demo</span>}
+                        <span className="chat-assistant-role">Synod</span>
                         {msg.status === 'streaming' && (
                           <span className="chat-status-badge" data-status="streaming" role="status">
                             Streaming…
@@ -458,16 +580,21 @@ export function ChatWorkspace({
                             Error
                           </span>
                         )}
-                        <time dateTime={msg.createdAt}>{formatMessageTime(msg.createdAt)}</time>
+                        {timeLabel && (
+                          <time className="chat-turn-time" dateTime={msg.createdAt}>
+                            {timeLabel}
+                          </time>
+                        )}
                       </div>
 
                       {msg.content ? (
                         <div className="chat-assistant-body">
-                          <ReactMarkdown>{msg.content}</ReactMarkdown>
+                          <ChatMarkdown content={msg.content} />
                         </div>
                       ) : msg.status === 'streaming' ? (
-                        <div className="chat-assistant-body" style={{ color: 'var(--synod-text-muted)' }}>
-                          Waiting for response…
+                        <div className="chat-assistant-body chat-waiting">
+                          Waiting for Synod…
+                          <span className="chat-stream-cursor" aria-hidden="true" />
                         </div>
                       ) : null}
 
@@ -505,6 +632,19 @@ export function ChatWorkspace({
           </div>
 
           <div className="chat-composer-wrap">
+            {!nearBottom && (
+              <div className="chat-jump-wrap">
+                <ActionButton
+                  type="button"
+                  className="chat-jump-latest"
+                  aria-label="Jump to latest message"
+                  onClick={jumpToLatest}
+                >
+                  <ArrowDown size={14} />
+                  Jump to latest
+                </ActionButton>
+              </div>
+            )}
             {providerSetupCard}
             {errorBanner}
             {composer}

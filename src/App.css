@@ -25,4 +25,4 @@
 .runtime-failure { max-width: 32rem; margin: 16vh auto 0; padding: 24px; line-height: 1.6; }
 .runtime-failure h1 { font-family: var(--font-display); font-size: 24px; }
 .runtime-failure p { margin: 12px 0 20px; color: var(--synod-text-secondary); }
-.demo-indicator { flex: none; padding: 4px; text-align: center; font-size: var(--synod-small); color: var(--synod-text-secondary); background: var(--synod-surface); }
+.demo-indicator { flex: none; padding: 5px 12px; text-align: center; font-size: var(--synod-label); color: var(--synod-text-secondary); background: var(--synod-sidebar); border-bottom: 1px solid var(--synod-border); }
