@@ -4,6 +4,7 @@ members = [
     "crates/synod-core",
     "crates/synod-runtime",
     "crates/synod-cli",
+    "crates/synod-web",
 ]
 
 [workspace.package]

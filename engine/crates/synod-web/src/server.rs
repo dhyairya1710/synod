@@ -1,0 +1,107 @@
+use crate::{
+    auth::Session,
+    http::{self, Context},
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, task::JoinSet, time::timeout};
+
+const CONNECTIONS: usize = 64;
+const DRAIN: Duration = Duration::from_secs(2);
+
+pub(crate) struct Server {
+    listener: TcpListener,
+    context: Arc<Context>,
+    // Retained for a future, separately authorized workspace capability.
+    _workspace: std::path::PathBuf,
+}
+
+impl Server {
+    pub(crate) async fn bind(port: u16) -> io::Result<Self> {
+        let workspace = std::env::current_dir()?.canonicalize()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::AddrInUse {
+                    io::Error::new(
+                        err.kind(),
+                        format!("127.0.0.1:{port} already in use. Try synod ui --port 0."),
+                    )
+                } else {
+                    err
+                }
+            })?;
+        let authority = listener.local_addr()?.to_string();
+        let context = Arc::new(Context {
+            origin: format!("http://{authority}"),
+            authority,
+            session: Session::new()?,
+        });
+        Ok(Self {
+            listener,
+            context,
+            _workspace: workspace,
+        })
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.context.origin
+    }
+
+    pub(crate) fn launch_link(&self) -> String {
+        self.context.session.link(self.origin())
+    }
+
+    pub(crate) async fn serve(
+        self,
+        shutdown: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        let service = TowerToHyperService::new(http::router(self.context));
+        let mut tasks = JoinSet::new();
+        tokio::pin!(shutdown);
+        let result = loop {
+            tokio::select! {
+                biased;
+                result = &mut shutdown => break result,
+                Some(completed) = tasks.join_next(), if !tasks.is_empty() => {
+                    if completed.is_err() {
+                        break Err(io::Error::other("web connection task failed"));
+                    }
+                }
+                stream = self.listener.accept(), if tasks.len() < CONNECTIONS => {
+                    let socket = match stream {
+                        Ok((socket, _)) => socket,
+                        Err(err) if matches!(err.kind(), io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted) => continue,
+                        Err(err) => break Err(err),
+                    };
+                    let service = service.clone();
+                    tasks.spawn(async move {
+                        // One HTTP/1 request per connection. A slow header, reader or
+                        // disconnected client only consumes its own bounded slot.
+                        let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .keep_alive(false)
+                            .max_headers(48)
+                            .max_buf_size(16 * 1024)
+                            .header_read_timeout(Duration::from_secs(5))
+                            .serve_connection(TokioIo::new(socket), service);
+                        let _ = timeout(Duration::from_secs(15), conn).await;
+                    });
+                }
+            }
+        };
+        drop(self.listener);
+        if timeout(DRAIN, async { while tasks.join_next().await.is_some() {} })
+            .await
+            .is_err()
+        {
+            tasks.shutdown().await;
+        }
+        result
+    }
+}

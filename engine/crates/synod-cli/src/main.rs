@@ -74,6 +74,16 @@ impl From<CliRunner> for RunnerKind {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Serve the local browser UI on IPv4 loopback.
+    Ui {
+        /// Print a private launch link to the terminal instead of opening a browser.
+        #[arg(long)]
+        no_open: bool,
+        /// Listen on this port (0 lets the OS select a free port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
+
     /// Initialize a new Plan -> Implement -> Verify workflow run.
     Init {
         #[arg(long)]
@@ -269,9 +279,13 @@ fn expand_path(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if let Commands::Ui { port, no_open } = cli.command {
+        return Ok(synod_web::run(synod_web::Config { port, no_open })?);
+    }
     let mut store = SqliteStore::open(expand_path(&cli.db)?)?;
 
     match cli.command {
+        Commands::Ui { .. } => unreachable!("UI startup precedes workflow database access"),
         Commands::Init {
             goal,
             repo,

@@ -9,11 +9,15 @@ description = "Command-line interface for the SYNOD workflow runtime"
 name = "synod"
 path = "src/main.rs"
 
+[features]
+embed-ui = ["synod-web/embed-ui"]
+
 [dependencies]
 clap.workspace = true
 serde_json.workspace = true
 synod-core = { path = "../synod-core" }
 synod-runtime = { path = "../synod-runtime" }
+synod-web = { path = "../synod-web" }
 
 [dev-dependencies]
 chrono.workspace = true
