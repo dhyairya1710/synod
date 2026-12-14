@@ -1,6 +1,6 @@
 # Shared Rust execution runtime v1
 
-Phase 02A extracted synchronous execution from the `synod` binary. Phase 02B.1 scopes cancellation to an execution. The [CLI contract](../../CONTRACT.md) still governs text, JSON, NDJSON and exit status. Electron continues to invoke that binary. The [Boss host](boss-v1.md) remains separate.
+Phase 02A extracted synchronous execution from the `synod` binary. Phase 02B.1 scopes cancellation to an execution. Phase 02B.2 supervises each managed process tree. The [CLI contract](../../CONTRACT.md) still governs text, JSON, NDJSON and exit status. Electron continues to invoke that binary. The [Boss host](boss-v1.md) remains separate.
 
 ```mermaid
 flowchart TD
@@ -139,14 +139,52 @@ Only the CLI serializes events, locks its writer and flushes each NDJSON line. S
 
 Long-running adapters can override `Interaction::manual_cancellable` and call `cancel.check()?` between bounded waits. The default delegates to the existing `manual` method. The runtime checks on entry and after a successful reply. A blocking callback, event sink or synchronous file operation can delay cancellation until it returns. Clipboard polling checks around each read and splits its normal polling interval into waits of at most 20 ms. A shared system clipboard still needs external coordination.
 
-Only Unix CLI `run` installs application SIGINT and SIGTERM handlers. The handler stores one CLI-local notification bit. A scoped relay checks it every 10 ms and requests cancellation on the active token. Dropping the shutdown sender wakes the relay on return. The single-command CLI exits after the command. The library installs no application signal handlers. Unix terminal input polls at 50 ms intervals, including during partial lines, and preserves buffered input for later handoffs. No detached stdin thread remains. Windows keeps synchronous console input and has no equivalent cooperative Ctrl+C relay.
+## Managed process lifecycle
 
-The existing process waiter polls at 20 ms intervals. Cancellation uses the existing stop and reap path. Scoped pipe readers, writers and waiters finish before control returns. A successful clipboard owner may intentionally outlive its launcher. Unix children retain separate process groups. Linux still sets the parent process's child-subreaper attribute and uses a child-side supervisor with a parent-death signal. These intervals describe polling, without a bound on OS scheduling, callbacks or cleanup.
+Phase 02B.2 gives each command a private `ManagedChild` in [process.rs](../../engine/crates/synod-runtime/src/process.rs). One execution token may cover several concurrent commands. Each guard owns one Rust child, its platform resources and any pipes still attached to it. Successful finalization caches the direct exit status. Repeated termination returns that status. A failed cleanup is never retried against a potentially recycled Unix group ID. Drop is a best-effort fallback for early returns and unwinding.
+
+| Creation path | Class and lifetime |
+| --- | --- |
+| Codex, Claude and verifier `sh -c` via `runner::spawn_and_stream` | Managed execution. Close the tree on success, failure or cancellation. |
+| Git probes, snapshots, diffs, rollback and file enumeration via `process::output` | Short-lived managed helpers. Drain stdout and stderr concurrently. |
+| Clipboard paste and non-retained copies, including `pbcopy` | Managed helpers with a command timeout of at most five seconds. |
+| Successful `wl-copy`, `xclip` and `xsel` writes | Explicit clipboard owner exception. Finish the writer and verify a successful launcher before relinquishing ownership. On Windows this clears kill-on-close. Failure, timeout or cancellation before release takes the normal termination path. |
+| `notify-send` | Optional managed helper with a 500 ms timeout. Missing executables and notification timeouts are best effort. Supervision and cleanup errors propagate. |
+| Manual input, file replies and the file-backed clipboard | In-process I/O. Interactive browser handoff calls the above clipboard and notification helpers. |
+| Git fixture setup, CLI regression launches and the self-spawning tree harness | Test-only direct commands in temporary workspaces. |
+
+Production command creation goes through `process::launch`. Check the token before creation and after acquiring ownership. Startup failures clean up the actual child before returning. `RunnerError::Process(ProcessError)` distinguishes initialization, spawn, assignment, resume, wait, timeout, pipe and cleanup errors. A failed cleanup takes precedence over a stop request. Ordinary provider exits retain their existing status and diagnostics. The Phase 02B.1 persistence and completion rules still apply.
+
+### Windows
+
+[The Windows implementation](../../engine/crates/synod-runtime/src/process/windows.rs) creates an anonymous non-inheritable [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) with kill-on-close for each command. Stable Rust's raw process-attribute interface is unavailable on the verified toolchain. The existing Rust command builder creates the child with [CREATE_SUSPENDED](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) and a new console process group. This preserves argument quoting, environment, Unicode paths, working directory and redirected handles.
+
+The runtime [assigns the suspended child](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject) before resuming the exact primary thread borrowed from Rust's child handle. It never requests breakaway. A restrictive parent job can refuse nesting. In that case SYNOD terminates and waits for the suspended child and reports the assignment error. A cancellation after assignment stops the entire new job. Rust owns the process and primary-thread handles. An owned handle closes the job once.
+
+The child cannot execute provider code before assignment. This sequence has a residual owner-death window between OS creation and assignment. Abrupt death in that interval may leave a suspended process. After assignment, owner death closes the job handle. Explicit shutdown uses `TerminateJobObject`, polls job accounting until active membership reaches zero and checks the direct child status. The tests additionally open independent synchronization handles for all three generations before termination.
+
+### Unix and Linux
+
+[The Unix implementation](../../engine/crates/synod-runtime/src/process/unix.rs) creates a separate group before exec. Non-consuming `waitid` with `WNOWAIT` keeps the leader unreaped until the group has been signalled. Cleanup sends SIGKILL only to that group and then collects the leader. The host must leave managed child statuses to the runtime. An external SIGCHLD reaper or automatic reaping can defeat that ownership assumption.
+
+Linux retains its process-wide subreaper setting and child-side parent-death supervisor. The supervisor waits for its own command. The parent collects adopted descendants only with group-specific `waitpid`, including retries for EINTR. Other Unix systems rely on OS reparenting for orphan reaping. Deliberate group escape, detached processes and unrelated agents holding duplicate descriptors are outside this guarantee.
+
+### Pipes, deadlines and interrupts
+
+The streaming coordinator checks the child during output and idle periods, including while a descendant still holds a pipe. When the direct command exits it terminates the owned remainder before waiting for EOF. Scoped readers continue draining buffered output. Writers run alongside readers. A broken input pipe on a successful command reports a pipe error. On a non-zero exit the provider diagnostic takes precedence. Returning or unwinding drops the guard inside the thread scope before joining blocked I/O workers. The existing output channel and aggregate response sizes remain unbounded.
+
+Poll intervals are normally 20 ms. Explicit cleanup has a five-second verification deadline. The timeout reports unconfirmed cleanup. It cannot bound OS calls, uninterruptible I/O, escaped pipe holders, synchronous event callbacks or the resulting thread joins. Command timeouts apply to clipboard and notification helpers. Providers have no new wall-clock limit.
+
+Only CLI `run` installs application handlers. Unix SIGINT and SIGTERM and Windows Ctrl+C and Ctrl+Break set a CLI-local notification bit. A scoped relay checks that bit every 10 ms and requests cancellation on the active token. Console-less Windows launches skip installation. The [Windows input adapter](../../engine/crates/synod-cli/src/windows.rs) targets [CancelSynchronousIo](https://learn.microsoft.com/en-us/windows/win32/fileio/cancelsynchronousio-func) at its dedicated input thread and joins it. Completion depends on the input device supporting cancellation. Unix polls input at 50 ms intervals. No reader is detached.
+
+### Verification boundary
+
+[Native Windows tests](../../engine/crates/synod-runtime/src/process/tests.rs) exercise isolated trees, assignment denial, owner death after assignment, retained pipes, blocked writes, helper timeouts, independent cancellation and repeated handle sampling. The CLI test invokes the control callback with a blocked pipe. Physical keyboard delivery and every console host remain unverified. Linux-target checks compile the Unix and Linux paths. Native Linux and macOS execution still require their respective hosts.
 
 ## Open limitations
 
-- **P0-04, partially resolved in Phase 02B.1.** Execution cancellation is isolated. Windows cleanup still targets the immediate child. Descendants can survive or retain pipes and delay joins. Phase 02B.2 must address process-tree ownership, including Windows Job Objects, and verify blocked I/O, descendant cleanup and owner death on the relevant platforms.
+- **P0-04, partially resolved in Phase 02B.2.** Windows-native tree cleanup has regression coverage. Native Unix verification, forced host exit during suspended startup and external pipe ownership remain limitations.
 - **P0-05, Phase 02C.** The lock key is the canonical database path plus `.locks/<run UUID>`. Separate runs or databases can still target one checkout. Coordinate canonical workspaces and stale writes in a later phase.
 - **Workspace safety.** Writers still operate in place. Snapshot rollback checks HEAD and can overwrite later edits at that HEAD. Recovery changes workflow state only. It does not undo partial repository writes. See [migration gaps](boss-migration-gaps.md).
 
-The synchronous library isolates cancellation only. Workspace isolation, service job management, HTTP transport and reconnection remain separate work.
+The synchronous library isolates cancellation and supervises managed commands. Workspace isolation, service job management, HTTP transport and reconnection remain separate work.

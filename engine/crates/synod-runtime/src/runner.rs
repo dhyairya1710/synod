@@ -1,4 +1,4 @@
-use crate::{CancellationToken, Cancelled, Handoff};
+use crate::{CancellationToken, Cancelled, Handoff, ProcessError};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -22,6 +22,9 @@ pub enum RunnerError {
 
     #[error(transparent)]
     Cancelled(#[from] Cancelled),
+
+    #[error(transparent)]
+    Process(#[from] ProcessError),
 
     #[error("git command `{command}` failed: {stderr}")]
     GitFailed { command: String, stderr: String },
@@ -52,6 +55,15 @@ impl From<io::Error> for RunnerError {
     fn from(error: io::Error) -> Self {
         if Cancelled::is_io(&error) {
             Self::Cancelled(Cancelled)
+        } else if error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<ProcessError>())
+        {
+            Self::Process(
+                error
+                    .downcast::<ProcessError>()
+                    .expect("checked process error"),
+            )
         } else {
             Self::Io(error)
         }
@@ -356,28 +368,37 @@ pub(crate) fn rollback_git_snapshot(
 fn read_stream_lines<R: io::Read>(
     reader: R,
     stream: StreamKind,
-    tx: std::sync::mpsc::Sender<(StreamKind, String)>,
+    tx: std::sync::mpsc::Sender<io::Result<(StreamKind, String)>>,
 ) {
-    let mut buf_reader = io::BufReader::new(reader);
+    let mut reader = io::BufReader::new(reader);
     let mut raw = Vec::new();
     loop {
         raw.clear();
-        match buf_reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Err(error) => {
+                let _ = tx.send(Err(error));
+                break;
+            }
             Ok(_) => {
                 let line = String::from_utf8_lossy(&raw).into_owned();
-                let _ = tx.send((stream, line));
+                if tx.send(Ok((stream, line))).is_err() {
+                    break;
+                }
             }
         }
     }
 }
 
-fn spawn_and_stream(
+pub(super) fn spawn_and_stream(
     cancel: &CancellationToken,
     mut cmd: Command,
     stdin_bytes: Option<&[u8]>,
     mut on_chunk: Option<ChunkCallback<'_>>,
 ) -> Result<(std::process::ExitStatus, String, String)> {
+    use crate::process::POLL;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
     cmd.stdin(if stdin_bytes.is_some() {
         Stdio::piped()
     } else {
@@ -385,30 +406,39 @@ fn spawn_and_stream(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-
-    let mut child = crate::process::spawn(cancel, &mut cmd)?;
-    let input = child.stdin.take().zip(stdin_bytes);
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (tx, rx) = std::sync::mpsc::channel::<(StreamKind, String)>();
-
+    let child = crate::process::spawn(cancel, &mut cmd)?;
     std::thread::scope(|scope| {
+        // Drop the guard before joining blocked I/O threads on any early return.
+        let mut child = child;
+        let input = child.stdin().zip(stdin_bytes);
         let writer = input.map(|(mut pipe, bytes)| scope.spawn(move || pipe.write_all(bytes)));
-        if let Some(out) = stdout {
-            let tx_out = tx.clone();
-            scope.spawn(move || read_stream_lines(out, StreamKind::Stdout, tx_out));
-        }
-        if let Some(err) = stderr {
-            let tx_err = tx.clone();
-            scope.spawn(move || read_stream_lines(err, StreamKind::Stderr, tx_err));
-        }
-        let waiter = scope.spawn(move || crate::process::wait(cancel, &mut child, None, false));
-        drop(tx);
+        let stdout = child.stdout().expect("piped stdout");
+        let stderr = child.stderr().expect("piped stderr");
+        let (tx, rx) = channel();
+        let out = tx.clone();
+        scope.spawn(move || read_stream_lines(stdout, StreamKind::Stdout, out));
+        scope.spawn(move || read_stream_lines(stderr, StreamKind::Stderr, tx));
 
         let mut stdout_buf = String::new();
         let mut stderr_buf = String::new();
-        while let Ok((stream, line)) = rx.recv() {
-            // Keep draining owned pipes while the waiter stops the child.
+        let mut status = None;
+        let mut last_poll = Instant::now();
+        loop {
+            // Check even under continuous output. Reap the tree before waiting
+            // for EOF, then drain every buffered line from a successful command.
+            if status.is_none() && (cancel.is_cancelled() || last_poll.elapsed() >= POLL) {
+                status = child.poll(cancel, false)?;
+                last_poll = Instant::now();
+            }
+            let (stream, line) = match rx.recv_timeout(POLL) {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(error)) => {
+                    child.terminate()?;
+                    return Err(ProcessError::Pipe(error).into());
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             if cancel.is_cancelled() {
                 continue;
             }
@@ -420,11 +450,14 @@ fn spawn_and_stream(
                 cb(stream, line.trim_end_matches(['\r', '\n']));
             }
         }
-
-        let status = waiter.join().expect("process waiter panicked")?;
+        let status = child.wait(cancel, None)?;
         if let Some(writer) = writer {
             let result = writer.join().expect("stdin writer panicked");
-            if status.success() { result?; }
+            // Preserve the provider diagnostic when it rejected the request
+            // and exited early. A truncated successful request is an error.
+            if status.success() {
+                result.map_err(ProcessError::Pipe)?;
+            }
         }
         cancel.check()?;
         Ok((status, stdout_buf, stderr_buf))
@@ -745,7 +778,7 @@ pub(crate) fn run_browser_handoff(
             "Prompt for `{}` ({}) copied to clipboard. Paste into AI and copy reply starting with SYNOD_REPLY:{}",
             step.id, step.role, step.id
         ),
-    );
+    )?;
 
     cancel.check()?;
     let waiting_msg = format!(
@@ -774,8 +807,11 @@ pub(crate) fn run_browser_handoff(
         } => RunnerError::BrowserHandoffFailed(format!(
             "timed out after {timeout_secs}s waiting for `SYNOD_REPLY:{step_id}`"
         )),
-        crate::clipboard::PollError::Cancelled { .. } => RunnerError::Cancelled(Cancelled),
-        crate::clipboard::PollError::Io(msg) => RunnerError::BrowserHandoffFailed(msg),
+        crate::clipboard::PollError::Cancelled { step_id } => {
+            debug_assert_eq!(step_id, step.id);
+            RunnerError::Cancelled(Cancelled)
+        }
+        crate::clipboard::PollError::Io(error) => RunnerError::from(error),
     })?;
 
     if let Some(cb) = on_chunk {

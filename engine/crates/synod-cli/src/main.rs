@@ -1,5 +1,9 @@
+#[cfg(windows)]
+mod windows;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(windows)]
+use windows::install_signal_handlers;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use synod_core::{
@@ -443,7 +447,6 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             json,
             stream_json,
         } => {
-            #[cfg(unix)]
             install_signal_handlers()?;
             let mut locked = lock_target_run(&mut store, run_id.as_deref())?;
             let handoff_file = handoff_file.as_deref().map(expand_path).transpose()?;
@@ -462,9 +465,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     .map_or(Handoff::Interactive(&terminal), Handoff::File),
                 auto_turns: auto.then_some(max_turns),
             };
-            let result = std::thread::scope(|_scope| {
-                #[cfg(unix)]
-                let _shutdown = relay_signals(_scope, &cancel);
+            let result = std::thread::scope(|scope| {
+                let _shutdown = relay_signals(scope, &cancel);
                 locked.execute_cancellable(
                     options,
                     sink.as_ref().map(|sink| sink as &dyn EventSink),
@@ -686,27 +688,12 @@ impl Interaction for Terminal<'_> {
             "Paste response below. End with a line containing `<<<END_SYNOD>>>` (or Ctrl-D):"
         );
 
-        let mut lines = Vec::new();
-        loop {
-            self.cancel.check()?;
-            let mut line = String::new();
-            #[cfg(unix)]
-            let count = self.read_line(&mut line)?;
-            #[cfg(not(unix))]
-            let count = std::io::stdin().read_line(&mut line)?;
-            self.cancel.check()?;
-            if count == 0 || line.trim() == "<<<END_SYNOD>>>" {
-                break;
-            }
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            lines.push(line);
+        #[cfg(unix)]
+        {
+            read_reply(self.cancel, |line| self.read_line(line))
         }
-        Ok(lines.join("\n"))
+        #[cfg(windows)]
+        windows::manual(self.cancel)
     }
 
     fn waiting(&self, message: &str) {
@@ -714,12 +701,34 @@ impl Interaction for Terminal<'_> {
     }
 }
 
+fn read_reply(
+    cancel: &CancellationToken,
+    mut read_line: impl FnMut(&mut String) -> Result<usize, RunnerError>,
+) -> Result<String, RunnerError> {
+    let mut lines = Vec::new();
+    loop {
+        cancel.check()?;
+        let mut line = String::new();
+        let count = read_line(&mut line)?;
+        cancel.check()?;
+        if count == 0 || line.trim() == "<<<END_SYNOD>>>" {
+            break;
+        }
+        if line.ends_with('\n') {
+            line.pop();
+            if line.ends_with('\r') {
+                line.pop();
+            }
+        }
+        lines.push(line);
+    }
+    Ok(lines.join("\n"))
+}
+
 // This CLI handles one command per process. The signal handler only notifies
 // ordinary code, which owns the active execution's token.
-#[cfg(unix)]
 static SIGNAL_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(unix)]
 fn relay_signals<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     cancel: &'scope CancellationToken,
@@ -749,7 +758,7 @@ fn install_signal_handlers() -> std::io::Result<()> {
         SIGNAL_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     for sig in [libc::SIGINT, libc::SIGTERM] {
-        // The handler only stores a lock-free atomic flag.
+        // SAFETY: the static callback has the signal ABI and only stores a lock-free atomic flag.
         if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR
         {
             return Err(std::io::Error::last_os_error());

@@ -11,6 +11,7 @@ use synod_core::{
 };
 
 pub use cancellation::{CancellationToken, Cancelled};
+pub use process::ProcessError;
 pub use runner::RunnerError;
 use runner::{GitSnapshot, rollback_git_snapshot};
 

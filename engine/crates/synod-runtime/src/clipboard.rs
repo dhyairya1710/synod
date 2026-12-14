@@ -1,4 +1,4 @@
-use crate::{CancellationToken, Cancelled};
+use crate::{CancellationToken, Cancelled, ProcessError};
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
@@ -87,19 +87,41 @@ fn run_command_write(
     bin: &str,
     args: &[&str],
     text: &str,
-    detach_stdio: bool,
+    retain_owner: bool,
 ) -> io::Result<()> {
     let mut cmd = Command::new(bin);
     cmd.args(args).stdin(Stdio::piped());
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = crate::process::spawn(cancel, &mut cmd)?;
-    let mut pipe = child.stdin.take().expect("piped stdin");
+    let child = crate::process::spawn(cancel, &mut cmd)?;
     let status = std::thread::scope(|scope| -> io::Result<_> {
+        let mut child = child;
+        let mut pipe = child.stdin().expect("piped stdin");
         let writer = scope.spawn(move || pipe.write_all(text.as_bytes()));
-        let status =
-            crate::process::wait(cancel, &mut child, Some(command_timeout()), detach_stdio)?;
-        writer.join().expect("clipboard writer panicked")?;
-        Ok(status)
+        let limit = command_timeout();
+        let start = Instant::now();
+        // Never release a clipboard owner until all input was accepted.
+        while !writer.is_finished() {
+            if cancel.is_cancelled() || start.elapsed() >= limit {
+                child.terminate()?;
+                cancel.check()?;
+                return Err(ProcessError::Timeout(limit).into());
+            }
+            std::thread::sleep(crate::process::POLL);
+        }
+        if let Err(error) = writer.join().expect("clipboard writer panicked") {
+            child.terminate()?;
+            return Err(ProcessError::Pipe(error).into());
+        }
+        loop {
+            if let Some(status) = child.poll(cancel, retain_owner)? {
+                return Ok(status);
+            }
+            if start.elapsed() >= limit {
+                child.terminate()?;
+                return Err(ProcessError::Timeout(limit).into());
+            }
+            std::thread::sleep(crate::process::POLL);
+        }
     })?;
     if status.success() {
         Ok(())
@@ -117,19 +139,35 @@ fn run_command_read(
     allow_empty_failure: bool,
 ) -> io::Result<String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = crate::process::spawn(cancel, &mut cmd)?;
-    let mut pipe = child.stdout.take().expect("piped stdout");
+    read_helper(cancel, cmd.args(args), allow_empty_failure)
+}
+
+pub(super) fn read_helper(
+    cancel: &CancellationToken,
+    cmd: &mut Command,
+    allow_empty_failure: bool,
+) -> io::Result<String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = crate::process::spawn(cancel, cmd)?;
     let mut bytes = Vec::new();
     let status = std::thread::scope(|scope| -> io::Result<_> {
-        let reader = scope.spawn(|| pipe.read_to_end(&mut bytes));
-        let status = crate::process::wait(cancel, &mut child, Some(command_timeout()), false)?;
-        reader.join().expect("clipboard reader panicked")?;
+        let mut child = child;
+        let mut pipe = child.stdout().expect("piped stdout");
+        let output = &mut bytes;
+        let reader = scope.spawn(move || pipe.read_to_end(output));
+        let status = child.wait(cancel, Some(command_timeout()))?;
+        reader
+            .join()
+            .expect("clipboard reader panicked")
+            .map_err(ProcessError::Pipe)?;
         Ok(status)
     })?;
     if status.success() || (allow_empty_failure && bytes.is_empty()) {
         return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
+    let bin = cmd.get_program().to_string_lossy();
     Err(io::Error::other(format!("clipboard command `{bin}` failed ({status})")))
 }
 
@@ -202,18 +240,25 @@ pub fn read_clipboard(cancel: &CancellationToken) -> io::Result<String> {
 }
 
 /// Sends a best-effort non-blocking desktop notification using `notify-send`.
-pub fn notify_desktop(cancel: &CancellationToken, message: &str) {
-    if cancel.is_cancelled() {
-        return;
-    }
+pub fn notify_desktop(cancel: &CancellationToken, message: &str) -> io::Result<()> {
+    cancel.check()?;
     if !command_exists("notify-send") {
-        return;
+        return Ok(());
     }
     let mut command = Command::new("notify-send");
     command.args(["Synod", message]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Ok(mut child) = crate::process::spawn(cancel, &mut command) {
-        let _ = crate::process::wait(cancel, &mut child, Some(Duration::from_millis(500)), false);
+    let result = crate::process::spawn(cancel, &mut command)
+        .and_then(|mut child| child.wait(cancel, Some(Duration::from_millis(500))));
+    if let Err(error) = result {
+        match error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<ProcessError>())
+        {
+            Some(ProcessError::Spawn(_) | ProcessError::Timeout(_)) => {}
+            _ => return Err(error),
+        }
     }
+    Ok(())
 }
 
 /// Appends browser handoff instructions to an outgoing step prompt.
@@ -297,11 +342,11 @@ pub fn parse_clipboard_reply(
 }
 
 /// Errors produced while waiting for a clipboard reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum PollError {
     Timeout { step_id: String, timeout_secs: u64 },
     Cancelled { step_id: String },
-    Io(String),
+    Io(io::Error),
 }
 
 /// Polls a clipboard reader until a valid `SYNOD_REPLY:<step_id>` reply arrives,
@@ -331,7 +376,7 @@ where
                     step_id: step_id.into(),
                 }
             } else {
-                PollError::Io(error.to_string())
+                PollError::Io(error)
             }
         })?;
         if cancel.is_cancelled() {
@@ -463,12 +508,7 @@ mod tests {
                 },
             )
         };
-        assert_eq!(
-            poll(&a),
-            Err(PollError::Cancelled {
-                step_id: "plan".into()
-            })
-        );
+        assert!(matches!(poll(&a), Err(PollError::Cancelled {step_id}) if step_id == "plan"));
         assert_eq!(poll(&b).unwrap(), "reply");
     }
 
@@ -508,12 +548,7 @@ mod tests {
             || Ok(outgoing.to_string()),
         )
         .unwrap_err();
-        assert_eq!(
-            cancel_err,
-            PollError::Cancelled {
-                step_id: "plan".to_string()
-            }
-        );
+        assert!(matches!(cancel_err, PollError::Cancelled {step_id} if step_id == "plan"));
 
         // Timeout
         let timeout_err = poll_clipboard_reply_with(
