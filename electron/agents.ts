@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { agents, type AgentId } from '../src/utils/agents';
+import { agents, type AgentId } from '@synod/shared/utils/agents';
 
 const run = promisify(execFile);
 const home = homedir();

@@ -1,12 +1,12 @@
-import type { Conversation, ConversationEvent, SendMessageInput } from '../conversation/types';
-import { DEFAULT_CONVERSATION_TITLE, deriveConversationTitle } from '../conversation/title';
-import { CONVERSATION_LIMITS, isSafeNonBlankText } from '../conversation/validation';
+import type { Conversation, ConversationEvent, SendMessageInput } from '@synod/shared/conversation/types';
+import { DEFAULT_CONVERSATION_TITLE, deriveConversationTitle } from '@synod/shared/conversation/title';
+import { CONVERSATION_LIMITS, isSafeNonBlankText } from '@synod/shared/conversation/validation';
 import {
   applyConversationEvent, clearConversationError, createInitialConversationState, isConversationStreaming,
   removeConversationFromState, renameConversationInState, setConversationDeleting, setConversationSummaries,
   setPendingSubmission, settleConversationSendSuccess, upsertConversationRecord,
   type ConversationStoreState,
-} from '../utils/conversationState';
+} from '@synod/shared/conversation/state';
 import { chatError, ChatError, validModel } from './webConversation';
 import type { WebChat } from './webRuntime';
 

@@ -6,8 +6,8 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { BossHost } from './boss';
 import { fitContext } from './bossMemory';
-import { boundary, instructions, pluginPolicy, promptPrefix, skillIndex, validateBrief } from '../src/boss';
-import type { Answer, Brief, Files, Request, Session, Stage } from '../src/boss';
+import { boundary, instructions, pluginPolicy, promptPrefix, skillIndex, validateBrief } from '@synod/shared/workflows/boss';
+import type { Answer, Brief, Files, Request, Session, Stage } from '@synod/shared/workflows/boss';
 
 // Only intercept the external rename boundary. Always perform the real rename first.
 vi.mock('node:fs/promises', async (original) => {

@@ -1,11 +1,11 @@
-import { getProviderCapability } from '../conversation/capabilities';
+import { getProviderCapability } from '@synod/shared/conversation/capabilities';
 import type {
   ChatMessage, Conversation, ConversationAPI, ConversationEvent, ConversationSummary, SendMessageInput,
-} from '../conversation/types';
+} from '@synod/shared/conversation/types';
 import {
   CONVERSATION_LIMITS as limits, isConversationUuid, isSafeNonBlankText,
   validateConversationId, validateConversationTitle, validateSendMessageInput, validateWorkspacePath,
-} from '../conversation/validation';
+} from '@synod/shared/conversation/validation';
 
 // These functions are installed by the embedded page's bootstrap script.
 // Type declarations never replace validation at the browser boundary.

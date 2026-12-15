@@ -1,6 +1,6 @@
-import { getProviderCapability } from '../src/conversation/capabilities';
-import type { ProviderChatMessage } from '../src/conversation/prompt';
-import { CONVERSATION_LIMITS } from '../src/conversation/validation';
+import { getProviderCapability } from '@synod/shared/conversation/capabilities';
+import type { ProviderChatMessage } from '@synod/shared/conversation/prompt';
+import { CONVERSATION_LIMITS } from '@synod/shared/conversation/validation';
 import { modelEndpoint } from './bossMemory';
 
 export interface ConversationCompletionResult {

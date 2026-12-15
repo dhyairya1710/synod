@@ -1,12 +1,12 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import './fonts'
-import './index.css'
-import App from './App.tsx'
+import '@synod/ui/styles/fonts'
+import '@synod/ui/styles/index.css'
+import App from '@synod/ui/workspace/SynodApp.tsx'
 import { bootstrap } from './runtime/createRuntime'
 import { RuntimeProvider } from './runtime/RuntimeProvider'
 
-import './components/WorkspaceShell.css'
+import '@synod/ui/workspace/WorkspaceShell.css'
 
 const initial = bootstrap()
 createRoot(document.getElementById('root')!).render(

@@ -3,8 +3,8 @@ import path from 'node:path';
 import { record } from './config';
 import {
   isConversationUuid as conversationId, isSafeNonBlankText as chatText, validateSendMessageInput,
-} from '../src/conversation/validation';
-import { getProviderCapability } from '../src/conversation/capabilities';
+} from '@synod/shared/conversation/validation';
+import { getProviderCapability } from '@synod/shared/conversation/capabilities';
 
 type Rule = (value:unknown) => boolean;
 const text = (value:unknown): value is string => typeof value === 'string' && value.length <= 65536 && !!value.trim() && !value.includes('\0');

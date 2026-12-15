@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationHost } from './conversationHost';
 import { createConversationProvider } from './conversationProvider';
 import { validArguments } from './validation';
-import type { ConversationEvent } from '../src/conversation/types';
+import type { ConversationEvent } from '@synod/shared/conversation/types';
 
 const key = 'fixture-key-never-in-transcript';
 const model = 'org/chat:small';

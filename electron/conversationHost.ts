@@ -1,21 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { getProviderCapability } from '../src/conversation/capabilities';
-import { buildConversationPromptMessages } from '../src/conversation/prompt';
-import { DEFAULT_CONVERSATION_TITLE, deriveConversationTitle } from '../src/conversation/title';
+import { getProviderCapability } from '@synod/shared/conversation/capabilities';
+import { buildConversationPromptMessages } from '@synod/shared/conversation/prompt';
+import { DEFAULT_CONVERSATION_TITLE, deriveConversationTitle } from '@synod/shared/conversation/title';
 import type {
   ChatMessage,
   Conversation,
   ConversationEvent,
   ConversationSummary,
   SendMessageInput,
-} from '../src/conversation/types';
+} from '@synod/shared/conversation/types';
 import {
   CONVERSATION_LIMITS,
   validateConversationId,
   validateConversationTitle,
   validateSendMessageInput,
   validateWorkspacePath,
-} from '../src/conversation/validation';
+} from '@synod/shared/conversation/validation';
 import {
   ConversationStreamError,
   createConversationProvider,

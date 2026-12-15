@@ -10,7 +10,7 @@ import type {
   SynodRunOptions,
   SynodRunSummary,
   SynodWorkflowRun,
-} from '../src/types';
+} from '@synod/shared/types/workflow';
 
 export interface NdjsonParserHandlers<T = EngineEvent> {
   onEvent: (event: T) => void;

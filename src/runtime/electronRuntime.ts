@@ -1,6 +1,6 @@
-import type { IElectronAPI } from '../types';
-import { configuration } from './configuration';
-import type { Runtime } from './types';
+import type { IElectronAPI } from '@synod/shared/types/workflow';
+import { configuration } from '@synod/shared/contracts/configuration';
+import type { Runtime } from '@synod/shared/contracts/runtime';
 
 function complete(methods: unknown[]) {
   if (!methods.every((method) => typeof method === 'function')) throw Error('Incomplete desktop bridge');

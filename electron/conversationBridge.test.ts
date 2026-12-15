@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { Conversation, ConversationEvent } from '../src/conversation/types';
+import type { Conversation, ConversationEvent } from '@synod/shared/conversation/types';
 
 const { handlers, lock, location, windowRef } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),

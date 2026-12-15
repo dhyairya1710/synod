@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { handoff } from '../src/utils/agents';
+import { handoff } from '@synod/shared/utils/agents';
 import { terminalDirectory } from './validation';
 import {
   pluginPolicy,
@@ -12,8 +12,8 @@ import {
   promptPrefix,
   skillIndex,
   validateBrief,
-} from '../src/boss';
-import type { Answer, Files, Model, Request, Row, Session } from '../src/boss';
+} from '@synod/shared/workflows/boss';
+import type { Answer, Files, Model, Request, Row, Session } from '@synod/shared/workflows/boss';
 import { fitContext, provider, receipt } from './bossMemory';
 
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');

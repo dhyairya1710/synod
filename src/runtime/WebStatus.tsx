@@ -1,10 +1,10 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { BrowserWorkspace } from './BrowserWorkspace';
 import { createRuntime } from './createRuntime';
-import { RuntimeContext } from './useRuntime';
-import type { Connection } from './types';
+import { RuntimeContext } from '@synod/shared/contracts/useRuntime';
+import type { Connection } from './connection';
 import { Activity, Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
-import { SynodMark } from '../components/SynodMark';
+import { SynodMark } from '@synod/ui/components/SynodMark';
 import type { WebRuntime, WebStatus } from './webRuntime';
 import './WebStatus.css';
 

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ChatMessage, Conversation, ConversationSummary } from '../src/conversation/types';
-import { CONVERSATION_LIMITS, isConversationUuid, isSafeNonBlankText, validateConversationId } from '../src/conversation/validation';
+import type { ChatMessage, Conversation, ConversationSummary } from '@synod/shared/conversation/types';
+import { CONVERSATION_LIMITS, isConversationUuid, isSafeNonBlankText, validateConversationId } from '@synod/shared/conversation/validation';
 
 export const CONVERSATION_SCHEMA_VERSION = 1;
 export const MAX_TURNS = 500;

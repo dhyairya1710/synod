@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "@synod/shared": ["./packages/shared"],
+      "@synod/shared/*": ["./packages/shared/*"],
+      "@synod/ui": ["./packages/ui"],
+      "@synod/ui/*": ["./packages/ui/*"],
+      "@synod/demo": ["./packages/demo"],
+      "@synod/demo/*": ["./packages/demo/*"]
+    }
+  }
+}

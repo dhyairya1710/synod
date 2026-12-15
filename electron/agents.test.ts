@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { interview, validateRoutes } from '../src/boss';
-import { bossName, handoff, preset } from '../src/utils/agents';
+import { interview, validateRoutes } from '@synod/shared/workflows/boss';
+import { bossName, handoff, preset } from '@synod/shared/utils/agents';
 import { executable } from './agents';
-import { createBossPreview } from '../src/utils/bossPreview';
+import { createBossPreview } from '@synod/demo/adapters/bossPreview';
 
 describe('Boss AI selection', () => {
   it('uses an installed direct lead across stages while keeping summaries local', async () => {

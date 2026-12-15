@@ -1,7 +1,7 @@
-import type { IElectronAPI } from '../types';
-import { demoRuntime } from './demoRuntime';
+import type { IElectronAPI } from '@synod/shared/types/workflow';
+import { demoRuntime } from '@synod/demo/adapters/demoRuntime';
 import { electronRuntime } from './electronRuntime';
-import type { Connection } from './types';
+import type { Connection } from './connection';
 import { isWebTransport, webRuntime } from './webRuntime';
 
 interface Launch {

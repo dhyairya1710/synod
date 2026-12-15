@@ -1,13 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Compass, PanelLeft, Search, Settings, ShieldCheck, SquarePen, X } from 'lucide-react';
-import { ChatWorkspace } from '../components/ChatWorkspace';
-import { ActionButton, InputField } from '../components/Controls';
-import { CONVERSATION_LIMITS } from '../conversation/validation';
-import { useWorkspaceMode } from '../components/useWorkspaceMode';
-import { WorkspaceShell, Wordmark } from '../components/WorkspaceShell';
+import { ChatWorkspace } from '@synod/ui/chat/ChatWorkspace';
+import { ActionButton, InputField } from '@synod/ui/components/Controls';
+import { CONVERSATION_LIMITS } from '@synod/shared/conversation/validation';
+import { useWorkspaceMode } from '@synod/ui/workspace/useWorkspaceMode';
+import { WorkspaceShell, Wordmark } from '@synod/ui/workspace/WorkspaceShell';
 import {
   groupConversationsByRecency, isConversationFailed, isConversationStreaming,
-} from '../utils/conversationState';
+} from '@synod/shared/conversation/state';
 import { chatSession } from './chatSession';
 import { chatError, validModel } from './webConversation';
 import type { WebChat } from './webRuntime';

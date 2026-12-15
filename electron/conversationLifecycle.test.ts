@@ -5,8 +5,8 @@ import path from 'node:path';
 import { ConversationHost } from './conversationHost';
 import { ConversationStore } from './conversationStore';
 import type { ConversationProvider, ConversationCompletionResult } from './conversationProvider';
-import type { ConversationEvent } from '../src/conversation/types';
-import { BOSS_CONVERSATION_SYSTEM_PROMPT as conversationInstructions } from '../src/conversation/prompt';
+import type { ConversationEvent } from '@synod/shared/conversation/types';
+import { BOSS_CONVERSATION_SYSTEM_PROMPT as conversationInstructions } from '@synod/shared/conversation/prompt';
 
 let root: string;
 let store: string;

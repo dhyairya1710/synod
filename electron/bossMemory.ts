@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { codexReply } from './agents';
-import { limits, parseJSON, type Model } from '../src/boss';
+import { limits, parseJSON, type Model } from '@synod/shared/workflows/boss';
 
 export async function receipt(dir: string, text: string, status: string) {
   if (

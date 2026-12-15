@@ -9,7 +9,7 @@ import { terminalDirectory, validArguments } from './validation';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as pty from 'node-pty';
 import { isAppDocument } from './rendererAccess';
-import type { SynodRunOptions } from '../src/types';
+import type { SynodRunOptions } from '@synod/shared/types/workflow';
 import { SynodEngineManager } from './synodEngine';
 
 const __filename = fileURLToPath(import.meta.url);

@@ -1,12 +1,23 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron'
 import tailwindcss from '@tailwindcss/vite'
 
+const rootDir = __dirname
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   base: './',
+  publicDir: 'packages/ui/assets',
+  resolve: {
+    alias: {
+      '@synod/shared': resolve(rootDir, 'packages/shared'),
+      '@synod/ui': resolve(rootDir, 'packages/ui'),
+      '@synod/demo': resolve(rootDir, 'packages/demo'),
+    },
+  },
   optimizeDeps: {
     // index.html points at ./dist/synod.js until local-hmr-policy transforms it on serve;
     // point dependency discovery directly at the app entry so Vite skips engine/target HTML.
@@ -44,11 +55,11 @@ export default defineConfig(({ mode }) => ({
       enforce: 'pre',
       transform(code, id) {
         const normalized = id.split('?')[0].replace(/\\/g, '/');
-        if (normalized.endsWith('/src/index.css') && code.includes('@import "tailwindcss";')) {
+        if (normalized.endsWith('/packages/ui/styles/index.css') && code.includes('@import "tailwindcss";')) {
           return {
             code: code.replace(
               '@import "tailwindcss";',
-              '@import "tailwindcss" source("../src");\n@source "../index.html";',
+              '@import "tailwindcss" source("../../../packages/ui");\n@source "../../../src";\n@source "../../../packages/demo";\n@source "../../../index.html";',
             ),
             map: null,
           };
@@ -88,6 +99,12 @@ export default defineConfig(({ mode }) => ({
       {
         entry: 'electron/main.ts',
         vite: {
+          resolve: {
+            alias: {
+              '@synod/shared': resolve(rootDir, 'packages/shared'),
+              '@synod/demo': resolve(rootDir, 'packages/demo'),
+            },
+          },
           build: {
             rollupOptions: {
               external: ['electron', 'node-pty'],
@@ -101,6 +118,11 @@ export default defineConfig(({ mode }) => ({
           options.reload()
         },
         vite: {
+          resolve: {
+            alias: {
+              '@synod/shared': resolve(rootDir, 'packages/shared'),
+            },
+          },
           build: {
             lib: {
               entry: 'electron/preload.ts',

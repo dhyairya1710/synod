@@ -14,7 +14,7 @@ import {
   engineEnvironment,
   resolveSynodBinary,
 } from './synodEngine';
-import type { EngineEvent } from '../src/types';
+import type { EngineEvent } from '@synod/shared/types/workflow';
 
 describe('createNdjsonLineParser', () => {
   it('buffers partial JSON chunks across pushes and parses complete lines', () => {

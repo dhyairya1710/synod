@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage, Conversation, ConversationEvent, SendMessageInput } from '../conversation/types';
+import type { ChatMessage, Conversation, ConversationEvent, SendMessageInput } from '@synod/shared/conversation/types';
 import { webRuntime, type WebTransport } from './webRuntime';
 import { modelPreferences, webConversation, type ConversationTransport } from './webConversation';
 

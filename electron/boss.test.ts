@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import { BossHost } from './boss';
 import { createServer } from 'node:http';
 import { fitContext, receipt, provider as createProvider } from './bossMemory';
-import { routes, validateBrief, type Session, type Brief } from '../src/boss';
+import { routes, validateBrief, type Session, type Brief } from '@synod/shared/workflows/boss';
 
 // Inject a real interruption after a successful atomic rename, without changing production code.
 vi.mock('node:fs/promises', async (importOriginal) => {

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { routes, type Request } from '../boss';
-import type { IElectronAPI, ISynodAPI } from '../types';
-import { persistRoutes, readRoutes } from '../utils/setup';
+import { routes, type Request } from '@synod/shared/workflows/boss';
+import type { IElectronAPI, ISynodAPI } from '@synod/shared/types/workflow';
+import { persistRoutes, readRoutes } from '@synod/shared/utils/setup';
 import { bootstrap, createRuntime } from './createRuntime';
-import { subscribeWorkflow } from './subscriptions';
-import type { Config, Configuration, Connection } from './types';
+import { subscribeWorkflow } from '@synod/shared/contracts/subscriptions';
+import type { Config, Configuration } from '@synod/shared/contracts/runtime';
+import type { Connection } from './connection';
 
 function desktop() {
   return {

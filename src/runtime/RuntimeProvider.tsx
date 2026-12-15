@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { createRuntime } from './createRuntime';
-import { RuntimeContext } from './useRuntime';
-import type { Connection } from './types';
+import { RuntimeContext } from '@synod/shared/contracts/useRuntime';
+import type { Connection } from './connection';
 import { WebSessionView, WebStatusView } from './WebStatus';
 
 export function RuntimeProvider({ initial, children }: { initial: Connection; children: ReactNode }) {
