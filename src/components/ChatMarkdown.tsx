@@ -1,4 +1,5 @@
-import { isValidElement, useState } from 'react';
+import { SourceCode } from './SourceCode';
+import { isValidElement, memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
@@ -59,7 +60,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre>{children}</pre>
+      <pre><code><SourceCode language={language} text={codeText} /></code></pre>
     </div>
   );
 }
@@ -86,7 +87,7 @@ const tableCellComponents: Components = {
   },
 };
 
-export function ChatMarkdown({ content }: { content: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ content }: { content: string }) {
   const segments = splitMarkdownWithTables(content);
 
   return (
@@ -129,4 +130,4 @@ export function ChatMarkdown({ content }: { content: string }) {
       })}
     </>
   );
-}
+});

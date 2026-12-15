@@ -6,6 +6,7 @@ export function changeView(commit: () => void, back = false) {
   if (
     !document.startViewTransition ||
     document.hidden ||
+    document.documentElement.dataset.input === 'keyboard' ||
     matchMedia('(prefers-reduced-motion: reduce)').matches
   ) {
     commit();

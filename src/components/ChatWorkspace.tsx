@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
   AlertCircle,
@@ -29,6 +29,7 @@ import {
   ORBIT_SAMPLE_REVISION_PROMPT,
   getOrbitAgentActivity,
 } from '../utils/orbitDemoFixture';
+import { ChatSurface } from './useWorkspaceMode';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ActionButton, InputField, MultilineField } from './Controls';
 import { SynodMark } from './SynodMark';
@@ -41,11 +42,13 @@ interface ChatWorkspaceProps {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   preview: boolean;
   repoPath: string;
-  onChooseFolder: () => void;
+  onChooseFolder?: () => void;
   providerStatus: ConversationProviderStatus;
   onSaveChatModel: (model: string) => Promise<void>;
   onOpenSettings: () => void;
-  onStartWorkflow: (seedGoal?: string) => void;
+  workflowDisabled?: boolean;
+  results?: { id: string; title: string; stage: Stage; open(): void }[];
+  onStartWorkflow?: (seedGoal?: string) => void;
   isStreaming: boolean;
   isCreating?: boolean;
   isDeleting?: boolean;
@@ -69,6 +72,10 @@ interface ChatWorkspaceProps {
   };
 }
 
+function convIdKey(surface: string, id?: string) {
+  return id ? surface + '/' + id : '';
+}
+
 function formatMessageTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -86,6 +93,8 @@ export function ChatWorkspace({
   providerStatus,
   onSaveChatModel,
   onOpenSettings,
+  workflowDisabled,
+  results,
   onStartWorkflow,
   isStreaming,
   isCreating = false,
@@ -103,6 +112,7 @@ export function ChatWorkspace({
   onExploreSample,
   orbitSampleState,
 }: ChatWorkspaceProps) {
+  const surface = useContext(ChatSurface);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -117,7 +127,7 @@ export function ChatWorkspace({
   const renameButtonRef = useRef<HTMLButtonElement>(null);
   const nearBottomRef = useRef(true);
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
-  const prevConvIdRef = useRef<string | null>(null);
+  const positionKey = convIdKey(surface, conversation?.id);
 
   const messages = conversation?.messages ?? [];
   const isEmpty = messages.length === 0;
@@ -138,20 +148,15 @@ export function ChatWorkspace({
   // Restore saved scroll position when switching conversations, or land at bottom on first visit.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    const prevId = prevConvIdRef.current;
-    if (prevId && prevId !== convId && el) {
-      scrollPositionsRef.current.set(prevId, el.scrollTop);
-    }
-    prevConvIdRef.current = convId;
-
+    if (surface === 'hidden') return;
     if (!el || !convId || isEmpty) {
       nearBottomRef.current = true;
       setNearBottom(true);
       return;
     }
 
-    const saved = scrollPositionsRef.current.get(convId);
-    if (typeof saved === 'number') {
+    const saved = scrollPositionsRef.current.get(positionKey);
+    if (typeof saved === 'number' && Number.isFinite(saved)) {
       el.scrollTop = saved;
       const close = el.scrollHeight - el.scrollTop - el.clientHeight <= 72;
       nearBottomRef.current = close;
@@ -161,12 +166,12 @@ export function ChatWorkspace({
       nearBottomRef.current = true;
       setNearBottom(true);
     }
-  }, [convId, isEmpty]);
+  }, [convId, isEmpty, surface, positionKey]);
 
   // Follow streaming updates only while the reader stays near the bottom.
   useEffect(() => {
-    if (isEmpty || !nearBottomRef.current) return;
-    feedEndRef.current?.scrollIntoView({ block: 'end' });
+    const el = scrollRef.current;
+    if (el && !isEmpty && nearBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [isEmpty, messages.length, lastMessageContent]);
 
   // Keep textarea height naturally sized for multiline text across engines.
@@ -177,13 +182,14 @@ export function ChatWorkspace({
     if (draft) {
       el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
     }
-  }, [draft, inputRef, isEmpty]);
+  }, [draft, inputRef, isEmpty, surface]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (surface === 'hidden') return;
     if (convId) {
-      scrollPositionsRef.current.set(convId, el.scrollTop);
+      scrollPositionsRef.current.set(positionKey, el.scrollHeight - el.scrollTop - el.clientHeight <= 72 ? Infinity : el.scrollTop);
     }
     const close = el.scrollHeight - el.scrollTop - el.clientHeight <= 72;
     if (close !== nearBottomRef.current) {
@@ -195,7 +201,7 @@ export function ChatWorkspace({
   const jumpToLatest = () => {
     nearBottomRef.current = true;
     setNearBottom(true);
-    feedEndRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    feedEndRef.current?.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   };
 
   const canSend =
@@ -275,7 +281,7 @@ export function ChatWorkspace({
             setModelError('');
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void handleSaveInlineModel();
             }
@@ -333,23 +339,24 @@ export function ChatWorkspace({
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             event.preventDefault();
             if (!event.repeat) submitChat();
           }
         }}
       />
       <div className="composer-line">
-        <ActionButton
+        {onChooseFolder && <ActionButton
           type="button"
           className="composer-chip folder-choice"
+          aria-label="Choose workspace"
           onClick={onChooseFolder}
-          title={repoPath || 'Optional workspace label (conversation never reads files automatically)'}
+          title={repoPath || 'Choose workspace for a new chat. No file access.'}
         >
           <Folder size={14} />
           <span className="truncated">{repoPath ? folderName(repoPath) : 'No folder'}</span>
           <ChevronDown size={13} />
-        </ActionButton>
+        </ActionButton>}
 
         <ActionButton
           type="button"
@@ -360,18 +367,19 @@ export function ChatWorkspace({
           <span className="truncated">
             {providerStatus.available ? providerStatus.model : 'Model unavailable'}
           </span>
+          <ChevronDown size={13}/>
         </ActionButton>
 
-        <ActionButton
+        {onStartWorkflow && <ActionButton
           type="button"
           className="chat-workflow-btn"
-          disabled={isStreaming || isCreating}
+          disabled={workflowDisabled || isStreaming || isCreating}
           onClick={() => onStartWorkflow(draft.trim() || undefined)}
           title="Open staged file-editing workflow (requires explicit approval)"
         >
           <GitBranch size={13} />
           Start workflow
-        </ActionButton>
+        </ActionButton>}
 
         {isStreaming ? (
           <ActionButton
@@ -544,8 +552,7 @@ export function ChatWorkspace({
             <h1>What are we building?</h1>
             {preview && (
               <p className="chat-empty-subtitle">
-                Demo preview · In-memory responses only; no live server or repository files are
-                accessed.
+                Simulated replies and workflows. No project access.
               </p>
             )}
             {providerSetupCard}
@@ -564,7 +571,7 @@ export function ChatWorkspace({
                   Explore a sample project
                 </ActionButton>
                 <span className="chat-sample-caption">
-                  Interactive Orbit dark-mode sample · Simulated stages
+                  Orbit · Dark mode review
                 </span>
               </div>
             )}
@@ -598,6 +605,7 @@ export function ChatWorkspace({
                       data-status={msg.status}
                     >
                       <div className="chat-assistant-meta">
+                        <SynodMark />
                         <span className="chat-assistant-role">Synod</span>
                         {msg.status === 'streaming' && (
                           <span className="chat-status-badge" data-status="streaming" role="status">
@@ -729,9 +737,11 @@ export function ChatWorkspace({
                       <ActionButton
                         type="button"
                         className="synod-button synod-primary"
+                        disabled={workflowDisabled}
+                        title="Open Review Centre for Orbit"
                         onClick={orbitSampleState.onOpenReview}
                       >
-                        Open Review Centre
+                        Review changes
                       </ActionButton>
                       {!orbitSampleState.revised &&
                         (!orbitSampleState.sessionStage ||
@@ -739,6 +749,7 @@ export function ChatWorkspace({
                           <ActionButton
                             type="button"
                             className="synod-button"
+                            disabled={workflowDisabled}
                             onClick={orbitSampleState.onRevise}
                           >
                             {ORBIT_SAMPLE_REVISION_PROMPT}
@@ -747,6 +758,7 @@ export function ChatWorkspace({
                       <ActionButton
                         type="button"
                         className="synod-button"
+                        disabled={workflowDisabled}
                         onClick={orbitSampleState.onReset}
                       >
                         <RotateCcw size={13} />
@@ -756,6 +768,15 @@ export function ChatWorkspace({
                   </div>
                 </section>
               )}
+              {results?.map(result => (
+                <div className="chat-result" key={result.id}>
+                  <span className="truncated" title={result.title}>{result.title}</span>
+                  <small>{result.stage.toLowerCase().replace('_', ' ')}</small>
+                  <ActionButton className="synod-button" disabled={workflowDisabled} onClick={result.open}>
+                    {['REVIEW', 'RECOVERY'].includes(result.stage) ? 'Review changes' : 'Open workflow'}
+                  </ActionButton>
+                </div>
+              ))}
               <div ref={feedEndRef} />
             </div>
           </div>

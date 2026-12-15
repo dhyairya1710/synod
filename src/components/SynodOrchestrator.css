@@ -86,7 +86,6 @@
   display:flex; flex-direction:column; min-height:0; flex:1; overflow:auto; background:var(--synod-canvas);
   padding:32px clamp(16px,5%,64px) clamp(70px,14vh,152px); align-items:center;
 }
-.contours { position:absolute; width:100%; height:100%; inset:0; opacity:.05; mask-image:radial-gradient(ellipse 68% 55% at 50% 47%,#000 25%, transparent 100%); pointer-events:none; stroke-width:.9; z-index:-1; }
 .home-center { width:min(720px,100%); margin-block:auto; text-align:center; }
 .home-center>.synod-mark { width:62px; height:62px; margin:0 auto 22px; stroke-width:1.35; }
 .home-center h1 { letter-spacing:-.03em; font-size:clamp(2rem,5.1cqw,3.1rem); line-height:1.1; font-weight:550; margin-bottom:35px; }
@@ -220,7 +219,6 @@ li[data-state=running] .phase-mark { color:var(--synod-running); }
   .composer-line { gap:5px; }
   .synod-button.send-task { padding:0 12px; }
   .agent-pick>svg:first-child { display:none; }
-  .contours { mask-image:radial-gradient(ellipse 90% 50%,#000,transparent); }
   .folder-choice svg:last-child { display:none; }
   .folder-choice { font-size:11.5px; }
   .composer-chip { padding-inline:8px; }

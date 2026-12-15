@@ -1,3 +1,4 @@
+import { ReviewTabs } from './review/ReviewTabs';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { Session } from '../boss';
@@ -72,11 +73,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
-export function ChangeReview({ s }: { s: Session }) {
+export const ChangeReview = memo(function ChangeReview({ s }: { s: Session }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [containerWidth, setContainerWidth] = useState<number>(700);
-  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try { return localStorage.getItem('synod.review.nav') === 'closed'; } catch { return false; }
+  });
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [tabs, setTabs] = useState<string[]>([]);
+  const compact = containerWidth < 740;
+  const collapsed = compact || navCollapsed;
+  useEffect(() => {
+    try { localStorage.setItem('synod.review.nav', navCollapsed ? 'closed' : 'open'); } catch { /* Session only. */ }
+  }, [navCollapsed]);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ReviewFilter>('all');
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -156,10 +167,51 @@ export function ChangeReview({ s }: { s: Session }) {
     });
   };
 
-  const canSplit = navCollapsed ? containerWidth >= 560 : containerWidth >= 780;
+  const canSplit = collapsed ? containerWidth >= 700 : containerWidth >= 940;
+  useEffect(() => {
+    setTabs(previous => {
+      const next = previous.filter(path => files.some(file => file.path === path));
+      if (activePath && !next.includes(activePath)) next.push(activePath);
+      return next;
+    });
+  }, [activePath, files]);
+
+  function selectTab(path: string) {
+    if (!visibleFiles.some(file => file.path === path)) {
+      setFilter('all');
+      setQuery('');
+    }
+    setSelectedPath(path);
+  }
+  function closeTab(path: string) {
+    const remaining = tabs.filter(item => item !== path);
+    if (path === activePath) selectTab(remaining[Math.min(tabs.indexOf(path), remaining.length - 1)]);
+    setTabs(remaining);
+  }
+  function showNavigator() {
+    if (compact) drawer.current?.showModal();
+    else setNavCollapsed(false);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }
+  function navigatorList(mini: boolean) {
+    return <ReviewFileList
+      files={files} visibleFiles={visibleFiles} selectedPath={activePath} reviewedMap={reviewedMap}
+      query={query} filter={filter} collapsed={mini} searchInputRef={searchInputRef}
+      onSelect={(path, keyboardStep) => {
+        setSelectedPath(path);
+        if (!keyboardStep) drawer.current?.close();
+      }}
+      onToggleReviewed={handleToggleReviewed} onQueryChange={setQuery} onFilterChange={setFilter}
+      onToggleCollapse={() => {
+        if (mini) showNavigator();
+        else if (compact) drawer.current?.close();
+        else setNavCollapsed(true);
+      }}
+    />;
+  }
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!stageInfo.isReviewing || files.length === 0) return;
+    if (!stageInfo.isReviewing || files.length === 0 || e.nativeEvent.isComposing || e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableTarget(e.target)) return;
 
@@ -198,30 +250,23 @@ export function ChangeReview({ s }: { s: Session }) {
       />
 
       {stageInfo.isReviewing && files.length > 0 && (
-        <div className="rc-workspace" data-collapsed={navCollapsed}>
-          <ReviewFileList
-            files={files}
-            visibleFiles={visibleFiles}
-            selectedPath={activePath}
-            reviewedMap={reviewedMap}
-            query={query}
-            filter={filter}
-            collapsed={navCollapsed}
-            searchInputRef={searchInputRef}
-            onSelect={(path) => setSelectedPath(path)}
-            onToggleReviewed={handleToggleReviewed}
-            onQueryChange={setQuery}
-            onFilterChange={setFilter}
-            onToggleCollapse={() => setNavCollapsed((c) => !c)}
-          />
-
+        <div className="rc-workspace" data-collapsed={collapsed}>
+          {navigatorList(collapsed)}
+          {compact && <dialog className="rc-drawer" closedby="any" aria-label="Changed files" ref={drawer}>
+            {navigatorList(false)}
+          </dialog>}
           {activeFile && (
-            <ReviewDiffViewer
-              file={activeFile}
-              isReviewed={isFileReviewed(reviewedMap, activeFile)}
-              canSplit={canSplit}
-              onToggleReviewed={() => handleToggleReviewed(activeFile)}
-            />
+            <div className="rc-editor">
+              <ReviewTabs active={activeFile.path} reviewed={reviewedMap} select={selectTab} close={closeTab}
+                files={tabs.flatMap(path => files.filter(file => file.path === path))}/>
+              <ReviewDiffViewer
+                file={activeFile}
+                isReviewed={isFileReviewed(reviewedMap, activeFile)}
+                canSplit={canSplit}
+                onDirectory={prefix => { setFilter('all'); setQuery(prefix); showNavigator(); }}
+                onToggleReviewed={() => handleToggleReviewed(activeFile)}
+              />
+            </div>
           )}
         </div>
       )}
@@ -229,4 +274,4 @@ export function ChangeReview({ s }: { s: Session }) {
       <ReviewEvidence session={s} stageInfo={stageInfo} />
     </div>
   );
-}
+});

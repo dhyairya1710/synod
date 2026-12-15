@@ -17,7 +17,7 @@ export function ReviewEvidence({ session, stageInfo }: Props) {
   }
 
   return (
-    <div className="rc-evidence-stack">
+    <div className="rc-evidence-stack" tabIndex={-1} role="region" aria-label="Workflow evidence">
       {session.recovery && (
         <div className="rc-recovery-card" role="status">
           <strong>

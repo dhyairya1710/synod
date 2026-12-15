@@ -38,7 +38,10 @@ function App() {
   const runtime = useRuntime();
   const { controls } = runtime;
   const preview = runtime.kind === 'demo';
-  const [setup, setSetup] = useState<SetupStep | null>(() => readSetup(preview));
+  const [setup, setSetup] = useState<SetupStep | null>(() => {
+    const step = readSetup(preview);
+    return step === 'welcome' ? null : step;
+  });
   const [workspaceMounted, setWorkspaceMounted] = useState(!setup);
   const [models, setModels] = useState(() => readRoutes(preview));
   const [showSettings, setShowSettings] = useState(false);
@@ -278,7 +281,7 @@ function App() {
         dismissTerminal('hidden');
       }}
     >
-      {preview && <div className="demo-indicator">Demo · Simulated tasks · No project access</div>}
+      {preview && setup && <div className="demo-indicator">Demo · Simulated tasks · No project access</div>}
       {configError && (
         <div role="alert" className="synod-error-banner">
           Defaults are locked. Check your keyring and synod-config.json, then reload. Saving is disabled.

@@ -6,6 +6,8 @@ import App from './App.tsx'
 import { bootstrap } from './runtime/createRuntime'
 import { RuntimeProvider } from './runtime/RuntimeProvider'
 
+import './components/WorkspaceShell.css'
+
 const initial = bootstrap()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

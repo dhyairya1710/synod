@@ -1,29 +1,29 @@
 .rc-root {
-  --rc-canvas: #0C0D0E;
-  --rc-surface: #17181B;
-  --rc-elevated: #17181B;
-  --rc-hover: #202226;
-  --rc-border: #292B30;
-  --rc-border-strong: #353941;
-  --rc-text: #F2F3F5;
-  --rc-text-secondary: #A1A5AE;
-  --rc-text-muted: #848994;
-  --rc-accent: #C1FA6B;
-  --rc-accent-ink: #0C0D0E;
-  --rc-running: #8FB5FF;
-  --rc-warning: #EABB67;
-  --rc-error: #F08080;
-  --rc-success: #71D6A1;
+  --rc-canvas: var(--synod-canvas);
+  --rc-surface: var(--synod-surface);
+  --rc-elevated: var(--synod-surface-elevated);
+  --rc-hover: var(--synod-surface-hover);
+  --rc-border: var(--synod-border);
+  --rc-border-strong: var(--synod-border-strong);
+  --rc-text: var(--synod-text);
+  --rc-text-secondary: var(--synod-text-secondary);
+  --rc-text-muted: var(--synod-text-muted);
+  --rc-accent: var(--synod-accent);
+  --rc-accent-ink: var(--synod-ink);
+  --rc-running: var(--synod-running);
+  --rc-warning: var(--synod-waiting);
+  --rc-error: var(--synod-err);
+  --rc-success: var(--synod-ok);
 
-  --rc-add-bg: rgba(193, 250, 107, 0.07);
-  --rc-add-gutter: rgba(193, 250, 107, 0.14);
+  --rc-add-bg: rgba(95, 202, 139, 0.105);
+  --rc-add-gutter: rgba(95, 202, 139, 0.14);
   --rc-rem-bg: rgba(240, 128, 128, 0.08);
   --rc-rem-gutter: rgba(240, 128, 128, 0.15);
 
   container-type: inline-size;
   container-name: review-centre;
   color: var(--rc-text);
-  font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+  font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.5;
   display: flex;
@@ -176,15 +176,6 @@
   line-height: 1.5;
 }
 
-.rc-summary-compact {
-  font-size: 12.5px;
-  color: var(--rc-text-secondary);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .rc-coverage-warning {
   font-size: 12px;
   color: var(--rc-warning);
@@ -208,8 +199,8 @@
 }
 
 .rc-stage-badge[data-tone='accent'] {
-  border-color: rgba(193, 250, 107, 0.3);
-  color: var(--rc-accent);
+  border-color: rgba(95, 202, 139, 0.3);
+  color: var(--rc-success);
 }
 
 .rc-stage-badge[data-tone='warning'] {
@@ -250,7 +241,7 @@
 }
 
 .rc-stat-add {
-  color: var(--rc-accent);
+  color: var(--rc-success);
 }
 
 .rc-stat-rem {
@@ -279,7 +270,7 @@
 .rc-progress-fill {
   height: 100%;
   background: var(--rc-accent);
-  transition: width 160ms ease;
+  transition: transform 160ms ease;
 }
 
 .rc-summary-box {
@@ -377,7 +368,7 @@
 
 @container review-centre (min-width: 860px) {
   .rc-workspace {
-    grid-template-columns: 264px minmax(0, 1fr);
+    grid-template-columns: 236px minmax(0, 1fr);
   }
 }
 
@@ -558,8 +549,8 @@
 }
 
 .rc-file-badge[data-status='new'] {
-  color: var(--rc-accent);
-  border-color: rgba(193, 250, 107, 0.35);
+  color: var(--rc-success);
+  border-color: rgba(95, 202, 139, 0.35);
 }
 
 .rc-file-badge[data-status='modified'] {
@@ -606,9 +597,9 @@
 }
 
 .rc-root button.rc-file-check[aria-pressed='true'] {
-  color: var(--rc-accent);
-  background: rgba(193, 250, 107, 0.1);
-  border-color: rgba(193, 250, 107, 0.3);
+  color: var(--rc-success);
+  background: rgba(95, 202, 139, 0.1);
+  border-color: rgba(95, 202, 139, 0.3);
 }
 
 .rc-empty-list {
@@ -723,7 +714,7 @@
 .rc-diff-scroll {
   background: var(--rc-canvas);
   overflow: auto;
-  max-height: clamp(320px, 62vh, 760px);
+  height: clamp(340px, calc(100dvh - 310px), 1160px);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-variant-numeric: tabular-nums;
   font-size: 13px;
@@ -739,7 +730,7 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   background: var(--rc-surface);
   border-bottom: 1px solid var(--rc-border);
-  font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+  font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 600;
   color: var(--rc-text-muted);
@@ -814,7 +805,7 @@
 .rc-uline[data-tone='add'] .rc-lmark,
 .rc-scell[data-tone='add'] .rc-lmark {
   background: var(--rc-add-gutter);
-  color: var(--rc-accent);
+  color: var(--rc-success);
 }
 
 .rc-uline[data-tone='add'] .rc-uline-text,
@@ -835,7 +826,7 @@
 
 .rc-uline[data-tone='remove'] .rc-uline-text,
 .rc-scell[data-tone='remove'] .rc-scell-text {
-  color: #D2D5DD;
+  color: var(--rc-text);
 }
 
 .rc-uline[data-hunk-active='true'],
@@ -883,7 +874,7 @@
 }
 
 .rc-root button.rc-gap-btn:hover:enabled {
-  color: var(--rc-accent);
+  color: var(--rc-success);
   background: var(--rc-hover);
 }
 
@@ -1003,9 +994,6 @@
     right: auto;
     width: min(460px, calc(100vw - 40px));
   }
-  .rc-summary-compact {
-    white-space: normal;
-  }
   .rc-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1025,4 +1013,76 @@
     transition: none !important;
     animation: none !important;
   }
+}
+
+.rc-editor { min-width: 0; }
+.rc-tabs {
+  position: relative;
+  display: flex;
+  overflow-x: auto;
+  background: var(--synod-sidebar);
+  border-bottom: 1px solid var(--rc-border);
+}
+.rc-tabs > div { display: flex; flex: none; align-items: center; border-right: 1px solid var(--rc-border); }
+.rc-tabs > div[data-selected=true] { background: var(--rc-surface); box-shadow: inset 0 2px var(--rc-text); }
+.rc-root .rc-tabs button, .rc-root .rc-diff-path button {
+  border-radius: 0;
+  border: 0;
+  font-weight: 450;
+  font-size: 12px;
+  color: var(--rc-text-secondary);
+  background: transparent;
+}
+.rc-root .rc-tabs button { min-height: 36px; max-width: 204px; }
+.rc-root .rc-tabs button[aria-current=true] { color: var(--rc-text); }
+.rc-root .rc-diff-path button { padding: 0 2px; }
+.rc-root .rc-diff-path { overflow-wrap: anywhere; }
+.rc-root .rc-diff-path button:hover { text-decoration: underline; }
+.rc-root .rc-toolbar-group button { padding: 0 7px; font-weight: 500; background: transparent; border-color: transparent; }
+.rc-root .rc-toolbar-group button[aria-pressed=true] { color: var(--rc-text); background: var(--synod-active); border-color: var(--rc-border-strong); }
+.rc-root .rc-toolbar-group button:hover:enabled { background: var(--rc-hover); }
+.rc-root .rc-drawer { margin: 0; width: min(320px,92vw); height: 100dvh; max-height: 100dvh; background: var(--rc-surface); color: var(--rc-text); }
+.rc-drawer::backdrop { background: var(--synod-sheet-backdrop); }
+.rc-drawer .rc-filelist { height: 100%; }
+.rc-drawer .rc-file-groups { max-height: none; flex: 1; }
+.rc-root :is(.rc-diff-pane, .rc-filelist, .rc-header, .rc-collapsed-bar) { border-radius: 0; }
+.rc-root .rc-diff-header, .rc-root .rc-diff-toolbar { padding: 4px 8px; }
+.rc-root .rc-header { padding: 6px 12px; }
+.rc-root .rc-diff-pane { border-top: none; }
+.rc-root .rc-filelist { min-height: 100%; }
+.rc-root .rc-file-select { font-weight: 450; }
+.rc-root .rc-file-row[data-selected=true] { background: var(--synod-active); border-color: var(--synod-border-strong); }
+.rc-root .rc-file-row .rc-file-name { font-size: 12px; }
+.rc-root .rc-uline-text, .rc-root .rc-scell-text { font-weight: 400; color: #dedede; }
+.rc-root .rc-uline-text span, .rc-root .rc-scell-text span { white-space: inherit; }
+.rc-root .rc-header-details-body { max-width: calc(100cqw - 24px); }
+@container review-centre (max-width: 739px) {
+  .rc-diff-scroll { height: max(320px, 48dvh); }
+  .rc-uline { grid-template-columns: 32px 32px 16px minmax(0, 1fr); }
+  .rc-root .rc-toolbar-group { gap: 2px; }
+  .rc-root .rc-toolbar-group button { padding: 0 5px; }
+  .rc-root .rc-header-details-body { position: static; }
+  .rc-diff-header-actions { margin-left: auto; }
+}
+
+.rc-evidence-stack { padding-bottom: 20px; scroll-margin: 8px; overflow-wrap: anywhere; }
+.rc-root .rc-header-actions { flex-wrap: wrap; max-width: 100%; }
+.rc-root .rc-header-details-body { overflow: auto; max-height: 50dvh; }
+.rc-root .rc-header-details { position: static; }
+.rc-root .rc-header-details-body { top: 100%; right: 0; }
+.rc-root .rc-header:has(details[open]) { z-index: 6; }
+.rc-root .rc-header .rc-header-details-body { position: absolute; }
+.rc-root .rc-filelist .rc-file-groups { max-height: calc(100dvh - 300px); }
+.rc-root .rc-drawer .rc-file-groups { max-height: none; }
+.rc-root .rc-filelist button { min-height: 32px; }
+.rc-root .rc-filelist .rc-file-check { min-width: 32px; }
+.rc-root .rc-diff-scroll { scroll-padding-top: 30px; }
+@container review-centre (max-width: 739px) {
+  .rc-root .rc-header { gap: 4px; padding: 6px 8px; }
+  .rc-root .rc-header-top { gap: 4px; }
+  .rc-root .rc-coverage-warning { font-size: 11px; }
+  .rc-root .rc-diff-header { gap: 2px; }
+  .rc-root .rc-diff-toolbar { gap: 2px; padding: 2px 4px; }
+  .rc-root .rc-collapsed-bar { padding: 2px 8px; }
+  .rc-root .rc-diff-scroll { height: max(330px, calc(100dvh - 520px)); }
 }

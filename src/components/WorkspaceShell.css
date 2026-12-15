@@ -1,0 +1,206 @@
+/* The shell owns layout. Both work surfaces retain their DOM and scroll containers. */
+.studio, .studio-content, .studio-ide, .studio-chat {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.studio, .studio-ide, .studio-chat { flex-direction: column; }
+.studio { container: studio / inline-size; }
+.studio .window-bar {
+  height: 50px;
+  min-height: 50px;
+  flex-wrap: nowrap;
+  padding: 0 16px 0 12px;
+  gap: 8px;
+  border-bottom: 1px solid var(--synod-border);
+  background: var(--synod-sidebar);
+}
+.wordmark { width: 90px; color: var(--synod-text); margin: 0 12px 0 4px; }
+.studio .repo-chip {
+  display: flex;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: min(240px,25%);
+  border-radius: 6px;
+  color: var(--synod-text-secondary);
+  font-size: 13px;
+}
+.studio-spacer { flex: 1; }
+.studio-status, .studio-command, .mode-switch, .mode-switch button, .panel-head,
+.studio-taskbar, .studio-start > div, .chat-result, .studio-palette label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio-status, .studio-command, .studio-stop {
+  font-size: 12px;
+  color: var(--synod-text-secondary);
+  white-space: nowrap;
+}
+.studio-status { padding-inline: 8px; }
+.studio-command, .studio-stop { border-radius: 6px; padding: 0 8px; min-height: 32px; }
+.studio-command kbd { font-size: 11px; padding: 2px 5px; border: 1px solid var(--synod-border-strong); border-radius: 4px; }
+.mode-switch {
+  gap: 0;
+  background: var(--synod-canvas);
+  border: 1px solid var(--synod-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.mode-switch button {
+  position: relative;
+  justify-content: center;
+  height: 32px;
+  width: 76px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--synod-text-secondary);
+}
+.mode-switch button[aria-pressed=true], .mini-rail button:hover, .studio button[aria-expanded=true].synod-icon-button {
+  color: var(--synod-text);
+  background: var(--synod-active);
+}
+.mode-switch button[aria-pressed=true]::after {
+  position: absolute;
+  content: "";
+  bottom: 0;
+  inset-inline: 12px;
+  height: 2px;
+  background: var(--synod-red);
+}
+.studio .rail-slot[data-open=true], .studio .task-rail { width: 256px; }
+.studio .rail-slot { overflow: hidden; }
+.studio .task-rail { padding: 12px; max-width: 92vw; }
+.studio .rail-overlay { border: none; padding: 0; }
+.studio .rail-item, .studio .run-row {
+  font-size: 13px;
+  font-weight: 480;
+  min-height: 36px;
+  border-radius: 6px;
+  position: relative;
+}
+.studio .rail-item { gap: 12px; }
+.studio .rail-item.new-task { background: transparent; color: var(--synod-text); border: none; margin: 0; }
+.studio .rail-item.search-tasks { margin: 0; }
+.studio .task-rail nav { margin-block: 12px; border-top: 1px solid var(--synod-border); padding-top: 8px; }
+.studio .rail-item[aria-current], .studio .run-row[aria-current] {
+  background: var(--synod-active);
+  color: var(--synod-text);
+}
+.studio :is(.rail-item,.run-row)[aria-current]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 2px;
+  height: 16px;
+  background: var(--synod-red);
+}
+.mini-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 0;
+  gap: 4px;
+  width: 56px;
+  border-right: 1px solid var(--synod-border);
+  background: var(--synod-sidebar);
+}
+.mini-rail button { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px; color: var(--synod-text-secondary); }
+.mini-rail button:last-child { margin-top: auto; }
+.mini-rail svg { width: 17px; }
+.studio-taskbar { flex-wrap: wrap; padding: 8px 16px; border-bottom: 1px solid var(--synod-border); }
+.studio-taskbar > span { flex: 1 0 160px; }
+.studio-taskbar .segmented, .studio-taskbar .segmented button { border-radius: 6px; }
+.studio-content { position: relative; }
+.studio-ide { container: layout / inline-size; }
+.studio[data-mode=ide] .studio-chat {
+  flex: 0 0 clamp(340px,27cqw,420px);
+  border-left: 1px solid var(--synod-border-strong);
+  background: var(--synod-canvas);
+}
+.panel-head {
+  justify-content: space-between;
+  min-height: 42px;
+  padding-inline: 16px 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--synod-border);
+}
+.panel-scrim { display: none; }
+.studio-start {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  overflow: auto;
+}
+.studio-start h1 { font-size: 22px; font-weight: 550; }
+.studio-start p, .workflow-list p { color: var(--synod-text-secondary); max-width: 380px; line-height: 1.6; }
+.studio-start > div, .chat-result { flex-wrap: wrap; justify-content: center; }
+.workflow-list > .synod-button { margin-top: 16px; }
+.workflow-list .run-row { gap: 8px; }
+.workflow-list small { white-space: nowrap; }
+.studio-palette.synod-dialog { padding: 0; border-radius: 12px; margin-top: min(16dvh,144px); max-height: 76dvh; }
+.studio-palette label { padding: 16px; border-bottom: 1px solid var(--synod-border); }
+.studio-palette input { flex: 1; min-width: 0; outline: none; font-size: 16px; }
+.studio-palette [role=listbox] { padding: 8px; max-height: 52dvh; overflow: auto; }
+.studio-palette button { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; padding: 10px; border-radius: 6px; text-align: left; }
+.studio-palette button[aria-selected=true] { background: var(--synod-active); }
+.studio-palette :is(small,kbd,p) { color: var(--synod-text-secondary); white-space: nowrap; }
+.studio-palette p { padding: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .studio :is(.rail-item, .studio-palette button, .studio-command, .mode-switch button):enabled:hover { background: var(--synod-surface-hover); }
+  .studio button { transition: background-color var(--synod-dur-micro) ease, color var(--synod-dur-micro) ease, opacity var(--synod-dur-press) ease; }
+}
+@keyframes show-mode {
+  from { opacity: .55; transform: translateY(3px); }
+}
+.studio-ide:not([hidden]), .studio-chat:not([hidden]) { animation: show-mode var(--synod-dur-mode) var(--synod-ease); }
+@container layout (max-width: 979px) {
+  .studio[data-mode=ide] .studio-chat {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 7;
+    width: min(420px,100%);
+  }
+  .panel-scrim { display: block; position: absolute; inset: 0; background: var(--synod-sheet-backdrop); z-index: 6; }
+}
+@container studio (max-width: 959px) {
+  .mini-rail, .studio-status { display: none; }
+}
+@container studio (max-width: 700px) {
+  .studio .window-bar { padding: 0 8px; gap: 4px; }
+  .wordmark { width: 74px; margin: 0 4px; }
+  .studio .repo-chip { max-width: 32px; padding: 0 8px; min-width: 32px; }
+  .studio .repo-chip :is(span,svg:last-child), .studio-command kbd, .mode-switch svg { display: none; }
+  .mode-switch button { width: 48px; }
+}
+@container studio (max-width: 400px) {
+  .studio .wordmark { width: 60px; }
+  .studio .top-terminal { display: none; }
+  .studio:has(.studio-stop) .wordmark { display: none; }
+  .studio-command { padding: 0 6px; }
+}
+@container studio (max-width: 540px) {
+  .studio:has(.window-controls) :is(.wordmark, .repo-chip, .top-terminal) { display: none; }
+  .studio .window-controls { margin: 0; }
+}
+
+.studio .chat-assistant-body, .studio .chat-user-bubble, .studio .chat-composer textarea { font-weight: 400; }
+.studio .chat-assistant-body :is(pre, code) { font-weight: 400; }
+.studio .chat-code-copy { min-height: 32px; }
+.studio .chat-header { min-height: 48px; }
+.studio .synod-button.synod-primary { font-weight: 600; }
+.studio .chat-composer textarea { max-height: min(220px,28dvh); }
+.studio .studio-command:focus-visible, .studio .mode-switch button:focus-visible { outline-offset: -2px; }
+.studio .studio-status button { font-size: 12px; }
+.synod-button.delete-action { color: var(--synod-err); }
+@container chat (max-width: 400px) {
+  .chat-shell .chat-workflow-btn { font-size: 11.5px; }
+  .chat-shell .folder-choice { padding: 0 8px; }
+  .chat-shell .composer-chip:not(.folder-choice) { max-width: 35%; }
+  .chat-shell .stop-task { padding: 0 6px; gap: 4px; }
+}

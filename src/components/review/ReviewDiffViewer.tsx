@@ -1,3 +1,4 @@
+import { SourceCode } from '../SourceCode';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -29,6 +30,7 @@ type Props = {
   isReviewed: boolean;
   canSplit: boolean;
   onToggleReviewed: () => void;
+  onDirectory?: (prefix: string) => void;
 };
 
 function splitRawLines(text: string): string[] {
@@ -38,13 +40,25 @@ function splitRawLines(text: string): string[] {
   return lines;
 }
 
-export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed }: Props) {
+export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed, onDirectory }: Props) {
   const diff = useMemo(
     () => getCachedReviewDiff(file.fingerprint, file.before, file.after),
     [file.fingerprint, file.before, file.after],
   );
 
-  const [preferredDiff, setPreferredDiff] = useState<'auto' | 'unified' | 'split'>('auto');
+  const [preferredDiff, setPreferredDiff] = useState<'auto' | 'unified' | 'split'>(() => {
+    if (typeof window === 'undefined') return 'auto';
+    try {
+      const value = localStorage.getItem('synod.review.diff');
+      if (value === 'split' || value === 'unified') return value;
+    } catch { /* Session only. */ }
+    return 'auto';
+  });
+  useEffect(() => {
+    if (preferredDiff !== 'auto') {
+      try { localStorage.setItem('synod.review.diff', preferredDiff); } catch { /* Session only. */ }
+    }
+  }, [preferredDiff]);
   const [inspectMode, setInspectMode] = useState<'diff' | 'original' | 'proposed'>(
     diff ? 'diff' : 'proposed',
   );
@@ -56,15 +70,12 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    scrollRef.current?.scrollTo(0, 0);
     setPage(0);
     setExpandedGaps(new Set());
     setActiveHunk(0);
     setCopiedTarget(null);
-    setInspectMode((prev) => {
-      if (!diff) return prev === 'original' && typeof file.before === 'string' ? 'original' : 'proposed';
-      if (prev === 'original' || prev === 'proposed') return prev;
-      return 'diff';
-    });
+    setInspectMode(diff ? 'diff' : 'proposed');
   }, [file.path, file.fingerprint, diff, file.before]);
 
   const effectiveMode: ViewMode =
@@ -183,18 +194,15 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
             {statusIcon}
             {statusLabel}
           </span>
-          <strong className="rc-diff-path rc-mono" title={file.path}>
-            {file.path.split('/').map((segment, index, arr) => (
-              <span key={`${index}-${segment}`}>
-                {segment}
-                {index < arr.length - 1 && (
-                  <>
-                    /<wbr />
-                  </>
-                )}
-              </span>
-            ))}
-          </strong>
+          <nav className="rc-diff-path rc-mono" aria-label="File path" title={file.path}>
+            {file.path.split('/').map((segment, index, arr) => {
+              const prefix = arr.slice(0, index + 1).join('/') + '/';
+              if (index === arr.length - 1) return <strong key={prefix}>{segment}</strong>;
+              return <span key={prefix}>{onDirectory ?
+                <button type="button" title={'Show files in ' + prefix} onClick={() => onDirectory(prefix)}>{segment}</button>
+                : segment} / </span>;
+            })}
+          </nav>
         </div>
 
         <div className="rc-diff-header-actions">
@@ -226,6 +234,8 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
                 setPreferredDiff('unified');
                 setInspectMode('diff');
                 setPage(0);
+                setActiveHunk(0);
+                scrollRef.current?.scrollTo(0, 0);
               }}
             >
               Unified
@@ -239,6 +249,8 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
                 setPreferredDiff('split');
                 setInspectMode('diff');
                 setPage(0);
+                setActiveHunk(0);
+                scrollRef.current?.scrollTo(0, 0);
               }}
             >
               Split
@@ -251,6 +263,8 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
               onClick={() => {
                 setInspectMode('original');
                 setPage(0);
+                setActiveHunk(0);
+                scrollRef.current?.scrollTo(0, 0);
               }}
             >
               Original
@@ -391,7 +405,7 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
                   <span className="rc-lmark">
                     {line.tone === 'add' ? '+' : line.tone === 'remove' ? '−' : ''}
                   </span>
-                  <span className="rc-uline-text">{line.text || ' '}</span>
+                  <span className="rc-uline-text"><SourceCode language={file.name} text={line.text || ' '} /></span>
                 </div>
               );
             })}
@@ -423,12 +437,12 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
                   <div className="rc-scell" data-tone={row.left.tone}>
                     <span className="rc-lnum">{row.left.number ?? ''}</span>
                     <span className="rc-lmark">{row.left.tone === 'remove' ? '−' : ''}</span>
-                    <span className="rc-scell-text">{row.left.text || ' '}</span>
+                    <span className="rc-scell-text"><SourceCode language={file.name} text={row.left.text || ' '} /></span>
                   </div>
                   <div className="rc-scell" data-tone={row.right.tone}>
                     <span className="rc-lnum">{row.right.number ?? ''}</span>
                     <span className="rc-lmark">{row.right.tone === 'add' ? '+' : ''}</span>
-                    <span className="rc-scell-text">{row.right.text || ' '}</span>
+                    <span className="rc-scell-text"><SourceCode language={file.name} text={row.right.text || ' '} /></span>
                   </div>
                 </div>
               );
@@ -445,7 +459,7 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
                 return (
                   <div key={lineNum} data-tone="same" className="rc-uline rc-uline-single">
                     <span className="rc-lnum">{lineNum}</span>
-                    <span className="rc-uline-text">{text || ' '}</span>
+                    <span className="rc-uline-text"><SourceCode language={file.name} text={text || ' '} /></span>
                   </div>
                 );
               })

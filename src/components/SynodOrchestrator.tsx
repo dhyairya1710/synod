@@ -1,3 +1,6 @@
+import { useConversationFeed } from './useConversationFeed';
+import { useWorkspaceMode } from './useWorkspaceMode';
+import { WorkspaceShell, Wordmark } from './WorkspaceShell';
 import { subscribeWorkflow } from '../runtime/subscriptions';
 import { useRuntime } from '../runtime/useRuntime';
 import { InterviewExchange } from './InterviewExchange';
@@ -21,13 +24,14 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Blocks,
+  Files,
+  ListChecks,
+  Workflow,
   Bug,
   Check,
-  ChevronDown,
   CircleHelp,
   Clipboard,
   CodeXml,
-  Folder,
   GitBranch,
   GitFork,
   ListTree,
@@ -45,7 +49,6 @@ import type { EngineEvent, ISynodAPI, SynodRunSummary, SynodStepNode, SynodWorkf
 import type { SynodWorkspaceDefaults } from '../utils/synodOrchestrator';
 import { applyEngineEventToRun, getActionAvailability, verificationResult } from '../utils/synodOrchestrator';
 import {
-  applyConversationEvent,
   clearConversationError,
   createInitialConversationState,
   groupConversationsByRecency,
@@ -55,7 +58,6 @@ import {
   renameConversationInState,
   resolveConversationProvider,
   setConversationDeleting,
-  setConversationSummaries,
   setPendingSubmission,
   settleConversationSendSuccess,
   upsertConversationRecord,
@@ -86,7 +88,7 @@ import { Flow } from './Flow';
 import { TaskComposer } from './TaskComposer';
 import { moveTaskFocus, shortcutScope, workspaceShortcut } from '../utils/workspaceKeyboard';
 import { taskStep } from '../utils/workspaceLabels';
-import { canSteer, currentStep, folderName, hasGitSnapshot, statusText } from '../utils/flow';
+import { canSteer, currentStep, hasGitSnapshot, statusText } from '../utils/flow';
 import './SynodOrchestrator.css';
 
 // Preserve each mounted panel's local state while its sibling is visible.
@@ -116,28 +118,6 @@ interface Props {
   windowControls: ReactNode;
 }
 
-const contours = (
-  <svg
-    className="contours"
-    preserveAspectRatio="xMidYMid slice"
-    viewBox="-600 -430 1200 860"
-    fill="none"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    {Array.from({ length: 32 }, (_, i) => {
-      const t = i / 31;
-      return (
-        <path
-          key={i}
-          vectorEffect="non-scaling-stroke"
-          transform={'rotate(' + (-17 + 24 * t) + ') scale(' + (0.52 + 1.38 * t) + ')'}
-          d="M -436 32 C -455 -78 -324 -98 -267 -180 S -117 -294 -18 -245 S 108 -193 208 -232 S 385 -255 420 -165 S 376 -54 440 40 S 490 218 335 222 S 191 174 88 235 S -109 340 -179 257 S -262 178 -351 156 S -425 95 -436 32 Z"
-        />
-      );
-    })}
-  </svg>
-);
 const starters = [
   { Icon: Blocks, label: 'Build a feature', text: 'Build a new feature that ' },
   { Icon: Bug, label: 'Fix a bug', text: 'Help me fix this bug: ' },
@@ -163,6 +143,29 @@ export function SynodOrchestrator({
 }: Props) {
   const { kind, workflows: api, boss, conversation, terminal, chooseFolder: pickFolder, initialEvents, modifierKey } = useRuntime();
   const preview = kind === 'demo';
+  const view = useWorkspaceMode(kind);
+  const ide = view.mode === 'ide';
+  const workflowOrigin = useRef<string | null>(null);
+  const [links, setLinks] = useState<Record<string, string>>(() => {
+    if (preview) return {};
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('synod.workflowLinks') ?? '{}');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        return Object.fromEntries(Object.entries(saved).filter(([, id]) => typeof id === 'string'));
+      }
+    } catch { /* Local navigation hints are optional. */ }
+    return {};
+  });
+  useEffect(() => {
+    if (!preview) {
+      try { localStorage.setItem('synod.workflowLinks', JSON.stringify(links)); } catch { /* Session only. */ }
+    }
+  }, [links, preview]);
+  const [deleteTarget, setDeleteTarget] = useState('');
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const workflowList = useRef<HTMLDialogElement>(null);
+  const [lockedFolder, setLockedFolder] = useState(false);
   const chatDiscovery = useDiscovery(!preview && !!conversation);
   const [chatState, setChatState] = useState<ConversationStoreState>(createInitialConversationState);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -200,28 +203,6 @@ export function SynodOrchestrator({
     };
   }, [refreshBoss]);
 
-  useEffect(() => {
-    if (!conversation) return;
-    let cancelled = false;
-    void conversation
-      .list()
-      .then((list) => {
-        if (!cancelled) setChatState((prev) => setConversationSummaries(prev, list));
-      })
-      .catch((err) => {
-        if (!cancelled) setError(`Could not load conversations. ${String(err)}`);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [conversation]);
-
-  useEffect(() => {
-    if (!conversation) return;
-    return conversation.subscribe((event) => {
-      setChatState((prev) => applyConversationEvent(prev, event));
-    });
-  }, [conversation]);
   const [runs, setRuns] = useState<SynodRunSummary[]>([]);
   const [run, setRun] = useState<SynodWorkflowRun | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -234,6 +215,7 @@ export function SynodOrchestrator({
   const [reconciling, setReconciling] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  useConversationFeed(conversation, setChatState, setError);
   const [notice, setNotice] = useState('');
   const [dev, setDev] = useState(false);
   const [graph, setGraph] = useState(false);
@@ -277,6 +259,7 @@ export function SynodOrchestrator({
   const eligible = !task || !!(selected && canSteer(task, selected));
   const useFix = selected?.status.state === 'failed' && availability.canFixSelectedStep;
   const messageKey = JSON.stringify([task?.id, selected?.id]);
+  const chatRepo = settings.defaultRepoPath;
   const repo = session?.brief.repo || task?.repo_path || settings.defaultRepoPath;
   const providerStatus = resolveConversationProvider({
     hasConversationApi: !!conversation,
@@ -294,7 +277,8 @@ export function SynodOrchestrator({
   const filteredRuns = runs.filter((item) =>
     (item.goal + ' ' + item.repo_path).toLowerCase().includes(filter.toLowerCase()),
   );
-  useEffect(() => onRepoChange(repo), [repo, onRepoChange]);
+  const visibleRepo = ide ? repo : chatRepo;
+  useEffect(() => onRepoChange(visibleRepo), [visibleRepo, onRepoChange]);
   useEffect(() => {
     const query = matchMedia('(max-width: 959px)');
     const resize = () => setNarrow(query.matches);
@@ -363,16 +347,18 @@ export function SynodOrchestrator({
     }, !value);
   }
   function newTask() {
-    if (busy || streamId || loading) return;
-    if (inBoss || task || showWorkflowLauncher) changeView(clearTask, true);
-    else clearTask();
+    ++chatLoadVersion.current;
+    setActiveChatId(null);
+    setFilter('');
+    mobileRail.current?.close();
+    view.change('chat');
+    requestAnimationFrame(() => chatInputRef.current?.focus());
   }
   function clearTask() {
     setExchange('');
     ++loadVersion.current;
-    ++chatLoadVersion.current;
+    workflowOrigin.current = null;
     runIdRef.current = null;
-    setActiveChatId(null);
     setShowWorkflowLauncher(false);
     setSession(undefined);
     setQuestions([]);
@@ -389,35 +375,27 @@ export function SynodOrchestrator({
     setGraphMounted(false);
     setAutoMode(false);
     mobileRail.current?.close();
-    requestAnimationFrame(() => chatInputRef.current?.focus());
   }
   function openWorkflowLauncher(seedGoal?: string) {
-    if (busy || streamId || loading) return;
+    if (locked || loading) return;
     mobileRail.current?.close();
+    view.change('ide');
     changeView(() => {
       clearTask();
+      workflowOrigin.current = activeChatId;
       setShowWorkflowLauncher(true);
       if (seedGoal) setGoal(seedGoal);
       requestAnimationFrame(() => input.current?.focus());
     });
   }
   async function selectConversation(id: string) {
-    if (busy || streamId || loading || !conversation) return;
+    if (!conversation) return;
     const version = ++chatLoadVersion.current;
     mobileRail.current?.close();
-    changeView(() => {
-      setExchange('');
-      setSession(undefined);
-      setQuestions([]);
-      setGreeting('');
-      setRun(null);
-      setSelectedId(null);
-      setSheet(false);
-      setGraph(false);
-      setShowWorkflowLauncher(false);
-      setActiveChatId(id);
-      requestAnimationFrame(() => chatInputRef.current?.focus());
-    });
+    view.change('chat');
+    setActiveChatId(id);
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+    if (chatState.threads[id]) return;
     try {
       const loaded = await conversation.get(id);
       if (version !== chatLoadVersion.current) return;
@@ -439,6 +417,7 @@ export function SynodOrchestrator({
     if (!options?.model && !providerStatus.available) return;
     if (targetId && chatState.deletingIds[targetId]) return;
 
+    const originalDraft = chatDrafts[targetId ?? '__new__'];
     const requestId = options?.requestId ?? crypto.randomUUID();
     let convId = targetId;
     setError('');
@@ -449,7 +428,7 @@ export function SynodOrchestrator({
       setCreatingChat(true);
       const createViewToken = chatLoadVersion.current;
       try {
-        const created = await conversation.create(repo || undefined);
+        const created = await conversation.create(chatRepo || undefined);
         convId = created.id;
         setChatState((prev) => upsertConversationRecord(prev, created));
         if (chatLoadVersion.current === createViewToken) {
@@ -465,11 +444,8 @@ export function SynodOrchestrator({
     }
 
     if (!options?.requestId) {
-      setChatDrafts((prev) => ({
-        ...prev,
-        [targetId ?? '__new__']: '',
-        [convId!]: '',
-      }));
+      const key = targetId ?? '__new__';
+      setChatDrafts(prev => prev[key] === originalDraft ? { ...prev, [key]: '' } : prev);
     }
 
     setChatState((prev) =>
@@ -509,8 +485,16 @@ export function SynodOrchestrator({
   }
   async function renameConversation(id: string, title: string) {
     if (!conversation || chatState.deletingIds[id]) return;
-    await conversation.rename(id, title);
-    setChatState((prev) => renameConversationInState(prev, id, title));
+    try {
+      await conversation.rename(id, title);
+      setChatState((prev) => renameConversationInState(prev, id, title));
+    } catch (error) {
+      setError('Could not rename the conversation. ' + String(error));
+    }
+  }
+  async function confirmDeletion(id: string) {
+    setDeleteTarget(id);
+    deleteDialog.current?.showModal();
   }
   async function deleteConversation(id: string) {
     if (!conversation || chatState.deletingIds[id]) return;
@@ -519,6 +503,8 @@ export function SynodOrchestrator({
     try {
       await conversation.remove(id);
       setChatState((prev) => removeConversationFromState(prev, id));
+      setChatDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id)));
+      setLinks(previous => Object.fromEntries(Object.entries(previous).filter(([, chat]) => chat !== id)));
       setActiveChatId((curr) => (curr === id ? null : curr));
       setSidebarRenameId((curr) => (curr === id ? null : curr));
       requestAnimationFrame(() => chatInputRef.current?.focus());
@@ -559,16 +545,17 @@ export function SynodOrchestrator({
       else (input.current ?? document.querySelector<HTMLElement>('.dag-node[aria-pressed=true]'))?.focus();
     });
   }
-  function chooseFolder() {
-    if (session) return;
-    if (!task && pickFolder) {
+  function chooseFolder(forWorkflow = true) {
+    const fixed = forWorkflow && !!(task || session);
+    if (!fixed && pickFolder) {
       void pickFolder()
         .then((path) => {
           if (path) setDraft((previous) => ({ ...previous, defaultRepoPath: path }));
         })
         .catch((err) => setError(String(err)));
     } else {
-      setFolder(repo);
+      setLockedFolder(fixed);
+      setFolder(forWorkflow ? repo : chatRepo);
       folderDialog.current?.showModal();
     }
   }
@@ -585,7 +572,6 @@ export function SynodOrchestrator({
   const selectRun = useCallback(
     async (id: string) => {
       const version = ++loadVersion.current;
-      ++chatLoadVersion.current;
       setBusy(true);
       setError('');
       try {
@@ -801,9 +787,10 @@ export function SynodOrchestrator({
       .finally(() => setBusy(false));
   }
   function openBoss(id: string) {
-    if (busy || streamId || loading) return;
-    ++chatLoadVersion.current;
+    if (locked || loading) return;
     mobileRail.current?.close();
+    view.change('ide');
+    if (session?.id === id) return;
     setBusy(true);
     void boss
       .request({ action: 'open', id })
@@ -825,6 +812,11 @@ export function SynodOrchestrator({
       : rows.find((r) => r.id === ORBIT_SAMPLE_SESSION_ID)?.stage;
   const exploreOrbitSample = () => {
     if (!preview || !conversation || !isPreviewBoss(boss)) return;
+    view.change('chat');
+    if (chatState.threads[ORBIT_SAMPLE_CONVERSATION_ID]) {
+      setActiveChatId(ORBIT_SAMPLE_CONVERSATION_ID);
+      return;
+    }
     writeReviewedMap(ORBIT_SAMPLE_SESSION_ID, {});
     const sampleConv = seedOrbitDemoConversation(conversation, false);
     startOrbitPreviewSession(boss);
@@ -833,13 +825,6 @@ export function SynodOrchestrator({
       setActiveChatId(sampleConv.id);
     }
     setOrbitRevised(false);
-    setShowWorkflowLauncher(false);
-    setSession(undefined);
-    setQuestions([]);
-    setExchange('');
-    setRun(null);
-    runIdRef.current = null;
-    setError('');
     void refreshBoss();
   };
   const reviseOrbitSample = () => {
@@ -884,12 +869,11 @@ export function SynodOrchestrator({
   };
   const backToOrbitConversation = () => {
     if (!preview || !conversation) return;
-    const restored = seedOrbitDemoConversation(conversation, orbitRevised);
-    if (restored) {
-      setChatState((prev) => replaceOrbitConversationRecord(prev, restored));
+    if (!chatState.threads[ORBIT_SAMPLE_CONVERSATION_ID]) {
+      const restored = seedOrbitDemoConversation(conversation, orbitRevised);
+      if (restored) setChatState(prev => replaceOrbitConversationRecord(prev, restored));
     }
-    setSession(undefined);
-    setShowWorkflowLauncher(false);
+    view.change('chat');
     setActiveChatId(ORBIT_SAMPLE_CONVERSATION_ID);
   };
   function approve(node: SynodStepNode) {
@@ -938,13 +922,16 @@ export function SynodOrchestrator({
     if (!active || loading || subscriptionFailed || document.querySelector('dialog[open]')) return;
     const scope = shortcutScope(event.target);
     if (scope === 'terminal') return;
-    if (event.key === 'Escape' && sheet && !terminalOpen && scope === 'workspace') {
+    if (event.defaultPrevented) return;
+    if (ide && event.key === 'Escape' && sheet && !terminalOpen && scope === 'workspace') {
       event.preventDefault();
       closeSheet();
       return;
     }
     const command = workspaceShortcut(event, scope);
-    if (!command) return;
+    if (!command || command === 'search') return;
+    if ((!ide || (event.target instanceof Element && event.target.closest('.studio-chat'))) &&
+        command !== 'new-run' && command !== 'help') return;
     event.preventDefault();
     const focused =
       event.target instanceof Element ? event.target.closest<HTMLElement>('[data-step]')?.dataset.step : null;
@@ -952,9 +939,6 @@ export function SynodOrchestrator({
     switch (command) {
       case 'new-run':
         newTask();
-        break;
-      case 'search':
-        search();
         break;
       case 'help':
         help.current?.showModal();
@@ -995,11 +979,35 @@ export function SynodOrchestrator({
     mobileRail.current?.close();
     onTerminal();
   };
+  const linked = rows.filter(row => activeChatId && links[row.id] === activeChatId);
+  const reviewRows = rows.filter(row => ['REVIEW', 'RECOVERY', 'ACCEPT', 'VERIFY', 'DONE', 'BLOCKED'].includes(row.stage));
+  const hasFiles = !!session && ['REVIEW', 'RECOVERY'].includes(session.stage) && !!Object.keys(session.proposal).length;
+  function showWorkflows(onlyReviews = false) {
+    mobileRail.current?.close();
+    setReviewOnly(onlyReviews);
+    workflowList.current?.showModal();
+  }
+  function showFiles() {
+    mobileRail.current?.close();
+    view.change('ide');
+    requestAnimationFrame(() => {
+      const root = document.querySelector('.studio-ide .rc-workspace');
+      root?.querySelector<HTMLButtonElement>('[aria-label="Show file navigator"]')?.click();
+      requestAnimationFrame(() => root?.querySelector<HTMLInputElement>('.rc-search-input')?.focus());
+    });
+  }
+  function showRun(id: string) {
+    if (locked || loading) return;
+    mobileRail.current?.close();
+    view.change('ide');
+    if (id === task?.id) return;
+    setShowWorkflowLauncher(false);
+    void selectRun(id);
+  }
   const rail = (
     <aside className="task-rail grain" aria-label="Tasks">
-      <header className="rail-brand">
-        <SynodMark />
-        <strong>SYNOD</strong>
+      <header className="rail-brand" hidden={!narrow}>
+        <Wordmark />
         <ActionButton
           className="synod-icon-button"
           title="Hide sidebar"
@@ -1015,7 +1023,7 @@ export function SynodOrchestrator({
           <PanelLeft size={18} />
         </ActionButton>
       </header>
-      <ActionButton className="rail-item new-task" onClick={newTask} disabled={busy || loading || !!streamId}>
+      <ActionButton className="rail-item new-task" onClick={newTask}>
         <SquarePen size={17} />
         New chat<kbd>{modifierKey} N</kbd>
       </ActionButton>
@@ -1047,8 +1055,12 @@ export function SynodOrchestrator({
           aria-label="Search chats and tasks"
           onChange={(e) => setFilter(e.target.value)}
         />
-        {!filter && <kbd>{modifierKey} K</kbd>}
+
       </label>
+      <ActionButton className="rail-item" onClick={() => showWorkflows()}><Workflow size={17}/>Workflows</ActionButton>
+      <ActionButton className="rail-item" aria-current={ide && hasFiles || undefined}
+        onClick={() => showWorkflows(true)}><ListChecks size={17}/>Review Centre</ActionButton>
+      {hasFiles && <ActionButton className="rail-item" onClick={showFiles}><Files size={17}/>Files</ActionButton>}
       <nav aria-label="Conversations and tasks">
         {(() => {
           const failedConversations = filteredConversations.filter((conv) =>
@@ -1080,7 +1092,7 @@ export function SynodOrchestrator({
                   </div>
                   {failedConversations.map((conv) => {
                     const selectedConv =
-                      !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
+                      !ide && activeChatId === conv.id;
                     return (
                       <ActionButton
                         key={`att-chat-${conv.id}`}
@@ -1088,7 +1100,7 @@ export function SynodOrchestrator({
                         className="run-row"
                         onKeyDown={moveTaskFocus}
                         aria-current={selectedConv || undefined}
-                        disabled={busy || loading || !!streamId || !!chatState.deletingIds[conv.id]}
+                        disabled={!!chatState.deletingIds[conv.id]}
                         onClick={() => void selectConversation(conv.id)}
                         title={`${conv.title} — Failed`}
                       >
@@ -1104,7 +1116,7 @@ export function SynodOrchestrator({
                       type="button"
                       className="run-row"
                       onKeyDown={moveTaskFocus}
-                      aria-current={row.id === session?.id || undefined}
+                      aria-current={ide && row.id === session?.id || undefined}
                       disabled={busy || loading || !!streamId}
                       onClick={() => openBoss(row.id)}
                       title={`${row.goal} — ${row.stage}`}
@@ -1137,14 +1149,9 @@ export function SynodOrchestrator({
                         type="button"
                         className="run-row"
                         onKeyDown={moveTaskFocus}
-                        aria-current={item.id === task?.id || undefined}
+                        aria-current={ide && item.id === task?.id || undefined}
                         disabled={busy || !!streamId}
-                        onClick={() => {
-                          mobileRail.current?.close();
-                          setShowWorkflowLauncher(false);
-                          setActiveChatId(null);
-                          void selectRun(item.id);
-                        }}
+                        onClick={() => showRun(item.id)}
                         title={item.goal}
                       >
                         <i data-state={st} aria-hidden="true" />
@@ -1167,7 +1174,7 @@ export function SynodOrchestrator({
                     const failedConv = isConversationFailed(chatState, conv.id);
                     const deletingConv = !!chatState.deletingIds[conv.id];
                     const selectedConv =
-                      !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
+                      !ide && activeChatId === conv.id;
                     const isRowRenaming = sidebarRenameId === conv.id;
                     const formattedTime = new Date(conv.updatedAt).toLocaleTimeString([], {
                       hour: '2-digit',
@@ -1226,7 +1233,7 @@ export function SynodOrchestrator({
                           className="run-row"
                           onKeyDown={moveTaskFocus}
                           aria-current={selectedConv || undefined}
-                          disabled={busy || loading || !!streamId || deletingConv}
+                          disabled={deletingConv}
                           onClick={() => void selectConversation(conv.id)}
                           title={
                             conv.title +
@@ -1266,7 +1273,7 @@ export function SynodOrchestrator({
                             aria-label={`Delete ${conv.title}`}
                             title="Delete conversation"
                             disabled={deletingConv}
-                            onClick={() => void deleteConversation(conv.id)}
+                            onClick={() => void confirmDeletion(conv.id)}
                           >
                             <Trash2 size={13} />
                           </ActionButton>
@@ -1299,7 +1306,7 @@ export function SynodOrchestrator({
                   className="run-row"
                   onKeyDown={moveTaskFocus}
                   key={row.id}
-                  aria-current={row.id === session?.id || undefined}
+                  aria-current={ide && row.id === session?.id || undefined}
                   disabled={busy || loading || !!streamId}
                   onClick={() => openBoss(row.id)}
                   title={row.goal + ' · ' + row.stage}
@@ -1311,15 +1318,10 @@ export function SynodOrchestrator({
               ))}
               <RunList
                 runs={remainingRuns}
-                currentId={task?.id}
+                currentId={ide ? task?.id : undefined}
                 approvedCount={task?.steps.filter((s) => s.status.state === 'approved').length ?? 0}
                 disabled={busy || !!streamId}
-                onSelect={(id) => {
-                  mobileRail.current?.close();
-                  setShowWorkflowLauncher(false);
-                  setActiveChatId(null);
-                  void selectRun(id);
-                }}
+                onSelect={showRun}
               />
               {!filteredRuns.length && !bossRows.length ? (
                 <p>
@@ -1410,7 +1412,7 @@ export function SynodOrchestrator({
       step={selected}
       eligible={eligible}
       fix={useFix}
-      onNew={newTask}
+      onNew={() => openWorkflowLauncher()}
       actions={actions}
       value={task ? (messages[messageKey] ?? '') : goal}
       onValue={(value) => {
@@ -1426,9 +1428,12 @@ export function SynodOrchestrator({
       }}
     />
   );
-  const showRail = narrow || !sidebar;
+  const disableWorkflows = locked || loading;
   return (
-    <div className="workbench">
+    <>
+      <WorkspaceShell view={view} active={active} compact={narrow || !sidebar}
+        toggleRail={() => narrow ? mobileRail.current?.showModal() : toggleRail(!sidebar)}
+        navigation={<>
       {narrow ? (
         <dialog className="rail-overlay" closedby="any" aria-label="Task sidebar" ref={mobileRail}>
           {rail}
@@ -1438,96 +1443,19 @@ export function SynodOrchestrator({
           {rail}
         </div>
       )}
-      <main className="workspace-center max-w-full">
-        <header className="window-bar grain">
-          {showRail && (
-            <ActionButton
-              className="synod-icon-button open-sidebar"
-              aria-label="Show sidebar"
-              onClick={() => {
-                if (narrow) mobileRail.current?.showModal();
-                else {
-                  toggleRail(true);
-                  requestAnimationFrame(() =>
-                    document.querySelector<HTMLElement>('.rail-brand button')?.focus(),
-                  );
-                }
-              }}
-            >
-              <PanelLeft size={19} />
-            </ActionButton>
-          )}
-          {task ? (
-            <span className="window-title truncated" title={task.goal}>
-              {task.goal}
-            </span>
-          ) : (
-            showRail && <strong className="brand-word">SYNOD</strong>
-          )}
-          <ActionButton
-            className="repo-chip"
-            aria-label={
-              repo
-                ? folderName(repo) + (task || session ? ', current folder' : ', choose workspace')
-                : 'Choose workspace'
-            }
-            disabled={!!session}
-            onClick={chooseFolder}
-            title={repo || 'Choose folder'}
-          >
-            <Folder size={16} />
-            <span className="truncated">{repo ? folderName(repo) : 'Workspace'}</span>
-            <ChevronDown size={13} />
-          </ActionButton>
-          <div className="view-tools">
-            {!task ? (
-              <span className="boss-mode">
-                <Blocks size={15} />{' '}
-                {inBoss || showWorkflowLauncher ? (
-                  <>
-                    Workflow
-                    {inBoss && (
-                      <span className="truncated">{bossName(session?.brief.models ?? interviewModels)}</span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    Synod
-                    <span className="truncated">
-                      {providerStatus.available ? providerStatus.model : 'Setup needed'}
-                    </span>
-                  </>
-                )}
-              </span>
-            ) : (
-              <>
-                <div role="group" className="segmented" aria-label="Task view">
-                  <ActionButton aria-pressed={!graph} onClick={() => showGraph(false)}>
-                    <ListTree size={15} />
-                    Flow
-                  </ActionButton>
-                  <ActionButton aria-pressed={graph} onClick={() => showGraph(true)}>
-                    <GitFork size={15} />
-                    Graph
-                  </ActionButton>
-                </div>
-                <div role="group" className="segmented" aria-label="Detail level">
-                  <ActionButton
-                    aria-pressed={!dev}
-                    onClick={() => {
-                      setDev(false);
-                      setAutoMode(false);
-                    }}
-                  >
-                    Simple
-                  </ActionButton>
-                  <ActionButton aria-pressed={dev} onClick={() => setDev(true)}>
-                    Dev
-                  </ActionButton>
-                </div>
-              </>
-            )}
-          </div>
+        </>}
+        newChat={newTask} search={search} settings={onSettings} settingsDisabled={!settingsReady}
+        repo={visibleRepo} chooseFolder={() => chooseFolder(ide)}
+        workflows={() => showWorkflows()} review={() => showWorkflows(true)} files={hasFiles ? showFiles : undefined}
+        status={<>
+          {preview ? 'Demo · Simulated' : 'Desktop'}
+          {!ide && (busy || streamId) && <ActionButton className="text-action" onClick={() => view.change('ide')}>
+            Workflow running
+          </ActionButton>}
+        </>}
+        streaming={activeChatStreaming}
+        stop={() => { if (activeChatId) void conversation?.stop(activeChatId).catch(err => setError(String(err))); }}
+        controls={windowControls} tools={<>
           {terminal && (
             <ActionButton
               className="synod-icon-button top-terminal"
@@ -1539,8 +1467,17 @@ export function SynodOrchestrator({
               <TerminalSquare size={18} />
             </ActionButton>
           )}
-          {windowControls}
-        </header>
+        </>}
+        commands={[
+          { label: 'Start workflow', run: () => openWorkflowLauncher(), disabled: disableWorkflows },
+          { label: 'Workflows', run: () => showWorkflows() },
+          { label: 'Choose workspace', run: () => chooseFolder(ide) },
+          { label: 'Keyboard shortcuts', run: () => help.current?.showModal() },
+          ...chatState.summaries.map(c => ({ label: c.title, detail: 'Chat', run: () => void selectConversation(c.id) })),
+          ...rows.map(r => ({ label: r.goal, detail: r.stage, run: () => openBoss(r.id), disabled: disableWorkflows })),
+          ...runs.map(r => ({ label: r.goal, detail: 'Run', run: () => showRun(r.id), disabled: disableWorkflows })),
+        ]}
+        notice={<>
         {error && (
           <div className="synod-error-banner" role="alert">
             <span>{error}</span>
@@ -1553,90 +1490,8 @@ export function SynodOrchestrator({
             </ActionButton>
           </div>
         )}
-        {exchange ? (
-          <InterviewExchange
-            name={bossName(interviewModels)}
-            prompt={exchange}
-            send={askBoss}
-            busy={busy}
-            back={() =>
-              changeView(() => {
-                setExchange('');
-                setError('');
-              }, true)
-            }
-          />
-        ) : inBoss ? (
-          <BossPanel
-            key={session?.id || 'brief'}
-            api={boss}
-            preview={preview}
-            questions={questions}
-            goal={goal.trim()}
-            repo={repo}
-            models={interviewModels}
-            session={session}
-            choose={chooseFolder}
-            update={(s) => {
-              setSession(s);
-              void refreshBoss();
-            }}
-            busy={busy}
-            setBusy={setBusy}
-            back={() => {
-              if (session) newTask();
-              else changeView(() => setQuestions([]), true);
-            }}
-            onOrbitRevise={preview ? reviseOrbitSample : undefined}
-            onOrbitSimulateRecovery={preview ? simulateOrbitRecovery : undefined}
-            onOrbitReset={preview ? resetOrbitSample : undefined}
-            onOrbitBackToChat={preview ? backToOrbitConversation : undefined}
-          />
-        ) : !task && showWorkflowLauncher ? (
-          <div className="home grain">
-            {contours}
-            <section className="home-center">
-              <ActionButton
-                type="button"
-                className="synod-button workflow-back-btn"
-                onClick={() => setShowWorkflowLauncher(false)}
-              >
-                <ArrowLeft size={15} />
-                Back to chat
-              </ActionButton>
-              <SynodMark />
-              <h1>{greeting || 'Start a staged workflow'}</h1>
-              {run && <p className="flow-note">This task has no steps. Start a new one below.</p>}
-              {composer}
-              {busy ? (
-                <ActionButton className="synod-button dialog-done" onClick={() => void boss.stop()}>
-                  Stop interview
-                </ActionButton>
-              ) : (
-                <div className="starters">
-                  {starters.map(({ Icon, label, text }) => (
-                    <ActionButton
-                      key={label}
-                      disabled={busy}
-                      onClick={() => {
-                        setGoal(goal ? goal + '\n' + text : text);
-                        input.current?.focus();
-                      }}
-                    >
-                      <Icon size={16} />
-                      {label}
-                    </ActionButton>
-                  ))}
-                </div>
-              )}
-            </section>
-            <span className="preview-note">
-              {preview
-                ? 'Browser preview · Staged workflows are simulated'
-                : 'Synod asks before planning or editing files.'}
-            </span>
-          </div>
-        ) : !task ? (
+        </>}
+        chat={
           <ChatWorkspace
             conversation={activeConversation}
             draft={chatDrafts[activeChatKey] ?? ''}
@@ -1645,8 +1500,10 @@ export function SynodOrchestrator({
             }
             inputRef={chatInputRef}
             preview={preview}
-            repoPath={repo}
-            onChooseFolder={chooseFolder}
+            repoPath={chatRepo}
+            onChooseFolder={() => chooseFolder(false)}
+            workflowDisabled={locked || loading}
+            results={linked.map(row => ({ id: row.id, title: row.goal, stage: row.stage, open: () => openBoss(row.id) }))}
             providerStatus={providerStatus}
             onSaveChatModel={async (model) => {
               if (onSaveChatModel) {
@@ -1695,7 +1552,7 @@ export function SynodOrchestrator({
               }
             }}
             onRename={renameConversation}
-            onDelete={deleteConversation}
+            onDelete={confirmDeletion}
             onDismissError={() => {
               if (activeChatId) {
                 setChatState((prev) =>
@@ -1716,6 +1573,135 @@ export function SynodOrchestrator({
                 : undefined
             }
           />
+        }>
+        {task && <div className="studio-taskbar">
+          <span className="truncated" title={task.goal}>{task.goal}</span>
+                <div role="group" className="segmented" aria-label="Task view">
+                  <ActionButton aria-pressed={!graph} onClick={() => showGraph(false)}>
+                    <ListTree size={15} />
+                    Flow
+                  </ActionButton>
+                  <ActionButton aria-pressed={graph} onClick={() => showGraph(true)}>
+                    <GitFork size={15} />
+                    Graph
+                  </ActionButton>
+                </div>
+                <div role="group" className="segmented" aria-label="Detail level">
+                  <ActionButton
+                    aria-pressed={!dev}
+                    onClick={() => {
+                      setDev(false);
+                      setAutoMode(false);
+                    }}
+                  >
+                    Simple
+                  </ActionButton>
+                  <ActionButton aria-pressed={dev} onClick={() => setDev(true)}>
+                    Dev
+                  </ActionButton>
+                </div>
+        </div>}
+        {exchange ? (
+          <InterviewExchange
+            name={bossName(interviewModels)}
+            prompt={exchange}
+            send={askBoss}
+            busy={busy}
+            back={() =>
+              changeView(() => {
+                setExchange('');
+                setError('');
+              }, true)
+            }
+          />
+        ) : inBoss ? (
+          <BossPanel
+            key={session?.id || 'brief'}
+            api={boss}
+            preview={preview}
+            questions={questions}
+            goal={goal.trim()}
+            repo={repo}
+            models={interviewModels}
+            session={session}
+            choose={() => chooseFolder()}
+            update={(s) => {
+              const origin = workflowOrigin.current;
+              if (!session && origin) {
+                setLinks(previous => ({ ...previous, [s.id]: origin }));
+                workflowOrigin.current = null;
+              }
+              setSession(s);
+              void refreshBoss();
+            }}
+            busy={busy}
+            setBusy={setBusy}
+            back={() => {
+              if (session) view.change('chat');
+              else changeView(() => setQuestions([]), true);
+            }}
+            onOrbitRevise={preview ? reviseOrbitSample : undefined}
+            onOrbitSimulateRecovery={preview ? simulateOrbitRecovery : undefined}
+            onOrbitReset={preview ? resetOrbitSample : undefined}
+            onOrbitBackToChat={preview ? backToOrbitConversation : undefined}
+          />
+        ) : !task && showWorkflowLauncher ? (
+          <div className="home grain">
+            <section className="home-center">
+              <ActionButton
+                type="button"
+                className="synod-button workflow-back-btn"
+                onClick={() => view.change('chat')}
+              >
+                <ArrowLeft size={15} />
+                Back to chat
+              </ActionButton>
+              <SynodMark />
+              <h1>{greeting || 'Start a staged workflow'}</h1>
+              {run && <p className="flow-note">This task has no steps. Start a new one below.</p>}
+              {composer}
+              {busy ? (
+                <ActionButton className="synod-button dialog-done" onClick={() => void boss.stop()}>
+                  Stop interview
+                </ActionButton>
+              ) : (
+                <div className="starters">
+                  {starters.map(({ Icon, label, text }) => (
+                    <ActionButton
+                      key={label}
+                      disabled={busy}
+                      onClick={() => {
+                        setGoal(goal ? goal + '\n' + text : text);
+                        input.current?.focus();
+                      }}
+                    >
+                      <Icon size={16} />
+                      {label}
+                    </ActionButton>
+                  ))}
+                </div>
+              )}
+            </section>
+            <span className="preview-note">
+              {preview
+                ? 'Browser preview · Staged workflows are simulated'
+                : 'Synod asks before planning or editing files.'}
+            </span>
+          </div>
+        ) : !task ? (
+          <section className="studio-start">
+            <CodeXml size={28}/>
+            <h1>Review workspace</h1>
+            <p>Choose a workflow to inspect proposed files, verification and recovery.</p>
+            <div>
+              <ActionButton className="synod-button synod-primary" onClick={() => showWorkflows()}>Open workflow</ActionButton>
+              <ActionButton className="synod-button" disabled={locked || loading} onClick={() => openWorkflowLauncher()}>Start workflow</ActionButton>
+            </div>
+            {preview && <ActionButton className="text-action" disabled={locked || loading} onClick={() => {
+              exploreOrbitSample();
+              openOrbitReviewCentre();
+            }}>Explore Orbit review · Simulated</ActionButton>}
+          </section>
         ) : (
           <div className="workspace-body" data-sheet={sheet}>
             <div className="reader" inert={narrow && sheet}>
@@ -1801,7 +1787,36 @@ export function SynodOrchestrator({
             </div>
           )}
         </div>
-      </main>
+      </WorkspaceShell>
+      <dialog className="synod-dialog" closedby="any" ref={deleteDialog} aria-label="Delete conversation">
+        <form method="dialog">
+          <div className="dialog-heading"><h2>Delete conversation?</h2></div>
+          <p>This removes the messages and stops any active reply. This cannot be undone.</p>
+          <div className="boss-actions">
+            <ActionButton className="synod-button" autoFocus>Cancel</ActionButton>
+            <ActionButton className="synod-button delete-action" onClick={() => void deleteConversation(deleteTarget)}>Delete</ActionButton>
+          </div>
+        </form>
+      </dialog>
+      <dialog className="synod-dialog workflow-list" closedby="any" ref={workflowList} aria-label={reviewOnly ? 'Review Centre' : 'Workflows'}>
+        <header className="dialog-heading">
+          <h2>{reviewOnly ? 'Review Centre' : 'Workflows'}</h2>
+          <ActionButton className="synod-icon-button" aria-label="Close list" onClick={() => workflowList.current?.close()}><X size={16}/></ActionButton>
+        </header>
+        {disableWorkflows && <p>{loading ? 'Loading workflows…' : 'Wait for the current operation to finish before opening another workflow.'}</p>}
+        {(reviewOnly ? reviewRows : rows).map(row => (
+          <ActionButton key={row.id} className="run-row" title={row.goal} disabled={disableWorkflows}
+            onClick={() => { workflowList.current?.close(); openBoss(row.id); }}>
+            <span className="truncated">{row.goal}</span><small>{row.stage.toLowerCase()}</small>
+          </ActionButton>
+        ))}
+        {!reviewOnly && <RunList runs={runs} currentId={task?.id} approvedCount={task?.steps.filter(s => s.status.state === 'approved').length ?? 0}
+          disabled={disableWorkflows} onSelect={id => { workflowList.current?.close(); showRun(id); }}/>}
+        {reviewOnly && !reviewRows.length && <p>No reviews yet. Proposals appear here after the build stage.</p>}
+        <ActionButton className="synod-button" disabled={disableWorkflows} onClick={() => {
+          workflowList.current?.close(); openWorkflowLauncher();
+        }}>Start workflow</ActionButton>
+      </dialog>
       <dialog className="synod-dialog" closedby="any" ref={folderDialog} aria-label="Workspace folder">
         <div className="dialog-heading">
           <h2>Workspace folder</h2>
@@ -1816,17 +1831,17 @@ export function SynodOrchestrator({
         <form
           method="dialog"
           onSubmit={() => {
-            if (!task) setDraft((previous) => ({ ...previous, defaultRepoPath: folder.trim() }));
+            if (!lockedFolder) setDraft((previous) => ({ ...previous, defaultRepoPath: folder.trim() }));
           }}
         >
           <InputField
             aria-label="Folder path"
             placeholder="~/my-project"
             value={folder}
-            readOnly={!!task}
+            readOnly={lockedFolder}
             onChange={(e) => setFolder(e.target.value)}
           />
-          <ActionButton className="synod-button dialog-done">{task ? 'Done' : 'Use folder'}</ActionButton>
+          <ActionButton className="synod-button dialog-done">{lockedFolder ? 'Done' : 'Use folder'}</ActionButton>
         </form>
       </dialog>
       <dialog className="synod-dialog" closedby="any" ref={undoDialog} aria-label="Undo changes">
@@ -1887,7 +1902,8 @@ export function SynodOrchestrator({
         </div>
         {[
           ['New chat', modifierKey + ' N'],
-          ['Search chats & tasks', modifierKey + ' K'],
+          ['Command palette', modifierKey + ' K'],
+          ['Switch Chat / IDE', 'Alt Shift M'],
           ...(terminal ? [['Terminal', modifierKey + ' `']] : []),
           ['Run ready steps', modifierKey + ' R'],
           ['Select graph step', 'Arrow keys'],
@@ -1902,6 +1918,6 @@ export function SynodOrchestrator({
           </div>
         ))}
       </dialog>
-    </div>
+    </>
   );
 }

@@ -376,7 +376,10 @@ export function BossPanel({
               <span className="boss-review-stage-crumb" aria-label="Workflow phase">
                 {phases[index]} · Stage {index + 1} of {phases.length}
               </span>
-              {preview && <span className="boss-review-preview-tag">Demo preview</span>}
+              {orbitBar ? <details className="boss-review-context sample-options">
+                <summary>Simulated sample</summary>
+                <div className="boss-review-context-body">{orbitBar}</div>
+              </details> : preview && <span className="boss-review-preview-tag">Demo preview</span>}
               <details className="boss-review-context" key={'context' + s.stage}>
                 <summary>Brief &amp; permissions</summary>
                 <div className="boss-review-context-body">
@@ -399,7 +402,6 @@ export function BossPanel({
                 </div>
               </details>
             </div>
-            {orbitBar}
           </>
         ) : (
           <>
@@ -421,7 +423,9 @@ export function BossPanel({
             )}
           </>
         )}
-        {s?.restored && <p role="status">Previous AGENTS.md restored.</p>}
+        {s?.restored && <p role="status">{isOrbitDemo
+          ? 'Simulated restore complete. External edits were kept.'
+          : 'Previous AGENTS.md restored.'}</p>}
         {!brief ? (
           <form
             onSubmit={(e) => {
@@ -700,7 +704,7 @@ export function BossPanel({
                     </>
                   ) : (
                     <ActionButton className="synod-button" onClick={back}>
-                      New task
+                      Back to chat
                     </ActionButton>
                   )}
                 </div>

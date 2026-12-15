@@ -25,7 +25,8 @@
   scrollbar-gutter: stable both-edges;
 }
 .boss-scroll.boss-scroll-review {
-  padding: 10px clamp(16px, 3%, 40px) 20px;
+  padding: 0 12px 20px;
+  scrollbar-gutter: auto;
 }
 .boss-panel {
   width: min(100%, 700px);
@@ -37,7 +38,7 @@
 }
 .boss-panel:has(.rc-workspace),
 .boss-panel.boss-panel-review {
-  width: min(100%, 1240px);
+  width: 100%;
 }
 .boss-review-bar {
   position: relative;
@@ -288,9 +289,7 @@
   .boss-review-stage-crumb {
     display: none;
   }
-  .boss-actions.boss-actions-review {
-    position: static;
-  }
+
 }
 @container layout (max-width:460px) {
   .window-bar:has(.boss-mode) .brand-word {
@@ -436,8 +435,7 @@
   background: var(--synod-surface);
 }
 .review-lines [data-tone='remove'] span {
-  text-decoration: line-through;
-  text-decoration-thickness: 1px;
+  color: var(--synod-err);
 }
 .review-lines [data-tone='add'] {
   background: var(--synod-surface-hover);
@@ -523,4 +521,31 @@
 .boss-panel .boss-action-hint strong {
   color: var(--synod-text);
   font-weight: 600;
+}
+
+.boss-panel-review .boss-review-bar { min-height: 40px; margin: 0; padding-inline: 4px; }
+.boss-panel-review .orbit-review-strip { border: none; border-radius: 0; padding: 4px 8px; margin-bottom: 4px; }
+.boss-panel-review .orbit-review-strip .synod-button { background: transparent; border-color: transparent; }
+.boss-panel-review .orbit-review-strip .synod-button:hover { background: var(--synod-active); }
+.boss-panel-review .boss-actions .synod-primary { border-radius: 7px; }
+@container layout (max-width: 900px) {
+  .boss-panel-review .orbit-review-strip-actions { gap: 4px; }
+  .boss-panel-review .orbit-review-strip-actions .synod-button { padding-inline: 6px; }
+  .boss-panel-review .boss-review-stage-crumb { display: none; }
+}
+@container layout (max-width: 540px) {
+  .boss-panel-review .boss-review-goal { flex-basis: 100%; }
+  .boss-panel-review .boss-actions { flex-wrap: wrap; }
+  .boss-panel-review .boss-actions button { padding-inline: 8px; font-size: 12px; }
+  .boss-panel-review .orbit-review-strip-actions button { white-space: normal; }
+}
+
+.boss-panel-review .boss-review-context-body { max-width: calc(100cqw - 32px); }
+.boss-panel-review .sample-options .orbit-review-strip { flex-direction: column; align-items: start; }
+.boss-panel-review .sample-options .boss-review-preview-tag { display: none; }
+.boss-panel-review .sample-options .synod-button { border-color: var(--synod-border-strong); }
+.boss-panel-review .boss-actions.boss-actions-review { margin-top: 4px; }
+@container layout (max-width: 650px) {
+  .boss-panel-review .boss-review-context-body { top: 100%; }
+  .boss-panel-review .boss-actions.boss-actions-review { position: sticky; padding-block: 8px; }
 }

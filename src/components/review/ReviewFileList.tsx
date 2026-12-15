@@ -16,7 +16,7 @@ type Props = {
   filter: ReviewFilter;
   collapsed: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
-  onSelect: (path: string) => void;
+  onSelect: (path: string, keyboardStep?: boolean) => void;
   onToggleReviewed: (file: ReviewFileEntry) => void;
   onQueryChange: (value: string) => void;
   onFilterChange: (filter: ReviewFilter) => void;
@@ -123,11 +123,9 @@ export function ReviewFileList({
           )}
         </div>
 
-        <div className="rc-filter-tabs" role="tablist" aria-label="Filter by review status">
+        <div className="rc-filter-tabs" role="group" aria-label="Filter by review status">
           <button
             type="button"
-            role="tab"
-            aria-selected={filter === 'all'}
             aria-pressed={filter === 'all'}
             onClick={() => onFilterChange('all')}
           >
@@ -135,8 +133,6 @@ export function ReviewFileList({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={filter === 'unreviewed'}
             aria-pressed={filter === 'unreviewed'}
             onClick={() => onFilterChange('unreviewed')}
           >
@@ -150,15 +146,15 @@ export function ReviewFileList({
         role="listbox"
         aria-label="Changed files"
         onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            const next = stepFileSelection(visibleFiles, selectedPath, 1);
-            if (next) onSelect(next);
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            const prev = stepFileSelection(visibleFiles, selectedPath, -1);
-            if (prev) onSelect(prev);
-          }
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+          e.preventDefault();
+          const next = e.key === 'Home' ? visibleFiles[0]?.path :
+            e.key === 'End' ? visibleFiles.at(-1)?.path :
+              stepFileSelection(visibleFiles, selectedPath, e.key === 'ArrowDown' ? 1 : -1);
+          if (!next) return;
+          onSelect(next, true);
+          const list = e.currentTarget;
+          requestAnimationFrame(() => list.querySelector<HTMLButtonElement>('.rc-file-select[aria-selected=true]')?.focus());
         }}
       >
         {visibleFiles.length === 0 ? (
@@ -202,6 +198,7 @@ export function ReviewFileList({
                       <button
                         type="button"
                         role="option"
+                        tabIndex={selected ? 0 : -1}
                         aria-selected={selected}
                         className="rc-file-select"
                         title={file.path}

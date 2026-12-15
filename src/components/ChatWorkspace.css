@@ -94,7 +94,7 @@
 
 .chat-column,
 .chat-composer-wrap {
-  width: min(760px, 100% - 32px);
+  width: min(var(--synod-column), 100% - 32px);
   margin-inline: auto;
 }
 
@@ -109,7 +109,7 @@
 }
 
 .chat-empty-center {
-  width: min(720px, 100%);
+  width: min(768px, 100%);
   margin-block: auto;
   display: flex;
   flex-direction: column;
@@ -119,15 +119,15 @@
 }
 
 .chat-empty-center > .synod-mark {
-  width: 48px;
-  height: 48px;
+  width: 36px;
+  height: 36px;
   stroke-width: 1.35;
 }
 
 .chat-empty-center h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(1.75rem, 4.2cqw, 2.35rem);
+  font-size: clamp(22px, 4cqw, 30px);
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.15;
@@ -181,7 +181,7 @@
   flex-direction: column;
   gap: 10px;
   margin-top: 18px;
-  max-width: 68ch;
+  max-width: 100%;
 }
 
 .orbit-disclosure {
@@ -325,7 +325,7 @@
 .composer.chat-composer {
   width: 100%;
   border-radius: 14px;
-  padding: 12px 14px 10px;
+  padding: 16px 16px 12px;
   background: var(--synod-surface);
   border: 1px solid var(--synod-border-strong);
 }
@@ -400,26 +400,26 @@
   height: 34px;
   min-height: 34px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 50%;
 }
 
 .chat-shell .send-task:enabled {
-  background: var(--synod-accent);
-  color: var(--synod-ink);
+  background: var(--synod-red);
+  color: white;
   border-color: transparent;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .chat-shell .send-task:enabled:hover {
-    background: #CEFC86;
+    background: #FA5947;
   }
 }
 
 .chat-shell .send-task:disabled {
-  background: var(--synod-surface-hover);
-  color: var(--synod-text-muted);
-  border: 1px solid var(--synod-border);
-  opacity: 0.7;
+  background: var(--synod-red);
+  color: white;
+  border: none;
+  opacity: .58;
 }
 
 .chat-shell .stop-task {
@@ -595,7 +595,7 @@
 
 .chat-status-badge[data-status='streaming'] {
   color: var(--synod-accent);
-  border-color: rgba(193, 250, 107, 0.32);
+  border-color: var(--synod-border-strong);
 }
 
 .chat-status-badge[data-status='stopped'] {
@@ -610,7 +610,7 @@
 
 .chat-assistant-body {
   width: 100%;
-  max-width: 68ch;
+  max-width: 100%;
   min-width: 0;
   font-size: 1rem;
   line-height: 1.65;
@@ -693,7 +693,7 @@
   margin: 14px 0;
   border-radius: 10px;
   border: 1px solid var(--synod-border);
-  background: #121316;
+  background: var(--synod-surface);
   overflow: hidden;
 }
 
@@ -780,7 +780,7 @@
 .chat-table th {
   font-weight: 600;
   color: var(--synod-text);
-  background: #131518;
+  background: var(--synod-surface);
 }
 
 .chat-table td {
@@ -895,7 +895,7 @@
     padding: 0 9px;
   }
   .chat-assistant-body {
-    font-size: 0.9375rem;
+    font-size: 1rem;
   }
 }
 
@@ -904,4 +904,30 @@
   .chat-workflow-btn {
     transition: none !important;
   }
+}
+
+.chat-assistant-meta .synod-mark { width: 20px; height: 20px; color: var(--synod-text); }
+.chat-shell .composer-chip { background: transparent; border-color: transparent; max-width: 28%; }
+.chat-shell .composer-chip:not(.folder-choice) { order: -1; color: var(--synod-text); }
+.chat-shell .composer-chip svg { flex: none; }
+.chat-shell .chat-workflow-btn { margin-left: auto; }
+.chat-shell .chat-workflow-btn + :is(.send-task,.stop-task) { margin-left: 4px; }
+.chat-shell .chat-composer-wrap { max-height: 60dvh; }
+.chat-composer-wrap .chat-provider-card, .chat-composer-wrap .chat-error-bar { overflow: auto; }
+.chat-result { font-size: 13px; padding-block: 12px; border-top: 1px solid var(--synod-border); }
+.chat-result span { flex: 1 1 160px; }
+.chat-result small { color: var(--synod-text-secondary); text-transform: capitalize; }
+@container chat (max-width: 580px) {
+  .chat-shell .composer-chip { max-width: 42%; padding-inline: 4px; }
+  .chat-shell .composer-chip.folder-choice { max-width: 32px; }
+  .chat-shell .composer-chip.folder-choice :is(span,svg:last-child) { display: none; }
+  .chat-shell .chat-workflow-btn { font-size: 12px; padding: 0 6px; }
+  .chat-shell .chat-workflow-btn svg { display: none; }
+  .composer.chat-composer { padding: 12px 8px 8px; }
+  .chat-shell .chat-header-title-wrap { flex: 1 1 100px; }
+  .chat-header-title-wrap .chat-pill { display: none; }
+  .composer.chat-composer .composer-line { gap: 4px; }
+  .chat-shell .chat-workflow-btn + :is(.send-task,.stop-task) { margin-left: 0; }
+  .chat-empty-subtitle { max-width: 28ch; }
+  .chat-provider-form input { flex-basis: 100%; }
 }

@@ -91,6 +91,13 @@ export function ReviewHeader({ session, stageInfo, totals, reviewedCount }: Prop
         </div>
 
         <div className="rc-header-actions">
+          {stageInfo.isReviewing && (session.report || session.recovery || session.changed.length > 0) && (
+            <button type="button" onClick={event => {
+              const evidence = event.currentTarget.closest('.rc-root')?.querySelector<HTMLElement>('.rc-evidence-stack');
+              evidence?.focus({ preventScroll: true });
+              evidence?.scrollIntoView({ block: 'start' });
+            }}>{session.recovery ? 'Recovery' : 'Evidence'}</button>
+          )}
           {stageInfo.isReviewing && (
             <details className="rc-header-details">
               <summary>Details</summary>
@@ -170,17 +177,9 @@ export function ReviewHeader({ session, stageInfo, totals, reviewedCount }: Prop
         </div>
       )}
 
-      {stageInfo.isReviewing && editsCount > 0 && session.summary && (
-        <div className="rc-summary-compact" title={session.summary}>
-          {session.summary}
-        </div>
-      )}
-
       {stageInfo.isReviewing && editsCount > 0 && totals.omittedCount > 0 && (
         <div className="rc-coverage-warning" role="note">
-          Incomplete coverage · {totals.omittedCount}{' '}
-          {totals.omittedCount === 1 ? 'file has' : 'files have'} missing base content or an omitted
-          large diff.
+          Incomplete coverage · {totals.omittedCount} {totals.omittedCount === 1 ? 'diff unavailable' : 'diffs unavailable'}
         </div>
       )}
 
