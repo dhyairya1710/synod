@@ -1,4 +1,4 @@
-# Logs
+# Logs & temporary outputs
 logs
 *.log
 npm-debug.log*
@@ -6,22 +6,63 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
+*.tmp
+*.temp
 
+# Dependencies & caches
 node_modules
+.vite
+.eslintcache
+.tsbuildinfo
+*.tsbuildinfo
+
+# Build outputs
 dist
 dist-ssr
-*.local
+dist-electron
+engine/target
 
-# Editor directories and files
+# Test & coverage artifacts
+coverage
+playwright-report
+test-results
+
+# Local runtime databases & state (never track user DBs or credentials)
+.synod/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+
+# Unnecessary local binaries & native artifacts
+*.exe
+*.dll
+*.node
+*.pdb
+
+# Local agent configs & machine-specific files
+*.local
+.claude/
+.codex/
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
-
-.claude/
-dist-electron/
+scratch/
