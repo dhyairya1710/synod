@@ -1,6 +1,6 @@
 # Local web runtime v1
 
-Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. Phase 04C adds [authenticated native conversations](conversation-http-v1.md) through the server-owned helper. React chat integration is pending. File, terminal and workflow operations remain unavailable.
+Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. Phase 04C adds [authenticated native conversations](conversation-http-v1.md) through the server-owned helper. Phase 04D connects the browser composer and native history. File, terminal and workflow operations remain unavailable.
 
 ## Launch and lifecycle
 
@@ -33,6 +33,7 @@ Success returns JSON `{"version":1,"token":"<bearer>"}`. The independent 256-bit
 | `GET /api/v1/session` | `{"version":1,"authenticated":true}` |
 | `GET /api/v1/capabilities` | Version 1, boolean `embeddedFrontend`, true values for `conversation` and `streaming`, a `provider` object, and false values for `workflows`, `terminal`, `fileModification` and `workspaceInspection` |
 | `/api/v1/conversations` and children | [Conversation CRUD, SSE submission and stop](conversation-http-v1.md#request-and-response-shapes) |
+| GET and PUT `/api/v1/preferences/chat-model` | [Non-secret model selection](conversation-http-v1.md#model-preference) across listener ports |
 
 HEAD on a GET endpoint uses the same authorization. Unknown API paths require authentication too. The API never falls back to index HTML. Query strings are rejected. The bootstrap and metadata endpoints remain bodyless. All conversation mutations require the exact Origin and bearer.
 
@@ -84,7 +85,7 @@ For isolated builds set `SYNOD_WEB_DIST` to the absolute path of the trusted bro
 
 ## Browser adapter
 
-The synchronous bootstrap script installs a frozen `window.synodWeb` object. Every read awaits the same single-use exchange. The helper validates the exchange version and bearer format before issuing any metadata request. The [adapter](../../src/runtime/webRuntime.ts) calls `read('health')`, `read('session')` and `read('capabilities')`. Each returns a promise with untrusted data. Only validated replies produce a connected view. The browser can report health and authenticated session status. The React connection page still has no chat composer or project access. The authenticated helper exposes [conversation methods](conversation-http-v1.md#browser-integration) for a future adapter.
+The synchronous bootstrap script installs a frozen `window.synodWeb` object. Every read awaits the same single-use exchange. The helper validates the exchange version and bearer format before issuing any metadata request. The [adapter](../../src/runtime/webRuntime.ts) calls `read('health')`, `read('session')` and `read('capabilities')`. Each returns a promise with untrusted data. Only validated replies produce a connected view. Complete [conversation methods](conversation-http-v1.md#browser-integration) and provider metadata enable the [React chat workspace](frontend-runtime-v1.md#browser-conversations). A metadata-only server retains the connection view.
 
 The helper limits metadata requests and ordinary operations to eight seconds. A streaming send allows 150 seconds. Conversation HTTP failures expose a structured public code. A 401 or 403 maps to `authentication`, an interrupted exchange to `bootstrap`, invalid data to `malformed`, an incompatible version to `version` and an interrupted metadata read to `disconnected`. Only the last case offers connection retry. It keeps the original helper, rechecks all three endpoints and never repeats the POST. A restarted process requires the new launch link. A standalone page with no helper never probes local ports or selects demo automatically.
 

@@ -1,7 +1,14 @@
+import {
+  modelPreferences, readProviderInfo, supportsChat, webConversation,
+  type ConversationTransport, type ModelTransport, type ProviderInfo,
+} from './webConversation';
+
 type Endpoint = 'health' | 'session' | 'capabilities';
 
 export interface WebTransport {
   read(name: Endpoint): Promise<unknown>;
+  readonly conversations?: ConversationTransport;
+  readonly chatModel?: ModelTransport;
 }
 
 declare global {
@@ -16,10 +23,16 @@ const flags = [
 ] as const;
 
 export type WebCapabilities = Readonly<Record<typeof flags[number], boolean>>;
+export interface WebChat {
+  api: ReturnType<typeof webConversation>;
+  preferences: ReturnType<typeof modelPreferences>;
+  provider: ProviderInfo;
+  inspect(): Promise<ProviderInfo>;
+}
 export type WebStatus =
-  | { state: 'initializing' }
-  | { state: 'connected'; capabilities: WebCapabilities }
-  | { state: 'disconnected' }
+  | { state: 'initializing'; chat?: WebChat }
+  | { state: 'connected'; capabilities: WebCapabilities; chat?: WebChat }
+  | { state: 'disconnected'; chat?: WebChat }
   | { state: 'error'; reason: 'authentication' | 'bootstrap' | 'version' | 'malformed' | 'transport' };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -69,7 +82,7 @@ async function check(transport: WebTransport, previous: WebStatus, current: () =
   try {
     const health = await read(transport, 'health');
     if (health.status !== 'ok') return { state: 'error', reason: 'malformed' };
-    // Every health read is authenticated. Capabilities are fixed for this server lifetime.
+    // Every health read is authenticated. The chat adapter survives a transient outage.
     if (previous.state === 'connected' || !current()) return previous;
     const session = await read(transport, 'session');
     if (!current()) return previous;
@@ -82,7 +95,18 @@ async function check(transport: WebTransport, previous: WebStatus, current: () =
       if (typeof value !== 'boolean') return { state: 'error', reason: 'malformed' };
       capabilities[flag] = value;
     }
-    return { state: 'connected', capabilities: Object.freeze(capabilities) };
+    const connected = { state: 'connected' as const, capabilities: Object.freeze(capabilities) };
+    if (!capabilities.conversation || !capabilities.streaming || !supportsChat(transport.conversations)) {
+      return connected;
+    }
+    const provider = readProviderInfo(reply.provider);
+    const prior = previous.state === 'initializing' ? previous.chat : undefined;
+    return { ...connected, chat: {
+      api: prior?.api ?? webConversation(transport.conversations),
+      preferences: prior?.preferences ?? modelPreferences(transport.chatModel),
+      provider,
+      inspect: async () => readProviderInfo((await read(transport, 'capabilities')).provider),
+    } };
   } catch (error) {
     return failure(error);
   }
@@ -98,6 +122,8 @@ export function webRuntime(transport: WebTransport) {
 
   function publish(next: WebStatus) {
     if (status === next) return;
+    if ((next.state === 'disconnected' || next.state === 'initializing') &&
+        status.state !== 'error' && status.chat) next = { ...next, chat: status.chat };
     status = next;
     for (const listener of listeners) listener();
   }

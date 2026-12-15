@@ -91,7 +91,7 @@ The legacy Boss interview, sessions, workflow IPC and Rust DAG remain available 
 
 ## Native Rust service
 
-Phase 04C implements the [conversation domain](../../engine/crates/synod-conversation/src/lib.rs) and [authenticated conversation HTTP API](conversation-http-v1.md). The service can run without a workspace. It is independent of Electron, HTTP server routing, workflow state, terminals and repository operations. The current browser page remains a connection view.
+Phase 04C implements the [conversation domain](../../engine/crates/synod-conversation/src/lib.rs) and [authenticated conversation HTTP API](conversation-http-v1.md). The service can run without a workspace. It is independent of Electron, HTTP server routing, workflow state, terminals and repository operations. Phase 04D exposes it through the [React conversation workspace](frontend-runtime-v1.md#browser-conversations).
 
 ### Storage and recovery
 

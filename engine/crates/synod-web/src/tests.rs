@@ -456,6 +456,31 @@ async fn authenticated_stream_stops_after_first_delta_and_matches_storage() {
 }
 
 #[tokio::test]
+async fn model_preference_requires_auth_and_exact_origin_and_rejects_unknown_fields() {
+    let live = Live::start(0).await;
+    let auth = live.login().await;
+    let path = crate::model_preference::PATH;
+    let put = format!("PUT {path}");
+    let origin = format!("Origin: http://{}\r\n", live.authority);
+    assert_eq!(live.get(path, "").await.0, 401);
+    assert_eq!(live.request(&put, &live.authority, &origin).await.0, 401);
+    assert_eq!(live.request(&put, &live.authority, &auth).await.0, 403);
+    for (body, status) in [
+        (r#"{"model":"x","key":"private"}"#.into(), 400),
+        ("x".repeat(257), 413),
+    ] {
+        let data = format!(
+            "{origin}{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len() + 2
+        );
+        let (code, _, response) = live.request(&put, &live.authority, &data).await;
+        assert_eq!(code, status);
+        assert!(!response.contains("private"));
+    }
+    live.finish().await;
+}
+
+#[tokio::test]
 async fn authenticated_chat_enforces_origin_framing_and_crud() {
     use synod_conversation::{Provider, Service};
     let dir = tempfile::tempdir().unwrap();

@@ -1,4 +1,7 @@
-use crate::http::{Context, error};
+use crate::{
+    http::{Context, error},
+    model_preference,
+};
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -13,7 +16,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const ROOT: &str = "/api/v1/conversations";
 pub(crate) fn matches(path: &str) -> bool {
-    path == ROOT || path.starts_with("/api/v1/conversations/")
+    path == ROOT || path.starts_with("/api/v1/conversations/") || path == model_preference::PATH
 }
 
 pub(crate) fn limit(req: &Request) -> usize {
@@ -22,6 +25,7 @@ pub(crate) fn limit(req: &Request) -> usize {
         return 0;
     }
     match *req.method() {
+        Method::PUT if path == model_preference::PATH => 256,
         Method::POST if path == ROOT => 32 * 1024,
         Method::POST if path.ends_with("/messages") => 400 * 1024,
         Method::POST if path.ends_with("/stop") => 1024,
@@ -110,6 +114,18 @@ async fn route(ctx: &Context, req: Request) -> Result<Response, Response> {
     let method = req.method().clone();
     let wrong = || error(Code::METHOD_NOT_ALLOWED, "method_not_allowed");
     let unknown = || error(Code::NOT_FOUND, "unknown_api");
+    if path == model_preference::PATH {
+        let update = match method {
+            Method::GET | Method::HEAD => None,
+            Method::PUT => Some(json(req).await?),
+            _ => return Err(wrong()),
+        };
+        let preference = tokio::task::spawn_blocking(move || model_preference::access(update))
+            .await
+            .map_err(|_| failure(Error::Storage))?
+            .map_err(failure)?;
+        return Ok(Json(preference).into_response());
+    }
     if path == ROOT {
         return match method {
             Method::GET | Method::HEAD => {

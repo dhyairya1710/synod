@@ -1,6 +1,6 @@
 # Frontend runtime v1
 
-Phase 04B adds an authenticated metadata adapter to the Phase 01B runtime selection boundary. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. Browser execution and recovery of in-flight work remain open under [P0-07](boss-migration-gaps.md).
+Phase 04D connects the shared conversation workspace to the authenticated Rust browser transport. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. Browser workflow execution and recovery of in-flight work remain open under [P0-07](boss-migration-gaps.md).
 
 ## Launch policy
 
@@ -13,17 +13,17 @@ Phase 04B adds an authenticated metadata adapter to the Phase 01B runtime select
 | Explicit demo without desktop marker | Ignored, even if present | Demo ready, or demo error if construction fails |
 | Ordinary launch | Valid | Electron ready |
 | Ordinary launch | Present but invalid, or throws | Electron error |
-| Ordinary launch with a callable `window.synodWeb.read` | Absent | Initialize the metadata session |
+| Ordinary launch with a callable `window.synodWeb.read` | Absent | Authenticate and negotiate metadata and conversation capabilities |
 | Broken web helper, or embedded page missing the helper after refresh | Absent | Web error with instructions for a new launch |
 | Standalone browser without a helper | Absent | Web unavailable with an explicit demo option |
 
 Electron main appends `#synod-desktop` to its entry document so a failed preload is distinguishable from a browser. The fragment only requires a valid bridge. It grants no IPC access. Existing main-process document and sender checks remain authoritative. Query parameters and user-agent strings play no role. A browser that supplies the fragment without a bridge sees the desktop error.
 
-Only Vite mode `demo` or a click on **Open demo** from web unavailable requests simulation. The click applies to the current page. Reloading an ordinary browser returns to unavailable. No connection failure switches services or retries a mutation.
+Only Vite mode `demo` or a click on **Open demo** from the standalone page or authenticated conversation sidebar requests simulation. The click applies to the current page. **Back to conversations** leaves the separate demo tree. Reloading an ordinary standalone browser returns to unavailable. No connection failure switches services or retries a mutation.
 
 ## Interface and capabilities
 
-`src/runtime/types.ts` defines the `Connection` union. Only `ready` supplies the complete Electron or demo services to `useRuntime()` and mounts the workspace. The `web` branch owns a separate [metadata session](../../src/runtime/webRuntime.ts). Its [status view](../../src/runtime/WebStatus.tsx) displays connectivity, the authenticated session, embedding status, unavailable features and recovery instructions. It never mounts App, the chat composer, configuration, terminal or project components. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
+`src/runtime/types.ts` defines the `Connection` union. Only Electron and explicit demo mounts supply the full services to `useRuntime()`. The `web` branch owns a separate [session](../../src/runtime/webRuntime.ts). Its [status view](../../src/runtime/WebStatus.tsx) displays connectivity and recovery instructions. When the authenticated server supports conversation streaming and exposes all seven helper methods, [BrowserWorkspace](../../src/runtime/BrowserWorkspace.tsx) mounts the shared ChatWorkspace, Markdown renderer and conversation history. The browser supplies no Boss, file, project, shell, workflow or window services. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
 
 | Member | Electron | Demo |
 | --- | --- | --- |
@@ -79,10 +79,20 @@ Install with `npm ci`. Use a disposable checkout for `npm run build` if the gene
 
 ## Browser session lifecycle
 
-The server-supplied helper owns the only ticket exchange. React receives only an endpoint-limited read function. The adapter checks API version 1 on every reply, requires healthy status and authenticated state, and copies only the seven declared boolean capability fields. Advertised flags remain metadata. Each new operation needs an implemented interface and server authorization before its controls can appear.
+The server-supplied helper owns the only ticket exchange. The adapter checks API version 1 on every metadata reply and requires healthy status, authenticated state and seven declared boolean capability fields. Older metadata-only sessions retain the status view. A complete conversation helper also requires typed provider configuration, streaming preference and reachability metadata. Only recognized fields reach React.
 
 The first subscriber schedules initialization in a microtask. React StrictMode can dispose the first subscription before I/O. The last unsubscribe cancels the timer and invalidates outstanding results. A generation check also discards late replies after timeout or retry. Only one check is scheduled at a time. Connected sessions check authenticated health ten seconds after each successful check. Background tab throttling can delay detection.
 
 Each check has a 20-second deadline. A lost connection stops polling. **Retry connection** repeats discovery on the same helper, with no new exchange. Authentication errors, failed bootstrap, malformed replies and unsupported versions require a fresh launch or a compatible installation. Errors use fixed text. The adapter stores no credentials, raw errors or unrecognized server fields. See [reauthorization](web-runtime-v1.md#future-reauthorization) for refresh limitations.
 
 Future execution needs authoritative run status, replay or reconciliation and operation-specific permissions. A lost connection cannot establish that a remote task stopped. Reconnection must never duplicate a submission.
+
+## Browser conversations
+
+The [browser adapter](../../src/runtime/webConversation.ts) implements ConversationAPI over the [v1 helper](conversation-http-v1.md#browser-integration). It validates UUIDs, dates, complete pairs, lengths and per-turn event order. A streaming assistant ID is the stop target. Stop requested before admission waits for that ID. A successful terminal must agree with the stream and the subsequent GET. Provider bodies and unrecognized diagnostics are discarded.
+
+The [chat session](../../src/runtime/chatSession.ts) subscribes before loading history. It keeps transient drafts and submissions per thread. New chat opens a blank composer and creates a record on first send. A failed create preserves the draft. Existing history loads on selection. Confirmed deletions leave a tombstone so late reads and events cannot recreate them. Failed deletion leaves the thread visible. The UI coalesces deltas per animation frame, flushes before terminal records, and routes updates by both thread and assistant identity. An active reply can continue while a different conversation is selected.
+
+On an interrupted send, reconcile against saved history. Only a selected detached streaming reply receives periodic GETs. Retry repeats the same conversation, request ID, content and model after another read. **Try again** on a confirmed failed turn and **Regenerate** are deliberate new submissions and can incur a second provider charge. Browser disconnection leaves the host running. A new launch uses the same Rust history and model preference. A refresh requires a new launch link.
+
+To verify locally, start a controlled OpenAI-compatible server, configure `SYNOD_CHAT_URL` in the host environment and run the [embedded build](web-runtime-v1.md#development-and-release-builds). Save a named model, send two messages, stop a third, switch threads and rename a chat. After restarting on a new port, select the saved conversation and check its stopped partial text. **Open demo** creates an independent simulated workspace. Returning keeps live history separate.

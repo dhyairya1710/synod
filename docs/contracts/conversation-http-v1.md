@@ -1,6 +1,6 @@
 # Native conversation HTTP API v1
 
-Phase 04C adds a [Rust domain service](../../engine/crates/synod-conversation/src/lib.rs) and authenticated [HTTP routes](../../engine/crates/synod-web/src/conversations.rs). The [web runtime](web-runtime-v1.md) supplies a narrow browser transport. The committed React application still renders the connection view. It has no browser chat adapter.
+Phase 04C adds a [Rust domain service](../../engine/crates/synod-conversation/src/lib.rs) and authenticated [HTTP routes](../../engine/crates/synod-web/src/conversations.rs). Phase 04D integrates the [browser adapter](../../src/runtime/webConversation.ts) with the shared React chat workspace.
 
 ## Authority and scope
 
@@ -70,7 +70,7 @@ After HTTP 200 the stream carries outcomes. Provider HTTP rejection uses `provid
 
 ## Browser integration
 
-The following describes the server-owned helper at `window.synodWeb.conversations`. The frontend declaration and composer integration are future work.
+The following describes the server-owned helper at `window.synodWeb.conversations`. The [browser session](frontend-runtime-v1.md#browser-conversations) wraps this helper in the existing ConversationAPI.
 
 ```ts
 interface ConversationTransport {
@@ -85,6 +85,12 @@ interface ConversationTransport {
 ```
 
 Feature-detect the helper and check `read('capabilities')`. Check the server version and each received shape. Route events to subscribers by conversation and message ID. Provide a stable request ID, keep user drafts until admission, and reconcile via GET on completion or interruption. Adapt the terminal message to the existing send result by returning the retrieved conversation. The helper rejects on error events and exposes only a public code. Keep pending, failed, stopped and disconnected states distinct. Never substitute demo services, expose authorization headers or infer a project permission from a capability.
+
+## Model preference
+
+Phase 04D adds a separate optional helper. `window.synodWeb.chatModel.get()` uses GET `/api/v1/preferences/chat-model`. `window.synodWeb.chatModel.set(model: string)` uses PUT on that path with a JSON body such as `{"model":"org/model:tag"}` limited to 256 bytes. Both return HTTP 200 with `{"model":"org/model:tag"}`. An empty string clears the selection and is also the default. The same bearer and Host checks apply. PUT requires exact Origin. This endpoint accepts no other fields.
+
+The preference contains only the named model ID. The Rust web host atomically replaces `synod/web-v1/chat-model` beneath the same user data base as [conversation storage](conversation-v1.md#storage-and-recovery). It survives a change of listener port. A compatible older chat helper without this extension uses an in-memory selection for the tab. The browser stores no credentials or conversation database. Model selection never tests a provider or grants permissions.
 
 ## Resource limits
 

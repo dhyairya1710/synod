@@ -9,7 +9,7 @@ export function RuntimeProvider({ initial, children }: { initial: Connection; ch
   if (connection.state === 'ready') {
     return <RuntimeContext.Provider value={connection.runtime}>{children}</RuntimeContext.Provider>;
   }
-  if (connection.state === 'web') return <WebSessionView session={connection.session} />;
+  if (connection.state === 'web') return <WebSessionView session={connection.session}>{children}</WebSessionView>;
   if (connection.state === 'unavailable') {
     return <WebStatusView status={connection}
       openDemo={() => setConnection(createRuntime({ desktop: false, demo: true }))} />;

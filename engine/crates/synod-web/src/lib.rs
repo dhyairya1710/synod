@@ -4,6 +4,7 @@ mod auth;
 mod browser;
 mod conversations;
 mod http;
+mod model_preference;
 mod server;
 
 use std::{io, time::Duration};

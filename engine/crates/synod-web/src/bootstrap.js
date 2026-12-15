@@ -17,7 +17,7 @@
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
     if (!response.ok) {
-      if (path.startsWith('conversations')) {
+      if (path.startsWith('conversations') || path === 'preferences/chat-model') {
         const reason = await response.json().catch(() => null);
         const code = reason?.error?.code;
         throw failure(typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? code : 'request_failed');
@@ -66,7 +66,7 @@
     return terminal;
   }
 
-  // A failed one-time exchange cannot be retried. Only metadata reads can be repeated.
+  // A failed one-time exchange cannot be retried.
   const ready = request('bootstrap', 'POST', 'Bootstrap ' + ticket).then(reply => {
     if (!Number.isSafeInteger(reply?.version)) throw failure('malformed');
     if (reply.version !== 1) throw failure('version');
@@ -95,8 +95,12 @@
     if (!['health', 'session', 'capabilities'].includes(name)) throw failure('unsupported_endpoint');
     return (await ready)(name, 'GET');
   };
+  const chatModel = Object.freeze({
+    get: async () => (await ready)('preferences/chat-model', 'GET'),
+    set: async model => (await ready)('preferences/chat-model', 'PUT', { model }),
+  });
   Object.defineProperty(window, 'synodWeb', {
-    value: Object.freeze({ read, conversations }),
+    value: Object.freeze({ read, conversations, chatModel }),
   });
   const status = text => {
     const show = () => {

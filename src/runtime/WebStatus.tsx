@@ -1,4 +1,8 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { BrowserWorkspace } from './BrowserWorkspace';
+import { createRuntime } from './createRuntime';
+import { RuntimeContext } from './useRuntime';
+import type { Connection } from './types';
 import { Activity, Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
 import { SynodMark } from '../components/SynodMark';
 import type { WebRuntime, WebStatus } from './webRuntime';
@@ -19,9 +23,24 @@ const messages = {
 
 type Status = WebStatus | { state: 'unavailable' } | { state: 'error'; reason: 'missing' };
 
-export function WebSessionView({ session }: { session: WebRuntime }) {
+export function WebSessionView({ session, children }: { session: WebRuntime; children: ReactNode }) {
   const status = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  return <WebStatusView status={status} retry={session.retry} />;
+  const [demo, setDemo] = useState<Connection | null>(null);
+  const fallback = <WebStatusView status={status} retry={session.retry} />;
+  if (status.state === 'error' || !status.chat) return fallback;
+  // Keep the authenticated store mounted across transient outages and the explicit
+  // demo. Only the separate demo tree receives a full workspace runtime.
+  const sample = demo && (
+    <div className="web-sample">
+      <button className="synod-button" onClick={() => setDemo(null)}>Back to conversations</button>
+      {demo.state === 'ready' ? <RuntimeContext.Provider value={demo.runtime}>{children}</RuntimeContext.Provider>
+        : <p role="alert">The demo could not start.</p>}
+    </div>
+  );
+  return <BrowserWorkspace chat={status.chat} online={status.state === 'connected'}
+    openDemo={() => setDemo(createRuntime({ desktop: false, demo: true }))}>
+    {sample || (status.state !== 'connected' && fallback)}
+  </BrowserWorkspace>;
 }
 
 export function WebStatusView({ status, retry, openDemo }: {
