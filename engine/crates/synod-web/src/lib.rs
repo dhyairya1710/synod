@@ -2,6 +2,7 @@
 mod assets;
 mod auth;
 mod browser;
+mod conversations;
 mod http;
 mod server;
 

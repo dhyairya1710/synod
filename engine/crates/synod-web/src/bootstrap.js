@@ -5,20 +5,66 @@
   history.replaceState(null, '', location.pathname);
   const ticket = fragment.slice('#bootstrap='.length);
   const failure = code => Object.assign(new Error('Synod session unavailable'), { code });
-  const request = async (path, method, authorization) => {
-    const offline = method === 'POST' ? 'bootstrap' : 'disconnected';
+  const request = async (path, method, authorization, body, listener) => {
+    const offline = path === 'bootstrap' ? 'bootstrap' : 'disconnected';
+    const headers = { Authorization: authorization };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch('/api/v1/' + path, {
-      method, headers: { Authorization: authorization }, cache: 'no-store',
+      method, headers, body: JSON.stringify(body), cache: 'no-store',
       // A no-referrer policy can turn the same-origin POST's Origin into "null".
       credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(listener ? 150_000 : 8_000),
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
-    if (!response.ok) throw failure(offline);
+    if (!response.ok) {
+      if (path.startsWith('conversations')) {
+        const reason = await response.json().catch(() => null);
+        const code = reason?.error?.code;
+        throw failure(typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? code : 'request_failed');
+      }
+      throw failure(offline);
+    }
+    if (response.status === 204) return;
+    if (listener) return consume(response, listener);
     return response.json().catch(error => {
       throw failure(error instanceof SyntaxError ? 'malformed' : offline);
     });
   };
+
+  // The server emits one JSON data line per SSE event. Only a persisted
+  // assistant message is authoritative. EOF alone cannot confirm success.
+  async function consume(response, listener) {
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream'))
+      throw failure('malformed');
+    const reader = response.body.pipeThrough(new TextDecoderStream('utf-8', { fatal: true })).getReader();
+    let buffer = '', terminal, error;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+        let end;
+        while ((end = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, end).trimEnd();
+          buffer = buffer.slice(end + 1);
+          if (!line.startsWith('data:')) continue;
+          const event = JSON.parse(line.slice(5));
+          if (event.type === 'message' && event.message.role === 'assistant' &&
+              ['complete', 'stopped', 'error'].includes(event.message.status)) terminal = event.message;
+          if (event.type === 'error') error = event.code;
+          listener(event);
+        }
+        if (buffer.length > 4_000_000) throw failure('malformed');
+      }
+    } catch {
+      throw failure('interrupted');
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+    if (error) throw failure(error);
+    if (!terminal || terminal.status === 'error' || buffer.trim()) throw failure('interrupted');
+    return terminal;
+  }
 
   // A failed one-time exchange cannot be retried. Only metadata reads can be repeated.
   const ready = request('bootstrap', 'POST', 'Bootstrap ' + ticket).then(reply => {
@@ -26,14 +72,31 @@
     if (reply.version !== 1) throw failure('version');
     const token = reply.token;
     if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw failure('malformed');
-    return async name => {
-      if (!['health', 'session', 'capabilities'].includes(name)) throw new Error('Unsupported endpoint');
-      return request(name, 'GET', 'Bearer ' + token);
-    };
+    return (path, method, body, listener) => request(path, method, 'Bearer ' + token, body, listener);
   });
-  // Only the three read operations cross this boundary. Never expose the token.
+  const thread = id => {
+    if (typeof id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))
+      throw failure('invalid_input');
+    return 'conversations/' + id;
+  };
+  const conversations = Object.freeze({
+    list: async () => (await ready)('conversations', 'GET'),
+    create: async workspace => (await ready)('conversations', 'POST', { workspace }),
+    get: async id => (await ready)(thread(id), 'GET'),
+    rename: async (id, title) => (await ready)(thread(id), 'PATCH', { title }),
+    remove: async id => (await ready)(thread(id), 'DELETE'),
+    stop: async (id, messageId) => (await ready)(thread(id) + '/stop', 'POST', { messageId }),
+    send: async ({ conversationId, model, requestId, content }, listener) => {
+      if (typeof listener !== 'function') throw failure('invalid_input');
+      return (await ready)(thread(conversationId) + '/messages', 'POST', { model, requestId, content }, listener);
+    },
+  });
+  const read = async name => {
+    if (!['health', 'session', 'capabilities'].includes(name)) throw failure('unsupported_endpoint');
+    return (await ready)(name, 'GET');
+  };
   Object.defineProperty(window, 'synodWeb', {
-    value: Object.freeze({ read: async name => (await ready)(name) }),
+    value: Object.freeze({ read, conversations }),
   });
   const status = text => {
     const show = () => {

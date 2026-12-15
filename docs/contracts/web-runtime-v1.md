@@ -1,6 +1,6 @@
 # Local web runtime v1
 
-Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. No chat, file, terminal, job or workflow operations are mounted.
+Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. Phase 04C adds [authenticated native conversations](conversation-http-v1.md) through the server-owned helper. React chat integration is pending. File, terminal and workflow operations remain unavailable.
 
 ## Launch and lifecycle
 
@@ -8,9 +8,9 @@ Run `synod ui` from the intended workspace. The CLI accepts `--port 0` (the defa
 
 1. [Bind](../../engine/crates/synod-web/src/server.rs) only to IPv4 `127.0.0.1`. Derive the exact authority from the bound socket. An occupied port fails before browser launch. Retry with `--port 0`.
 2. Generate two independent 32-byte values using OS randomness. Failure aborts startup. Print only the public origin and stop hint on stdout.
-3. Run Axum on a current-thread Tokio runtime. Hyper HTTP/1 handles at most 64 active connection tasks. Each connection carries one request, with 48 headers, a 16 KiB parser buffer, a five-second header deadline and a 15-second total lifetime. The OS backlog supplies backpressure. Bodies are forbidden. There is no job queue.
+3. Run Axum on a current-thread Tokio runtime. Hyper HTTP/1 handles at most 64 active connection tasks. Each connection carries one request, with 48 headers, a 16 KiB parser buffer, a five-second header deadline and a 15-second default lifetime. Only accepted message streams extend the connection by up to 135 seconds. Only conversation JSON operations allow bounded bodies. The OS backlog supplies backpressure.
 4. Unless `--no-open` is set, request a browser through Windows URL association, macOS `/usr/bin/open` or Unix `/usr/bin/gio open`. No command interpreter is launched. A ten-second launcher timeout or reported failure enables the same manual fallback as `--no-open`. A successful OS handoff cannot confirm that a tab loaded.
-5. Ctrl+C, Unix SIGTERM or Windows Ctrl+Break stops acceptance. Active connections have two seconds to finish before cancellation. Runtime shutdown allows one more second for blocking work. Closing a tab does not stop the process.
+5. Ctrl+C, Unix SIGTERM or Windows Ctrl+Break stops acceptance. Conversation shutdown has five seconds for cancellation and persistence. Active connections then have two seconds to finish before cancellation. Runtime shutdown allows one more second for blocking work. Closing a tab does not stop the process.
 
 ## Browser bootstrap and session
 
@@ -31,9 +31,10 @@ Success returns JSON `{"version":1,"token":"<bearer>"}`. The independent 256-bit
 | `POST /api/v1/bootstrap` | Single-use exchange described above |
 | `GET /api/v1/health` | `{"version":1,"status":"ok"}` |
 | `GET /api/v1/session` | `{"version":1,"authenticated":true}` |
-| `GET /api/v1/capabilities` | Version 1, boolean `embeddedFrontend`, and false values for `conversation`, `workflows`, `streaming`, `terminal`, `fileModification` and `workspaceInspection` |
+| `GET /api/v1/capabilities` | Version 1, boolean `embeddedFrontend`, true values for `conversation` and `streaming`, a `provider` object, and false values for `workflows`, `terminal`, `fileModification` and `workspaceInspection` |
+| `/api/v1/conversations` and children | [Conversation CRUD, SSE submission and stop](conversation-http-v1.md#request-and-response-shapes) |
 
-HEAD on a GET endpoint uses the same authorization. Unknown API paths require authentication too. The API never falls back to index HTML. No endpoint accepts a query string or request body.
+HEAD on a GET endpoint uses the same authorization. Unknown API paths require authentication too. The API never falls back to index HTML. Query strings are rejected. The bootstrap and metadata endpoints remain bodyless. All conversation mutations require the exact Origin and bearer.
 
 Application errors use `{"error":{"code":"unauthorized"}}` with a fixed public code. No input value, project path or credential is echoed.
 
@@ -83,14 +84,16 @@ For isolated builds set `SYNOD_WEB_DIST` to the absolute path of the trusted bro
 
 ## Browser adapter
 
-The synchronous bootstrap script installs a frozen `window.synodWeb` object. Every read awaits the same single-use exchange. The helper validates the exchange version and bearer format before issuing any metadata request. The [adapter](../../src/runtime/webRuntime.ts) calls `read('health')`, `read('session')` and `read('capabilities')`. Each returns a promise with untrusted data. Only validated replies produce a connected view. The browser can report health and authenticated session status. It has no project access or conversation service.
+The synchronous bootstrap script installs a frozen `window.synodWeb` object. Every read awaits the same single-use exchange. The helper validates the exchange version and bearer format before issuing any metadata request. The [adapter](../../src/runtime/webRuntime.ts) calls `read('health')`, `read('session')` and `read('capabilities')`. Each returns a promise with untrusted data. Only validated replies produce a connected view. The browser can report health and authenticated session status. The React connection page still has no chat composer or project access. The authenticated helper exposes [conversation methods](conversation-http-v1.md#browser-integration) for a future adapter.
 
-The helper limits each fetch to eight seconds. It rejects with fixed public codes and discards response bodies on HTTP failures. A 401 or 403 maps to `authentication`, an interrupted exchange to `bootstrap`, invalid data to `malformed`, an incompatible version to `version` and an interrupted metadata read to `disconnected`. Only the last case offers connection retry. It keeps the original helper, rechecks all three endpoints and never repeats the POST. A restarted process requires the new launch link. A standalone page with no helper never probes local ports or selects demo automatically.
+The helper limits metadata requests and ordinary operations to eight seconds. A streaming send allows 150 seconds. Conversation HTTP failures expose a structured public code. A 401 or 403 maps to `authentication`, an interrupted exchange to `bootstrap`, invalid data to `malformed`, an incompatible version to `version` and an interrupted metadata read to `disconnected`. Only the last case offers connection retry. It keeps the original helper, rechecks all three endpoints and never repeats the POST. A restarted process requires the new launch link. A standalone page with no helper never probes local ports or selects demo automatically.
 
 ## Future reauthorization
 
 Refresh discards the helper and its bearer. Restart `synod ui` for a fresh launch link. A future server could support an explicit reauthorization action in the initiating terminal. Bind a new short-lived, single-use ticket to the running session and exact listener, invalidate earlier tickets, and rotate the bearer on successful exchange. Require a trusted user action and limit attempts. Never grant a new ticket based solely on a loopback request. This flow is not implemented.
 
-## Future streaming
+## Conversation streaming and capability discovery
 
-Keep authentication inside the transport. For future streaming, extend the same helper to use a same-origin fetch with an Authorization header, a readable response stream and AbortSignal. Native EventSource cannot set arbitrary headers. Never put credentials into a stream URL. Ownership, durable event IDs, replay, reconnection, cancellation and tool permissions are separate work. Reuse existing runtime supervision and workspace coordination before exposing execution.
+The session helper uses authenticated same-origin fetch for incremental SSE on the messages POST. It never puts credentials in the URL. See [stream semantics](conversation-http-v1.md#stream-contract) for cancellation, disconnect and recovery.
+
+The top-level conversation and streaming booleans describe backend implementation. They grant no workspace permissions and do not establish provider availability. In `provider`, `configured` means a nonempty explicit endpoint was supplied, `valid` means endpoint and header syntax passed validation, and `streamRequested` describes upstream preference. The default local endpoint is available when configured is false. `reachability` starts as `unknown`. A received HTTP response sets `reachable` even for a refused key. A connection failure sets `unreachable`. This is the last transport observation, with no background probes or model readiness guarantee. The metadata omits the provider address, model, credentials, conversation contents and paths.

@@ -2,7 +2,10 @@ use crate::{
     auth::Session,
     http::{self, Context},
 };
-use hyper::server::conn::http1;
+use hyper::{
+    server::conn::http1,
+    service::{Service, service_fn},
+};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -22,6 +25,13 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) async fn bind(port: u16) -> io::Result<Self> {
+        Self::with_chat(port, synod_conversation::Service::from_env()).await
+    }
+
+    pub(crate) async fn with_chat(
+        port: u16,
+        chat: synod_conversation::Service,
+    ) -> io::Result<Self> {
         let workspace = std::env::current_dir()?.canonicalize()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
@@ -40,6 +50,8 @@ impl Server {
             origin: format!("http://{authority}"),
             authority,
             session: Session::new()?,
+            chat,
+            streams: Arc::new(tokio::sync::Semaphore::new(12)),
         });
         Ok(Self {
             listener,
@@ -60,6 +72,7 @@ impl Server {
         self,
         shutdown: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
+        let chat = self.context.chat.clone();
         let service = TowerToHyperService::new(http::router(self.context));
         let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
@@ -83,19 +96,40 @@ impl Server {
                     tasks.spawn(async move {
                         // One HTTP/1 request per connection. A slow header, reader or
                         // disconnected client only consumes its own bounded slot.
+                        // Extend only after an authenticated submission has produced
+                        // a streaming response. Body uploads retain the short deadline.
+                        let stream = tokio::sync::Notify::new();
+                        let signal = &stream;
+                        let handler = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                            let response = service.call(req);
+                            async move {
+                                let result = response.await?;
+                                if result.extensions().get::<crate::conversations::Streaming>().is_some() {
+                                    signal.notify_one();
+                                }
+                                Ok::<_, std::convert::Infallible>(result)
+                            }
+                        });
                         let conn = http1::Builder::new()
                             .timer(TokioTimer::new())
                             .keep_alive(false)
                             .max_headers(48)
                             .max_buf_size(16 * 1024)
                             .header_read_timeout(Duration::from_secs(5))
-                            .serve_connection(TokioIo::new(socket), service);
-                        let _ = timeout(Duration::from_secs(15), conn).await;
+                            .serve_connection(TokioIo::new(socket), handler);
+                        tokio::pin!(conn);
+                        tokio::select! {
+                            _ = timeout(Duration::from_secs(15), &mut conn) => {},
+                            _ = stream.notified() => {
+                                let _ = timeout(Duration::from_secs(135), conn).await;
+                            }
+                        }
                     });
                 }
             }
         };
         drop(self.listener);
+        let _ = timeout(Duration::from_secs(5), chat.shutdown()).await;
         if timeout(DRAIN, async { while tasks.join_next().await.is_some() {} })
             .await
             .is_err()

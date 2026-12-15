@@ -1,0 +1,5 @@
+{
+  "model": "org/model:tag",
+  "inputs": ["Hi 👋", "Any advice for a UI bug?", "Brainstorm two options", "Compare those. No changes."],
+  "reply": "controlled reply"
+}

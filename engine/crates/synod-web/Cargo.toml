@@ -9,6 +9,9 @@ description = "Loopback browser transport for SYNOD"
 embed-ui = []
 
 [dependencies]
+synod-conversation = { path = "../synod-conversation" }
+serde.workspace = true
+futures-util = { version = "0.3", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["json"] }
 getrandom = "0.4"
 hyper = { version = "1", features = ["http1", "server"] }
@@ -24,4 +27,5 @@ tokio = { version = "1", features = ["process"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { version = "1", features = ["io-util"] }

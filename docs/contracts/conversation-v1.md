@@ -89,6 +89,34 @@ A future Rust importer should validate the schema version, preserve message orde
 
 The legacy Boss interview, sessions, workflow IPC and Rust DAG remain available independently. Explicit demo mode uses [in-memory preview data](../../src/conversation/demoAdapter.ts) labeled Demo preview. It contacts no server and resets on reload. Ordinary browser production mode remains unavailable without a real transport.
 
+## Native Rust service
+
+Phase 04C implements the [conversation domain](../../engine/crates/synod-conversation/src/lib.rs) and [authenticated conversation HTTP API](conversation-http-v1.md). The service can run without a workspace. It is independent of Electron, HTTP server routing, workflow state, terminals and repository operations. The current browser page remains a connection view.
+
+### Storage and recovery
+
+The native store uses the workspace's bundled SQLite library in a **separate plaintext database**. The path is `synod/chat-v1/conversations.sqlite3` beneath the following user data directory.
+
+| System | Base directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%` |
+| macOS | `~/Library/Application Support` |
+| Other Unix | Absolute `$XDG_DATA_HOME`, otherwise `~/.local/share` |
+
+The service opens storage lazily, rejects missing or relative data roots and refuses a data directory under the launch directory. Keep the user data directory private. The service never reads or imports Electron files and does not open the workflow database. A migration would require explicit consent, validation, backups and a policy for missing historical model bindings. No automatic migration occurs.
+
+SQLite schema version 1 stores each thread as a single JSON blob with `version`, `summary`, `messages` and `requests`. Request entries contain a key, model and optional public error code. The same array index identifies the immutable user/assistant pair, binding content and model without duplicating text. The host validates role order, identities, uniqueness, timestamps, statuses and size bounds. Bad records are omitted from listing and rejected on read. A new record never replaces an existing row. Limits match the Electron turn, history, message and record limits above, with a further limit of 512 threads per profile.
+
+One profile owner holds SQLite exclusive locking mode until the connection closes. Another process receives `store_busy` and may try after ownership is released. Disk operations are serialized on blocking workers. Model calls run independently outside the storage critical section. A single full-synchronous SQLite write commits the user message, request binding and streaming placeholder together before any provider call. The first delta schedules a checkpoint, subsequent checkpoints are spaced at least 500 ms apart. The final write merges the latest title and checks the assistant ID before publishing. A streaming row with no live generation is reconciled to stopped on access. A failed final save cannot emit success. A concurrent delete removes the row under the same serialization and cancels the job. Final writes use UPDATE only.
+
+### Provider and compatibility
+
+The native provider uses the same environment variables, default loopback endpoint and named-model rules as Electron. It uses HTTP/1 with native certificate verification, disables proxies, redirects and retries, rejects URL credentials and fragments, and pins plain HTTP localhost to IPv4 loopback. Local servers can run without a key. Without an explicit URL the default is used and reachability remains unknown until actual traffic. Invalid endpoint configuration blocks new submissions before admission. Native TLS on Linux requires the system OpenSSL build prerequisites. Use a trusted provider because the conversation text and selected history are sent to it.
+
+The [system instruction](../../engine/crates/synod-conversation/src/system.txt) mirrors the TypeScript prompt. A cross-contract test checks its text and uses [the same conversation examples](../../tests/fixtures/conversation-v1/turns.json) as the Electron lifecycle suite. Both sides count UTF-16 code units. Rust preserves complete recent pairs and drops stopped or failed exchanges. Neither model text nor a workspace label grants project access.
+
+Deliberate differences include strict conflict detection for reused request IDs, rejoining live turns by snapshot, a terminal message return from the streaming helper, and typed failure codes. An upstream JSON reply can produce one text delta before the terminal snapshot. The provider accepts a single choice and one JSON payload per SSE data line. The Rust owner survives a browser disconnect. Closing a browser never implies cancellation. See [stream recovery](conversation-http-v1.md#stream-contract) and [resource bounds](conversation-http-v1.md#resource-limits).
+
 ## Future tools
 
 Introduce structured tool requests as separate, versioned records linked by conversation and message ID. A separate trusted permission decision must authorize each transition to work. Link any resulting workflow and reviewed revision explicitly. Never parse assistant prose as authority to execute, inspect a repository, apply changes or publish a result.

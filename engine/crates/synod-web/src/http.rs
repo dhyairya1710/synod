@@ -1,4 +1,4 @@
-use crate::{assets, auth::Session};
+use crate::{assets, auth::Session, conversations};
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -15,6 +15,8 @@ pub(crate) struct Context {
     pub authority: String,
     pub origin: String,
     pub session: Session,
+    pub chat: synod_conversation::Service,
+    pub streams: Arc<tokio::sync::Semaphore>,
 }
 
 pub(crate) fn router(ctx: Arc<Context>) -> Router {
@@ -30,11 +32,12 @@ pub(crate) fn router(ctx: Arc<Context>) -> Router {
         )
         .route(
             "/api/v1/capabilities",
-            get(async || {
+            get(async |State(ctx): State<Arc<Context>>| {
                 Json(json!({
                     "version": 1,
                     "embeddedFrontend": cfg!(feature = "embed-ui"),
-                    "conversation": false, "workflows": false, "streaming": false,
+                    "conversation": true, "workflows": false, "streaming": true,
+                    "provider": ctx.chat.provider_status(),
                     "terminal": false, "fileModification": false, "workspaceInspection": false
                 }))
             }),
@@ -56,7 +59,10 @@ fn is_api(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
-async fn fallback(req: Request) -> Response {
+async fn fallback(State(ctx): State<Arc<Context>>, req: Request) -> Response {
+    if conversations::matches(req.uri().path()) {
+        return conversations::handle(&ctx, req).await;
+    }
     if is_api(req.uri().path()) {
         return error(StatusCode::NOT_FOUND, "unknown_api");
     }
@@ -71,7 +77,7 @@ async fn method_error() -> Response {
     error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
 }
 
-fn error(status: StatusCode, code: &'static str) -> Response {
+pub(crate) fn error(status: StatusCode, code: impl serde::Serialize) -> Response {
     let mut response = (status, Json(json!({"error":{"code":code}}))).into_response();
     if status == StatusCode::UNAUTHORIZED {
         response
@@ -96,7 +102,9 @@ fn validate(req: &Request, ctx: &Context) -> Result<(), Response> {
         return Err(error(StatusCode::BAD_REQUEST, "invalid_host"));
     }
     let bootstrap = uri.path() == BOOTSTRAP && req.method() == Method::POST;
-    if (bootstrap || headers.contains_key(header::ORIGIN))
+    let mutation =
+        conversations::matches(uri.path()) && !matches!(*req.method(), Method::GET | Method::HEAD);
+    if (bootstrap || mutation || headers.contains_key(header::ORIGIN))
         && !single(headers, header::ORIGIN, &ctx.origin)
     {
         return Err(error(StatusCode::FORBIDDEN, "invalid_origin"));
@@ -104,15 +112,15 @@ fn validate(req: &Request, ctx: &Context) -> Result<(), Response> {
     if uri.query().is_some() {
         return Err(error(StatusCode::BAD_REQUEST, "unexpected_query"));
     }
-    // No endpoint accepts a body. Reject framing before reading any payload.
-    if headers.contains_key(header::TRANSFER_ENCODING)
-        || (headers.contains_key(header::CONTENT_LENGTH)
-            && !single(headers, header::CONTENT_LENGTH, "0"))
-    {
-        return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "body_not_allowed"));
-    }
     if is_api(uri.path()) && !bootstrap && !ctx.session.permits(headers) {
         return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    if conversations::limit(req) == 0
+        && (headers.contains_key(header::TRANSFER_ENCODING)
+            || (headers.contains_key(header::CONTENT_LENGTH)
+                && !single(headers, header::CONTENT_LENGTH, "0")))
+    {
+        return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "body_not_allowed"));
     }
     Ok(())
 }

@@ -16,6 +16,10 @@ struct Live {
 impl Live {
     async fn start(port: u16) -> Self {
         let server = Server::bind(port).await.unwrap();
+        Self::started(server)
+    }
+
+    fn started(server: Server) -> Self {
         let authority = server.origin().strip_prefix("http://").unwrap().to_string();
         let ticket = server
             .launch_link()
@@ -224,7 +228,7 @@ async fn reject_wrong_authority_origin_query_and_bodies() {
 }
 
 #[tokio::test]
-async fn metadata_only_no_credential_or_workspace_leaks() {
+async fn capability_flags_no_credential_or_workspace_leaks() {
     let live = Live::start(0).await;
     let auth = live.login().await;
     for path in [
@@ -254,10 +258,11 @@ async fn metadata_only_no_credential_or_workspace_leaks() {
                 "/api/v1/session" => assert_eq!(data["authenticated"], true),
                 _ => {
                     assert_eq!(data["embeddedFrontend"], cfg!(feature = "embed-ui"));
+                    assert_eq!(data["conversation"], true);
+                    assert_eq!(data["streaming"], true);
+                    assert_eq!(data["provider"]["reachability"], "unknown");
                     for capability in [
-                        "conversation",
                         "workflows",
-                        "streaming",
                         "terminal",
                         "fileModification",
                         "workspaceInspection",
@@ -343,4 +348,224 @@ async fn shutdown_is_bounded_with_an_incomplete_request() {
         .await
         .unwrap();
     assert!(matches!(read, Ok(0) | Err(_)));
+}
+
+#[tokio::test]
+async fn authenticated_stream_stops_after_first_delta_and_matches_storage() {
+    use synod_conversation::{Provider, Service};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let fixture = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        fixture.local_addr().unwrap()
+    );
+    let upstream = tokio::spawn(async move {
+        let (socket, _) = fixture.accept().await.unwrap();
+        let mut provider = BufReader::new(socket);
+        let mut line = String::new();
+        let mut length = None;
+        loop {
+            line.clear();
+            assert!(provider.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut payload = vec![0; length.unwrap()];
+        provider.read_exact(&mut payload).await.unwrap();
+        let input: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(input["messages"][1]["content"], "Hi");
+        let reply = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello 👋\"}}]}\n\n"
+        );
+        provider
+            .get_mut()
+            .write_all(reply.as_bytes())
+            .await
+            .unwrap();
+        // Do not complete the upstream response. Stop must release this socket.
+        let read = provider.read(&mut [0]).await;
+        assert!(matches!(read, Ok(0) | Err(_)));
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Service::new(
+        Some(dir.path().into()),
+        Provider::new(Some(&endpoint), None, true),
+    );
+    let id = chat.create(None).await.unwrap().summary.id;
+    let live = Live::started(Server::with_chat(0, chat).await.unwrap());
+    let auth = live.login().await;
+    let path = format!("/api/v1/conversations/{id}");
+    let headers = format!(
+        "Origin: http://{}\r\n{auth}Content-Type: application/json\r\n",
+        live.authority
+    );
+    let body = r#"{"content":"Hi","model":"fixture","requestId":"a"}"#;
+    // Use close-delimited HTTP/1.0 so this test can inspect SSE without chunk framing.
+    let request = format!(
+        "POST {path}/messages HTTP/1.0\r\nHost: {}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        live.authority,
+        body.len()
+    );
+    timeout(Duration::from_secs(12), async {
+        let mut socket = TcpStream::connect(&live.authority).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut lines = BufReader::new(socket).lines();
+        assert!(lines.next_line().await.unwrap().unwrap().contains(" 200 "));
+        let mut events = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
+            let event: Value = serde_json::from_str(data).unwrap();
+            if event["type"] == "delta" {
+                assert_eq!(event["text"], "Hello 👋");
+                let target = serde_json::json!({"messageId": event["messageId"]}).to_string();
+                let stop = format!(
+                    "{headers}Content-Length: {}\r\n\r\n{target}",
+                    target.len() + 2
+                );
+                assert_eq!(
+                    live.request(&format!("POST {path}/stop"), &live.authority, &stop)
+                        .await
+                        .0,
+                    204
+                );
+            }
+            events.push(event);
+        }
+        upstream.await.unwrap();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["message"]["role"], "user");
+        assert_eq!(events[1]["message"]["status"], "streaming");
+        assert_eq!(events[1]["message"]["id"], events[2]["messageId"]);
+        assert_eq!(events[3]["message"]["status"], "stopped");
+        assert_eq!(events[3]["message"]["content"], "Hello 👋");
+        let saved: Value = serde_json::from_str(&live.get(&path, &auth).await.2).unwrap();
+        assert_eq!(saved["messages"][1], events[3]["message"]);
+    })
+    .await
+    .unwrap();
+    live.finish().await;
+}
+
+#[tokio::test]
+async fn authenticated_chat_enforces_origin_framing_and_crud() {
+    use synod_conversation::{Provider, Service};
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Service::new(
+        Some(dir.path().into()),
+        Provider::new(Some("invalid"), None, true),
+    );
+    let live = Live::started(Server::with_chat(0, chat).await.unwrap());
+    let auth = live.login().await;
+    let root = "/api/v1/conversations";
+    let origin = format!("Origin: http://{}\r\n", live.authority);
+    let headers = format!("{auth}{origin}");
+    let json = |body: &str| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len() + 2
+        )
+    };
+    let create = format!("POST {root}");
+    for (head, status) in [
+        (origin.clone(), 401),
+        (auth.clone(), 403),
+        (format!("{auth}Origin: null\r\n"), 403),
+        (format!("{headers}{origin}"), 403),
+        (format!("{headers}{auth}"), 401),
+    ] {
+        assert_eq!(
+            live.request(&create, &live.authority, &format!("{head}{}", json("{}")))
+                .await
+                .0,
+            status
+        );
+    }
+    assert_eq!(live.get(root, "").await.0, 401);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    assert_eq!(
+        live.request(&create, &live.authority, &headers).await.0,
+        415
+    );
+    for (body, status) in [
+        ("x".to_string(), 400),
+        (" ".repeat(33 * 1024), 413),
+        (r#"{"model":"secret"}"#.into(), 400),
+    ] {
+        let (code, _, output) = live
+            .request(
+                &create,
+                &live.authority,
+                &format!("{headers}{}", json(&body)),
+            )
+            .await;
+        assert_eq!(code, status);
+        assert!(!output.contains("secret"));
+    }
+    let (code, _, body) = live
+        .request(
+            &create,
+            &live.authority,
+            &format!("{headers}{}", json("{}")),
+        )
+        .await;
+    assert_eq!(code, 201);
+    let record: Value = serde_json::from_str(&body).unwrap();
+    let path = format!("{root}/{}", record["id"].as_str().unwrap());
+    assert!(record["messages"].as_array().unwrap().is_empty());
+    assert!(!body.contains("requests"));
+    for op in [
+        format!("DELETE {path}"),
+        format!("PATCH {path}"),
+        format!("POST {path}/stop"),
+        format!("POST {path}/messages"),
+    ] {
+        assert_eq!(live.request(&op, &live.authority, &origin).await.0, 401);
+        assert_eq!(live.request(&op, &live.authority, &auth).await.0, 403);
+    }
+    let patch = json(r#"{"title":"Updated"}"#);
+    assert_eq!(
+        live.request(
+            &format!("PATCH {path}"),
+            &live.authority,
+            &format!("{headers}{patch}")
+        )
+        .await
+        .0,
+        200
+    );
+    assert!(live.get(&path, &auth).await.2.contains("Updated"));
+    let send = json(r#"{"content":"Hi","model":"fixture","requestId":"a"}"#);
+    let (code, _, body) = live
+        .request(
+            &format!("POST {path}/messages"),
+            &live.authority,
+            &format!("{headers}{send}"),
+        )
+        .await;
+    assert_eq!(code, 503);
+    assert!(body.contains("provider_configuration"));
+    assert_eq!(
+        live.request(&format!("POST {path}/stop"), &live.authority, &headers)
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        live.request(&format!("DELETE {path}"), &live.authority, &headers)
+            .await
+            .0,
+        204
+    );
+    assert_eq!(live.get(&path, &auth).await.0, 404);
+    assert_eq!(live.get(root, &auth).await.2, "[]");
+    live.finish().await;
 }
