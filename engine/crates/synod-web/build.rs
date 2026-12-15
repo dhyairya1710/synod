@@ -16,7 +16,7 @@ fn main() {
         assert!(
             path.symlink_metadata()
                 .is_ok_and(|m| m.is_file() && m.len() > 0),
-            "Missing or invalid {file}. Run npx --no-install vite build --mode browser in the repository root before embedding."
+            "Missing or invalid {file}. Run npm run build:web (or npx --no-install vite build --mode browser) in the repository root before embedding."
         );
         let target = out.join(file);
         if file != "index.html" {
