@@ -7,6 +7,26 @@ import tailwindcss from '@tailwindcss/vite'
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   base: './',
+  optimizeDeps: {
+    // index.html points at ./dist/synod.js until local-hmr-policy transforms it on serve;
+    // point dependency discovery directly at the app entry so Vite skips engine/target HTML.
+    entries: ['src/main.tsx'],
+  },
+  server: {
+    watch: {
+      // Generated Rust build artifacts and scratch dirs on OneDrive stall chokidar and the event loop.
+      ignored: [
+        '**/engine/target/**',
+        '**/engine/**/target/**',
+        '**/.synod/**',
+        '**/dist/**',
+        '**/dist-electron/**',
+        '**/obsidian/**',
+        '**/scratch/**',
+        '**/*.log',
+      ],
+    },
+  },
   // Browsers block ES module requests from file://. Package the local
   // renderer as one classic script and keep the dev server on native modules.
   build: {
@@ -19,6 +39,22 @@ export default defineConfig(({ mode }) => ({
     },
   },
   plugins: [
+    {
+      name: 'scope-tailwind-sources',
+      enforce: 'pre',
+      transform(code, id) {
+        const normalized = id.split('?')[0].replace(/\\/g, '/');
+        if (normalized.endsWith('/src/index.css') && code.includes('@import "tailwindcss";')) {
+          return {
+            code: code.replace(
+              '@import "tailwindcss";',
+              '@import "tailwindcss" source("../src");\n@source "../index.html";',
+            ),
+            map: null,
+          };
+        }
+      },
+    },
     {
       name: 'local-workspace',
       apply: 'build',
