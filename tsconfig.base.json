@@ -6,7 +6,11 @@
       "@synod/ui": ["./packages/ui"],
       "@synod/ui/*": ["./packages/ui/*"],
       "@synod/demo": ["./packages/demo"],
-      "@synod/demo/*": ["./packages/demo/*"]
+      "@synod/demo/*": ["./packages/demo/*"],
+      "@synod/web": ["./apps/web/src"],
+      "@synod/web/*": ["./apps/web/src/*"],
+      "@synod/electron": ["./apps/electron"],
+      "@synod/electron/*": ["./apps/electron/*"]
     }
   }
 }

@@ -193,30 +193,3 @@ export interface ISynodAPI {
     callback: (payload: { streamId: string; exitCode: number | null; error?: string }) => void,
   ) => () => void;
 }
-
-export interface IElectronAPI {
-  conversation?: import('../conversation/types').ConversationAPI;
-  boss: import('../workflows/boss').BossAPI;
-  platform: string;
-  synod: ISynodAPI;
-  installedAgents: () => Promise<import('../utils/agents').AgentId[]>;
-  modelOrigin: () => Promise<string>;
-  openProjectFolder: () => Promise<string | null>;
-  getConfig: () => Promise<Record<string, string>>;
-  saveConfig: (config: Record<string, string>) => Promise<boolean>;
-  createTerminal: (id: string, cwd?: string) => void;
-  writeTerminal: (id: string, data: string) => void;
-  resizeTerminal: (id: string, cols: number, rows: number) => void;
-  killTerminal: (id: string) => void;
-  onTerminalData: (callback: (id: string, data: string) => void) => () => void;
-  windowMinimize: () => Promise<string>;
-  windowMaximize: () => Promise<string>;
-  windowClose: () => Promise<string>;
-
-}
-
-declare global {
-  interface Window {
-    electronAPI?: IElectronAPI;
-  }
-}

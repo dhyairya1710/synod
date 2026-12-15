@@ -36,7 +36,7 @@ type Scenario = { id: string; workspace: Texts; brief: Brief; steps: Step[] };
 
 function read(file: string) {
   expect(file).toMatch(/^[a-z-]+\.json$/);
-  return JSON.parse(readFileSync(new URL('../tests/fixtures/boss-v1/' + file, import.meta.url), 'utf8'));
+  return JSON.parse(readFileSync(new URL('../../../tests/fixtures/boss-v1/' + file, import.meta.url), 'utf8'));
 }
 const manifest = read('manifest.json');
 expect(manifest.schema).toBe('boss-v1');

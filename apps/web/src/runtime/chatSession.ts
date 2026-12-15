@@ -7,7 +7,7 @@ import {
   setPendingSubmission, settleConversationSendSuccess, upsertConversationRecord,
   type ConversationStoreState,
 } from '@synod/shared/conversation/state';
-import { chatError, ChatError, validModel } from './webConversation';
+import { chatError, ChatError, validModel } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 
 interface Snapshot {

@@ -1,27 +1,24 @@
-import type { IElectronAPI } from '@synod/shared/types/workflow';
 import { demoRuntime } from '@synod/demo/adapters/demoRuntime';
-import { electronRuntime } from './electronRuntime';
 import type { Connection } from './connection';
 import { isWebTransport, webRuntime } from './webRuntime';
 
 interface Launch {
   desktop: boolean;
   demo: boolean;
-  bridge?: IElectronAPI;
+  bridge?: unknown;
   web?: unknown;
   embedded?: boolean;
 }
 
-// The desktop marker only makes validation stricter. It cannot supply privileges.
+// The desktop marker and injected preload checks only fail closed in browser builds.
 export function createRuntime(launch: Launch): Connection {
-  const demo = launch.demo && !launch.desktop;
   try {
-    if (demo) return { state: 'ready', runtime: demoRuntime() };
-    const bridge = launch.bridge;
-    if (bridge !== undefined) return { state: 'ready', runtime: electronRuntime(bridge) };
-    if (launch.desktop) return { state: 'error', kind: 'electron' };
+    if (launch.desktop || launch.bridge !== undefined) {
+      return { state: 'error', kind: 'electron' };
+    }
+    if (launch.demo) return { state: 'ready', runtime: demoRuntime() };
   } catch {
-    return { state: 'error', kind: demo ? 'demo' : 'electron' };
+    return { state: 'error', kind: launch.demo ? 'demo' : 'electron' };
   }
 
   try {
@@ -43,7 +40,7 @@ export function bootstrap(): Connection {
     desktop: window.location.hash === '#synod-desktop',
     demo: import.meta.env.MODE === 'demo',
     get bridge() {
-      return window.electronAPI;
+      return (window as unknown as { electronAPI?: unknown }).electronAPI;
     },
     get web() {
       return window.synodWeb;

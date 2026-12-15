@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { routes, type Request } from '@synod/shared/workflows/boss';
-import type { IElectronAPI, ISynodAPI } from '@synod/shared/types/workflow';
-import { persistRoutes, readRoutes } from '@synod/shared/utils/setup';
-import { bootstrap, createRuntime } from './createRuntime';
-import { subscribeWorkflow } from '@synod/shared/contracts/subscriptions';
 import type { Config, Configuration } from '@synod/shared/contracts/runtime';
-import type { Connection } from './connection';
+import { subscribeWorkflow } from '@synod/shared/contracts/subscriptions';
+import type { ISynodAPI } from '@synod/shared/types/workflow';
+import { routes, type Request } from '@synod/shared/workflows/boss';
+import type { IElectronAPI } from '../preload/bridge';
+import { bootstrapDesktop, createDesktopConnection, type DesktopConnection } from './createDesktopConnection';
 
 function desktop() {
   return {
@@ -42,39 +41,26 @@ function desktop() {
     windowClose: vi.fn(),
   } satisfies IElectronAPI;
 }
-const browser = { desktop: false, demo: false };
-function ready(result: Connection) {
-  if (result.state !== 'ready') throw Error('Expected a ready runtime');
+
+function ready(result: DesktopConnection) {
+  if (result.state !== 'ready') throw Error('Expected a ready desktop runtime');
   return result.runtime;
 }
+
 function connect(bridge: IElectronAPI) {
-  return ready(createRuntime({ desktop: true, demo: false, bridge }));
+  return ready(createDesktopConnection({ desktop: true, bridge }));
 }
+
 function load(config: Configuration) {
   return new Promise<Config>((resolve, reject) => config.load(resolve, () => reject(Error('locked'))));
 }
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-describe('runtime selection', () => {
-  it('never inspects browser transport for desktop, failed preload or explicit demo', () => {
-    const access = vi.fn();
-    const launch = {
-      ...browser,
-      get web() { return access(); },
-    };
-    expect(ready(createRuntime({ ...browser, bridge: desktop(), get web() { return access(); } })).kind)
-      .toBe('electron');
-    launch.desktop = true;
-    expect(createRuntime(launch)).toEqual({ state: 'error', kind: 'electron' });
-    launch.desktop = false;
-    launch.demo = true;
-    expect(ready(createRuntime(launch)).kind).toBe('demo');
-    expect(access).not.toHaveBeenCalled();
-  });
-
+describe('desktop runtime selection', () => {
   it('binds both real services to one desktop bridge without subscribing', () => {
     const bridge = desktop();
     const runtime = connect(bridge);
@@ -85,25 +71,10 @@ describe('runtime selection', () => {
     expect(runtime.initialEvents).toBeUndefined();
   });
 
-  it('honors desktop intent even in demo builds', () => {
-    const bridge = desktop();
-    const runtime = ready(createRuntime({ desktop: true, demo: true, bridge }));
-    expect(runtime.kind).toBe('electron');
-    expect(runtime.workflows).toBe(bridge.synod);
-  });
-
-  it('keeps ordinary browser launches unavailable regardless of query parameters', () => {
-    const fetch = vi.fn();
-    vi.stubGlobal('fetch', fetch);
-    vi.stubGlobal('window', { location: { hash: '', search: '?demo=1&runtime=electron' } });
-    expect(bootstrap()).toEqual({ kind: 'web', state: 'unavailable' });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it('fails closed when desktop intent survives a missing preload', () => {
     vi.stubGlobal('window', { location: { hash: '#synod-desktop', search: '?runtime=demo' } });
-    expect(bootstrap()).toEqual({ kind: 'electron', state: 'error' });
-    expect(createRuntime({ desktop: true, demo: true })).toEqual({ kind: 'electron', state: 'error' });
+    expect(bootstrapDesktop()).toEqual({ kind: 'electron', state: 'error' });
+    expect(createDesktopConnection({ desktop: true })).toEqual({ kind: 'electron', state: 'error' });
   });
 
   it.each(['boss', 'synod', 'saveConfig', 'modelOrigin', 'resizeTerminal'])(
@@ -111,17 +82,17 @@ describe('runtime selection', () => {
     (key) => {
       const bridge = desktop();
       Reflect.deleteProperty(bridge, key);
-      expect(createRuntime({ ...browser, bridge })).toEqual({ kind: 'electron', state: 'error' });
+      expect(createDesktopConnection({ desktop: true, bridge })).toEqual({ kind: 'electron', state: 'error' });
     },
   );
 
   it('rejects incomplete nested services and sanitizes initialization exceptions', () => {
     const bridge = desktop();
     Reflect.deleteProperty(bridge.synod, 'onStreamEnd');
-    expect(createRuntime({ ...browser, bridge })).toEqual({ kind: 'electron', state: 'error' });
+    expect(createDesktopConnection({ desktop: true, bridge })).toEqual({ kind: 'electron', state: 'error' });
     expect(
-      createRuntime({
-        ...browser,
+      createDesktopConnection({
+        desktop: true,
         get bridge(): IElectronAPI {
           throw Error('private detail');
         },
@@ -219,7 +190,7 @@ describe('desktop delegation', () => {
         subscribe: undefined as unknown as NonNullable<IElectronAPI['conversation']>['subscribe'],
       },
     };
-    expect(createRuntime({ desktop: true, demo: false, bridge: broken })).toEqual({
+    expect(createDesktopConnection({ desktop: true, bridge: broken })).toEqual({
       kind: 'electron',
       state: 'error',
     });
@@ -269,7 +240,7 @@ describe('desktop delegation', () => {
   });
 });
 
-describe('configuration ownership', () => {
+describe('desktop configuration ownership', () => {
   it('requires a successful read and propagates refused saves', async () => {
     const bridge = desktop(),
       { config } = connect(bridge);
@@ -324,96 +295,5 @@ describe('configuration ownership', () => {
     await expect(load(config)).rejects.toThrow('locked');
     await expect(config.save({})).rejects.toThrow('unavailable');
     expect(bridge.saveConfig).not.toHaveBeenCalled();
-  });
-});
-
-describe('explicit demo', () => {
-  it('cannot acquire native services or call providers even with a direct route', async () => {
-    const fetch = vi.fn(),
-      bridge = desktop(),
-      access = vi.fn(() => bridge);
-    vi.stubGlobal('fetch', fetch);
-    const r = ready(
-      createRuntime({
-        ...browser,
-        demo: true,
-        get bridge() {
-          return access();
-        },
-      }),
-    );
-    expect(r.kind).toBe('demo');
-    expect(r.terminal).toBeUndefined();
-    expect(r.controls).toBeUndefined();
-    expect(r.clipboardHandoff).toBe(false);
-    expect(r.discover).toBeUndefined();
-    expect(r.chooseFolder).toBeUndefined();
-    const result = await r.boss.request({
-      action: 'ask',
-      goal: 'Fix notes',
-      models: { ...routes, triage_grill: '@codex' },
-    });
-    expect(result.questions).toHaveLength(5);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(access).not.toHaveBeenCalled();
-  });
-
-  it('keeps preferences and model choices isolated from desktop', async () => {
-    const values = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => values.get(k),
-      setItem: (k: string, v: string) => values.set(k, v),
-    });
-    const bridge = desktop();
-    const demo = ready(createRuntime({ ...browser, demo: true, bridge }));
-    persistRoutes({ ...routes, plan: 'desktop' });
-    persistRoutes(routes, true);
-    expect(readRoutes().plan).toBe('desktop');
-    expect(readRoutes(true)).toEqual(routes);
-    await load(demo.config);
-    await demo.config.save({ default_repo_path: 'demo' });
-    expect(await load(demo.config)).toEqual({ default_repo_path: 'demo' });
-    expect(bridge.saveConfig).not.toHaveBeenCalled();
-    expect(bridge.getConfig).not.toHaveBeenCalled();
-  });
-
-  it('streams simulated events and resets workflow history on a fresh launch', async () => {
-    vi.useFakeTimers();
-    const demo = () => ready(createRuntime({ ...browser, demo: true }));
-    const r = demo();
-    expect(r.initialEvents?.('preview-audit')).toHaveLength(15);
-    const run = await r.workflows.initRun({ goal: 'Synthetic' });
-    const event = vi.fn(),
-      end = vi.fn();
-    const off = subscribeWorkflow(r.workflows, event, end);
-    const { streamId } = await r.workflows.startRun({ runId: run.id });
-    await vi.runAllTimersAsync();
-    expect(event).toHaveBeenCalled();
-    expect(end).toHaveBeenCalledWith(expect.objectContaining({ streamId, exitCode: 0 }));
-    off();
-    expect(await demo().workflows.listRuns()).toHaveLength(3);
-  });
-
-  it('provides isolated in-memory conversation only in explicit demo mode without network calls', async () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-    const r = ready(createRuntime({ ...browser, demo: true }));
-    expect(r.conversation).toBeDefined();
-    const conv = await r.conversation!.create();
-    const reply = await r.conversation!.send({
-      conversationId: conv.id,
-      content: 'Hi Boss!',
-      model: 'gpt-4o',
-      requestId: 'demo-req-1',
-    });
-    expect(reply.messages).toHaveLength(2);
-    expect(reply.messages[1].content).toContain('Demo preview');
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    // Non-demo web launch remains unavailable and never falls back to demo conversation
-    expect(createRuntime({ desktop: false, demo: false })).toEqual({
-      kind: 'web',
-      state: 'unavailable',
-    });
   });
 });

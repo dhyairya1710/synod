@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, Conversation, ConversationEvent, SendMessageInput } from '@synod/shared/conversation/types';
-import { webRuntime, type WebTransport } from './webRuntime';
+import { webRuntime, type WebTransport } from '../runtime/webRuntime';
 import { modelPreferences, webConversation, type ConversationTransport } from './webConversation';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

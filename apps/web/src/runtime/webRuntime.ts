@@ -1,7 +1,7 @@
 import {
   modelPreferences, readProviderInfo, supportsChat, webConversation,
   type ConversationTransport, type ModelTransport, type ProviderInfo,
-} from './webConversation';
+} from '../adapters/webConversation';
 
 type Endpoint = 'health' | 'session' | 'capabilities';
 

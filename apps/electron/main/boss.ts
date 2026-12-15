@@ -409,7 +409,7 @@ export class BossHost {
     const route = s.brief.models[stage.toLowerCase() as 'plan' | 'build' | 'verify'];
     const skill =
       stage === 'VERIFY' && s.brief.ui
-        ? (await import('../boss/skills/check-monochrome/SKILL.md?raw')).default
+        ? (await import('../../../boss/skills/check-monochrome/SKILL.md?raw')).default
         : '';
     const system = [promptPrefix, s.boundary, skill, 'Current authorized stage ' + stage, instructions[stage]]
       .filter(Boolean)

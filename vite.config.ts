@@ -8,133 +8,173 @@ import tailwindcss from '@tailwindcss/vite'
 const rootDir = __dirname
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
-  base: './',
-  publicDir: 'packages/ui/assets',
-  resolve: {
-    alias: {
-      '@synod/shared': resolve(rootDir, 'packages/shared'),
-      '@synod/ui': resolve(rootDir, 'packages/ui'),
-      '@synod/demo': resolve(rootDir, 'packages/demo'),
-    },
-  },
-  optimizeDeps: {
-    // index.html points at ./dist/synod.js until local-hmr-policy transforms it on serve;
-    // point dependency discovery directly at the app entry so Vite skips engine/target HTML.
-    entries: ['src/main.tsx'],
-  },
-  server: {
-    watch: {
-      // Generated Rust build artifacts and scratch dirs on OneDrive stall chokidar and the event loop.
-      ignored: [
-        '**/engine/target/**',
-        '**/engine/**/target/**',
-        '**/.synod/**',
-        '**/dist/**',
-        '**/dist-electron/**',
-        '**/obsidian/**',
-        '**/scratch/**',
-        '**/*.log',
-      ],
-    },
-  },
-  // Browsers block ES module requests from file://. Package the local
-  // renderer as one classic script and keep the dev server on native modules.
-  build: {
-    lib: {
-      entry: 'src/main.tsx',
-      name: 'Synod',
-      formats: ['iife'],
-      fileName: () => 'synod.js',
-      cssFileName: 'synod',
-    },
-  },
-  plugins: [
-    {
-      name: 'scope-tailwind-sources',
-      enforce: 'pre',
-      transform(code, id) {
-        const normalized = id.split('?')[0].replace(/\\/g, '/');
-        if (normalized.endsWith('/packages/ui/styles/index.css') && code.includes('@import "tailwindcss";')) {
-          return {
-            code: code.replace(
-              '@import "tailwindcss";',
-              '@import "tailwindcss" source("../../../packages/ui");\n@source "../../../src";\n@source "../../../packages/demo";\n@source "../../../index.html";',
-            ),
-            map: null,
-          };
-        }
+export default defineConfig(({ mode }) => {
+  const isWebOrDemo = mode === 'browser' || mode === 'demo'
+  const entry = isWebOrDemo ? 'apps/web/src/main.tsx' : 'apps/electron/renderer/main.tsx'
+  const htmlFile = isWebOrDemo ? 'apps/web/index.html' : 'apps/electron/renderer/index.html'
+  const outDir = isWebOrDemo ? 'dist' : 'dist-electron/renderer'
+
+  return {
+    base: './',
+    publicDir: 'packages/ui/assets',
+    resolve: {
+      alias: {
+        '@synod/shared': resolve(rootDir, 'packages/shared'),
+        '@synod/ui': resolve(rootDir, 'packages/ui'),
+        '@synod/demo': resolve(rootDir, 'packages/demo'),
+        '@synod/web': resolve(rootDir, 'apps/web/src'),
+        '@synod/electron': resolve(rootDir, 'apps/electron'),
       },
     },
-    {
-      name: 'local-workspace',
-      apply: 'build',
-      config: () => ({ define: { 'process.env.NODE_ENV': JSON.stringify('production') } }),
-      generateBundle() {
-        const html = readFileSync('index.html', 'utf8')
-        this.emitFile({
-          type: 'asset',
-          fileName: 'index.html',
-          source: html.replace('./public/favicon.svg', './favicon.svg').replaceAll('./dist/', './'),
-        })
+    optimizeDeps: {
+      // Point dependency discovery directly at the selected entry so Vite skips engine/target HTML.
+      entries: [entry],
+    },
+    server: {
+      watch: {
+        // Generated Rust build artifacts and scratch dirs on OneDrive stall chokidar and the event loop.
+        ignored: [
+          '**/engine/target/**',
+          '**/engine/**/target/**',
+          '**/.synod/**',
+          '**/dist/**',
+          '**/dist-electron/**',
+          '**/obsidian/**',
+          '**/scratch/**',
+          '**/*.log',
+        ],
       },
     },
-    {
-      name: 'local-hmr-policy',
-      apply: 'serve',
-      transformIndexHtml: {
-        order: 'pre',
-        handler(html) {
-          return html.replace('./public/favicon.svg', '/favicon.svg')
-            .replace('<link rel="stylesheet" href="./dist/synod.css" />', '')
-            .replace('<script defer src="./dist/synod.js">', '<script type="module" src="/src/main.tsx">')
-            .replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
-            .replace("connect-src 'none'", "connect-src 'self' ws://localhost:* ws://127.0.0.1:*")
-        },
+    // Browsers block ES module requests from file://. Package the local
+    // renderer as one classic script and keep the dev server on native modules.
+    build: {
+      outDir,
+      emptyOutDir: isWebOrDemo,
+      lib: {
+        entry,
+        name: 'Synod',
+        formats: ['iife'],
+        fileName: () => 'synod.js',
+        cssFileName: 'synod',
       },
     },
-    tailwindcss(),
-    react(),
-    ...(mode === 'browser' || mode === 'demo' ? [] : [electron([
+    plugins: [
       {
-        entry: 'electron/main.ts',
-        vite: {
-          resolve: {
-            alias: {
-              '@synod/shared': resolve(rootDir, 'packages/shared'),
-              '@synod/demo': resolve(rootDir, 'packages/demo'),
-            },
-          },
-          build: {
-            rollupOptions: {
-              external: ['electron', 'node-pty'],
-            },
-          },
+        name: 'scope-tailwind-sources',
+        enforce: 'pre',
+        transform(code, id) {
+          const normalized = id.split('?')[0].replace(/\\/g, '/')
+          if (normalized.endsWith('/packages/ui/styles/index.css') && code.includes('@import "tailwindcss";')) {
+            return {
+              code: code.replace(
+                '@import "tailwindcss";',
+                [
+                  '@import "tailwindcss" source("../../../packages/ui");',
+                  '@source "../../../apps/web";',
+                  '@source "../../../apps/electron/renderer";',
+                  '@source "../../../packages/demo";',
+                ].join('\n'),
+              ),
+              map: null,
+            }
+          }
         },
       },
       {
-        entry: 'electron/preload.ts',
-        onstart(options) {
-          options.reload()
+        name: 'local-workspace',
+        apply: 'build',
+        config: () => ({ define: { 'process.env.NODE_ENV': JSON.stringify('production') } }),
+        generateBundle() {
+          const html = readFileSync(resolve(rootDir, htmlFile), 'utf8')
+          this.emitFile({
+            type: 'asset',
+            fileName: 'index.html',
+            source: html.replace('./public/favicon.svg', './favicon.svg').replaceAll('./dist/', './'),
+          })
         },
-        vite: {
-          resolve: {
-            alias: {
-              '@synod/shared': resolve(rootDir, 'packages/shared'),
-            },
-          },
-          build: {
-            lib: {
-              entry: 'electron/preload.ts',
-              formats: ['cjs'],
-              fileName: () => 'preload.cjs'
-            },
-            rollupOptions: {
-              external: ['electron'],
-            },
+      },
+      {
+        name: 'local-hmr-policy',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use(async (req, res, next) => {
+            const url = req.url?.split('?')[0]
+            if (url !== '/' && url !== '/index.html') return next()
+            try {
+              const raw = readFileSync(resolve(rootDir, htmlFile), 'utf8')
+              const transformed = await server.transformIndexHtml(req.url ?? '/', raw)
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'text/html')
+              res.end(transformed)
+            } catch (error) {
+              next(error)
+            }
+          })
+        },
+        transformIndexHtml: {
+          order: 'pre',
+          handler(html) {
+            return html
+              .replace('./public/favicon.svg', '/favicon.svg')
+              .replace('./favicon.svg', '/favicon.svg')
+              .replace('<link rel="stylesheet" href="./dist/synod.css" />', '')
+              .replace('<link rel="stylesheet" href="./synod.css" />', '')
+              .replace('<script defer src="./dist/synod.js">', `<script type="module" src="/${entry}">`)
+              .replace('<script defer src="./synod.js">', `<script type="module" src="/${entry}">`)
+              .replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
+              .replace("connect-src 'none'", "connect-src 'self' ws://localhost:* ws://127.0.0.1:*")
           },
         },
       },
-    ])]),
-  ],
-}))
+      tailwindcss(),
+      react(),
+      ...(isWebOrDemo ? [] : [electron([
+        {
+          entry: 'apps/electron/main/main.ts',
+          vite: {
+            resolve: {
+              alias: {
+                '@synod/shared': resolve(rootDir, 'packages/shared'),
+                '@synod/demo': resolve(rootDir, 'packages/demo'),
+                '@synod/electron': resolve(rootDir, 'apps/electron'),
+              },
+            },
+            build: {
+              outDir: 'dist-electron',
+              emptyOutDir: false,
+              rollupOptions: {
+                external: ['electron', 'node-pty'],
+              },
+            },
+          },
+        },
+        {
+          entry: 'apps/electron/preload/preload.ts',
+          onstart(options) {
+            options.reload()
+          },
+          vite: {
+            resolve: {
+              alias: {
+                '@synod/shared': resolve(rootDir, 'packages/shared'),
+                '@synod/electron': resolve(rootDir, 'apps/electron'),
+              },
+            },
+            build: {
+              outDir: 'dist-electron',
+              emptyOutDir: false,
+              lib: {
+                entry: 'apps/electron/preload/preload.ts',
+                formats: ['cjs'],
+                fileName: () => 'preload.cjs',
+              },
+              rollupOptions: {
+                external: ['electron'],
+              },
+            },
+          },
+        },
+      ])]),
+    ],
+  }
+})

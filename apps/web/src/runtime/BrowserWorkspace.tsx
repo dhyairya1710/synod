@@ -9,7 +9,7 @@ import {
   groupConversationsByRecency, isConversationFailed, isConversationStreaming,
 } from '@synod/shared/conversation/state';
 import { chatSession } from './chatSession';
-import { chatError, validModel } from './webConversation';
+import { chatError, validModel } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 import './BrowserWorkspace.css';
 

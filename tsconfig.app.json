@@ -22,5 +22,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "packages"]
+  "include": ["apps/web/src", "apps/electron/adapters", "apps/electron/preload", "apps/electron/renderer", "packages", "tests"]
 }

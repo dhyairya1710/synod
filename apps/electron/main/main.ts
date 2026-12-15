@@ -18,7 +18,7 @@ const __dirname = path.dirname(__filename);
 let mainWindow: BrowserWindow | null = null;
 
 const devURL = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
-const entryURL = devURL || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+const entryURL = devURL || pathToFileURL(path.join(__dirname, 'renderer/index.html')).href;
 
 function trusted(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents

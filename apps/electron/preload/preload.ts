@@ -2,10 +2,10 @@ import type { IpcRendererEvent } from 'electron';
 import type { ConversationEvent } from '@synod/shared/conversation/types';
 import type {
   EngineEvent,
-  IElectronAPI,
   SynodInitOptions,
   SynodRunOptions,
 } from '@synod/shared/types/workflow';
+import type { IElectronAPI } from './bridge';
 
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
