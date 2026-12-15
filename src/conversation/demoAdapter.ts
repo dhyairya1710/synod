@@ -1,5 +1,9 @@
 import { getProviderCapability } from './capabilities';
 import { DEFAULT_CONVERSATION_TITLE, deriveConversationTitle } from './title';
+import {
+  ORBIT_SAMPLE_CONVERSATION_ID,
+  createOrbitConversation,
+} from '../utils/orbitDemoFixture';
 import type {
   ChatMessage,
   Conversation,
@@ -20,6 +24,20 @@ type StoredDemoConversation = Conversation & {
 };
 
 const SEEDED_ID = '00000000-0000-4000-8000-000000000001';
+
+type OrbitConversationControl = {
+  seedOrbit: (revised: boolean) => Conversation;
+};
+
+const orbitConversationControls = new WeakMap<ConversationAPI, OrbitConversationControl>();
+
+export function seedOrbitDemoConversation(
+  api: ConversationAPI | undefined,
+  revised = false,
+): Conversation | null {
+  if (!api) return null;
+  return orbitConversationControls.get(api)?.seedOrbit(revised) ?? null;
+}
 
 function cloneConversation(conv: StoredDemoConversation): Conversation {
   return {
@@ -77,7 +95,7 @@ export function createDemoConversationApi(): ConversationAPI {
     }
   };
 
-  return {
+  const api: ConversationAPI = {
     async list() {
       return Array.from(conversations.values(), toSummary).sort((a, b) =>
         b.updatedAt.localeCompare(a.updatedAt),
@@ -220,4 +238,19 @@ export function createDemoConversationApi(): ConversationAPI {
       };
     },
   };
+
+  orbitConversationControls.set(api, {
+    seedOrbit(revised: boolean) {
+      const base = createOrbitConversation(revised);
+      const record: StoredDemoConversation = {
+        ...base,
+        messages: base.messages.map((m) => ({ ...m })),
+        processedRequestIds: new Set(),
+      };
+      conversations.set(ORBIT_SAMPLE_CONVERSATION_ID, record);
+      return cloneConversation(record);
+    },
+  });
+
+  return api;
 }

@@ -86,8 +86,10 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
-  padding: 24px 0 18px;
+  padding: 24px 0 52px;
+  scroll-padding-bottom: 52px;
 }
 
 .chat-column,
@@ -144,6 +146,179 @@
   margin: -4px 0 0;
   font-size: 12px;
   color: var(--synod-text-muted);
+}
+
+.chat-sample-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.chat-sample-btn {
+  border-color: var(--synod-border-strong);
+  background: var(--synod-surface);
+  color: var(--synod-text-secondary);
+  font-size: 13px;
+  min-height: 36px;
+  padding: 0 14px;
+}
+
+.chat-sample-btn:hover:enabled {
+  background: var(--synod-surface-hover);
+  color: var(--synod-text);
+}
+
+.chat-sample-caption {
+  font-size: 12px;
+  color: var(--synod-text-muted);
+}
+
+/* Orbit guided sample disclosures and action card */
+.orbit-sample-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+  max-width: 68ch;
+}
+
+.orbit-disclosure {
+  border: 1px solid var(--synod-border);
+  border-radius: 10px;
+  background: var(--synod-surface);
+  overflow: hidden;
+}
+
+.orbit-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--synod-text);
+}
+
+.orbit-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.orbit-disclosure > summary:hover {
+  background: var(--synod-surface-hover);
+}
+
+.orbit-disclosure-tag {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--synod-text-muted);
+}
+
+.orbit-plan-list,
+.orbit-activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--synod-border);
+}
+
+.orbit-plan-list li,
+.orbit-activity-list li {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.orbit-plan-list li + li,
+.orbit-activity-list li + li {
+  border-top: 1px solid var(--synod-border);
+}
+
+.orbit-plan-head,
+.orbit-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.orbit-plan-head strong,
+.orbit-activity-head strong {
+  color: var(--synod-text);
+  font-weight: 600;
+}
+
+.orbit-activity-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--synod-ok);
+  flex: none;
+}
+
+.orbit-activity-role {
+  font-size: 12px;
+  color: var(--synod-text-secondary);
+}
+
+.orbit-activity-status {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--synod-text-muted);
+}
+
+.orbit-plan-files {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--synod-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.orbit-plan-list p,
+.orbit-activity-list p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--synod-text-secondary);
+}
+
+.orbit-action-card {
+  border: 1px solid var(--synod-border-strong);
+  border-radius: 10px;
+  background: var(--synod-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orbit-action-copy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--synod-text);
+  margin-bottom: 3px;
+}
+
+.orbit-action-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--synod-text-secondary);
+}
+
+.orbit-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Composer */
@@ -692,8 +867,12 @@
   .chat-header {
     padding: 8px 12px;
   }
+  .chat-empty-wrap {
+    padding: 18px 12px 36px;
+  }
   .chat-scroll {
-    padding: 16px 0 14px;
+    padding: 14px 0 68px;
+    scroll-padding-bottom: 68px;
   }
   .chat-column,
   .chat-composer-wrap {
@@ -704,6 +883,9 @@
   }
   .chat-composer-wrap {
     padding-bottom: 12px;
+  }
+  .orbit-activity-status {
+    margin-left: 0;
   }
   .chat-shell .composer-chip {
     max-width: 145px;

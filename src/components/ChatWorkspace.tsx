@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  Compass,
   Copy,
   Folder,
   GitBranch,
@@ -16,11 +17,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { Stage } from '../boss';
 import { getProviderCapability } from '../conversation/capabilities';
 import type { ChatMessage, Conversation } from '../conversation/types';
 import type { ConversationProviderStatus, PendingSubmission } from '../utils/conversationState';
 import { getLastUserPromptForRegeneration } from '../utils/conversationState';
 import { folderName } from '../utils/flow';
+import {
+  ORBIT_SAMPLE_CONVERSATION_ID,
+  ORBIT_SAMPLE_PLAN_STEPS,
+  ORBIT_SAMPLE_REVISION_PROMPT,
+  getOrbitAgentActivity,
+} from '../utils/orbitDemoFixture';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ActionButton, InputField, MultilineField } from './Controls';
 import { SynodMark } from './SynodMark';
@@ -51,6 +59,14 @@ interface ChatWorkspaceProps {
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onDismissError: () => void;
+  onExploreSample?: () => void;
+  orbitSampleState?: {
+    revised: boolean;
+    sessionStage?: Stage;
+    onOpenReview: () => void;
+    onRevise: () => void;
+    onReset: () => void;
+  };
 }
 
 function formatMessageTime(iso: string): string {
@@ -84,6 +100,8 @@ export function ChatWorkspace({
   onRename,
   onDelete,
   onDismissError,
+  onExploreSample,
+  orbitSampleState,
 }: ChatWorkspaceProps) {
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -534,6 +552,22 @@ export function ChatWorkspace({
             {errorBanner}
             {composer}
             <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>
+            {preview && onExploreSample && (
+              <div className="chat-sample-entry">
+                <ActionButton
+                  type="button"
+                  className="synod-button chat-sample-btn"
+                  disabled={isStreaming || isCreating || isDeleting}
+                  onClick={onExploreSample}
+                >
+                  <Compass size={14} />
+                  Explore a sample project
+                </ActionButton>
+                <span className="chat-sample-caption">
+                  Interactive Orbit dark-mode sample · Simulated stages
+                </span>
+              </div>
+            )}
           </section>
         </div>
       ) : (
@@ -627,6 +661,101 @@ export function ChatWorkspace({
                   );
                 })}
               </ol>
+              {preview && conversation?.id === ORBIT_SAMPLE_CONVERSATION_ID && orbitSampleState && (
+                <section className="orbit-sample-stages" aria-label="Orbit guided sample stages">
+                  <details className="orbit-disclosure" open>
+                    <summary>
+                      <span>Implementation plan</span>
+                      <span className="orbit-disclosure-tag">
+                        Simulated · {ORBIT_SAMPLE_PLAN_STEPS.length} steps
+                      </span>
+                    </summary>
+                    <ol className="orbit-plan-list">
+                      {ORBIT_SAMPLE_PLAN_STEPS.map((step) => (
+                        <li key={step.id}>
+                          <div className="orbit-plan-head">
+                            <strong>{step.title}</strong>
+                            <code className="orbit-plan-files">{step.files.join(', ')}</code>
+                          </div>
+                          <p>{step.detail}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+
+                  <details className="orbit-disclosure">
+                    <summary>
+                      <span>Agent activity</span>
+                      <span className="orbit-disclosure-tag">
+                        Simulated · Interface · Implementation · Reviewer
+                      </span>
+                    </summary>
+                    <ul className="orbit-activity-list">
+                      {getOrbitAgentActivity(orbitSampleState.revised).map((item) => (
+                        <li key={item.agent}>
+                          <div className="orbit-activity-head">
+                            <span className="orbit-activity-dot" aria-hidden="true" />
+                            <strong>{item.agent}</strong>
+                            <span className="orbit-activity-role">{item.role}</span>
+                            <span className="orbit-activity-status">{item.status}</span>
+                          </div>
+                          <code className="orbit-plan-files">{item.scope}</code>
+                          <p>{item.summary}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+
+                  <div className="orbit-action-card">
+                    <div className="orbit-action-copy">
+                      <strong>
+                        {orbitSampleState.sessionStage === 'DONE'
+                          ? 'Stage 6 · Simulated completion'
+                          : orbitSampleState.sessionStage === 'RECOVERY'
+                            ? 'Stage 6 · Simulated recovery preview'
+                            : orbitSampleState.sessionStage === 'CANCELLED'
+                              ? 'Simulated restoration complete'
+                              : orbitSampleState.revised
+                                ? 'Stage 5 · Revision 2 ready (system theme default)'
+                                : 'Stage 4 · Proposed changes ready (Revision 1)'}
+                      </strong>
+                      <p>
+                        Simulated Orbit proposal across 6 files (2 new, 3 modified, 1 omitted base
+                        snapshot). Open the Review Centre to inspect the split diff, filter files,
+                        or test a follow-up revision.
+                      </p>
+                    </div>
+                    <div className="orbit-action-buttons">
+                      <ActionButton
+                        type="button"
+                        className="synod-button synod-primary"
+                        onClick={orbitSampleState.onOpenReview}
+                      >
+                        Open Review Centre
+                      </ActionButton>
+                      {!orbitSampleState.revised &&
+                        (!orbitSampleState.sessionStage ||
+                          orbitSampleState.sessionStage === 'REVIEW') && (
+                          <ActionButton
+                            type="button"
+                            className="synod-button"
+                            onClick={orbitSampleState.onRevise}
+                          >
+                            {ORBIT_SAMPLE_REVISION_PROMPT}
+                          </ActionButton>
+                        )}
+                      <ActionButton
+                        type="button"
+                        className="synod-button"
+                        onClick={orbitSampleState.onReset}
+                      >
+                        <RotateCcw size={13} />
+                        Restart sample
+                      </ActionButton>
+                    </div>
+                  </div>
+                </section>
+              )}
               <div ref={feedEndRef} />
             </div>
           </div>

@@ -175,7 +175,7 @@ export function FirstRun({
               Welcome to Synod
             </h1>
             <p>
-              Choose your Boss AI, delegate the work,
+              Configure Synod, delegate the work,
               <br className="welcome-break" /> and review changes before they land.
             </p>
             <ActionButton className="synod-button synod-primary setup-next" onClick={() => void next()}>
@@ -248,7 +248,7 @@ export function FirstRun({
             {step === 'models' && (
               <>
                 <h1 id="setup-title" tabIndex={-1} ref={heading}>
-                  Choose your Boss AI
+                  Choose how Synod runs
                 </h1>
                 <p>
                   {preview
@@ -277,7 +277,7 @@ export function FirstRun({
                 </p>
                 <div className="setup-summary">
                   <ActionButton onClick={() => navigate('models')}>
-                    <span>Boss AI</span>
+                    <span>Lead model</span>
                     <strong>
                       {preview && models.triage_grill === 'local' ? 'Synod demo' : bossName(models)}
                     </strong>

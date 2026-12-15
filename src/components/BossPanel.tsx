@@ -1,9 +1,10 @@
 import { ActionButton, InputField, MultilineField } from './Controls';
-import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Clipboard, FileLock2, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, Clipboard, FileLock2, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { ChangeReview } from './ChangeReview';
 import { boundary, labels, routes, uiGoal, validateBrief } from '../boss';
 import type { BossAPI, Brief, Routes, Session, Stage } from '../boss';
+import { ORBIT_SAMPLE_SESSION_ID } from '../utils/orbitDemoFixture';
 import './BossPanel.css';
 
 import { BossPicker } from './BossPicker';
@@ -31,7 +32,7 @@ export function ModelButton({
         type="button"
         disabled={disabled}
         className="composer-chip agent-button"
-        title="Choose Boss AI and assign stages"
+        title="Choose Synod workflow models"
         onClick={() => {
           setOpen(true);
           set(models);
@@ -40,11 +41,11 @@ export function ModelButton({
         }}
       >
         <SlidersHorizontal size={15} />
-        <span className="truncated">{bossName(models) === 'Manual' ? 'Boss AI' : bossName(models)}</span>
+        <span className="truncated">{bossName(models) === 'Manual' ? 'Synod' : bossName(models)}</span>
       </ActionButton>
       <dialog
         className="synod-dialog routes-dialog"
-        aria-label="Choose your Boss AI"
+        aria-label="Choose Synod workflow models"
         ref={dialog}
         closedby="any"
         onKeyDown={(event) => {
@@ -53,7 +54,7 @@ export function ModelButton({
         onClose={() => setOpen(false)}
       >
         <div className="dialog-heading">
-          <h2>Choose your Boss AI</h2>
+          <h2>Choose Synod workflow models</h2>
           <ActionButton
             type="button"
             className="synod-icon-button"
@@ -147,6 +148,10 @@ type Props = {
   busy: boolean;
   setBusy: (v: boolean) => void;
   choose: () => void;
+  onOrbitRevise?: () => void;
+  onOrbitSimulateRecovery?: () => void;
+  onOrbitReset?: () => void;
+  onOrbitBackToChat?: () => void;
 };
 export function BossPanel({
   api,
@@ -161,7 +166,12 @@ export function BossPanel({
   busy,
   setBusy,
   choose,
+  onOrbitRevise,
+  onOrbitSimulateRecovery,
+  onOrbitReset,
+  onOrbitBackToChat,
 }: Props) {
+  const conflictHintId = useId();
   const [stack, setStack] = useState('');
   const [acceptance, setAcceptance] = useState('');
   const [edge, setEdge] = useState('');
@@ -283,6 +293,74 @@ export function BossPanel({
     !!s &&
     (stage === 'REVIEW' || stage === 'RECOVERY') &&
     Object.keys(s.proposal).length > 0;
+  const isOrbitDemo = preview && s?.id === ORBIT_SAMPLE_SESSION_ID;
+  const isOrbitRevised = !!s?.brief.goal.includes('system theme');
+  const orbitBar = isOrbitDemo && (
+    <div className="orbit-review-strip" role="region" aria-label="Simulated sample controls">
+      <div className="orbit-review-strip-meta">
+        <span className="boss-review-preview-tag">Simulated sample</span>
+        <span>
+          {stage === 'REVIEW'
+            ? isOrbitRevised
+              ? 'Stage 5 · Revision 2 (system theme default)'
+              : 'Stage 4 · Revision 1 ready for review'
+            : stage === 'RECOVERY'
+              ? 'Stage 6 · Simulated interrupted restore'
+              : stage === 'DONE'
+                ? 'Stage 6 · Simulated completion'
+                : stage === 'CANCELLED' && s?.restored
+                  ? 'Stage 6 · Simulated restoration complete'
+                  : 'Orbit guided sample'}
+        </span>
+      </div>
+      <div className="orbit-review-strip-actions">
+        {stage === 'REVIEW' && !isOrbitRevised && onOrbitRevise && (
+          <ActionButton
+            type="button"
+            className="synod-button"
+            disabled={busy}
+            onClick={onOrbitRevise}
+            title="Apply simulated follow-up revision: Use the system theme by default."
+          >
+            &ldquo;Use the system theme by default.&rdquo;
+          </ActionButton>
+        )}
+        {stage === 'DONE' && onOrbitSimulateRecovery && (
+          <ActionButton
+            type="button"
+            className="synod-button"
+            disabled={busy}
+            onClick={onOrbitSimulateRecovery}
+            title="Inspect simulated interrupted apply and in-memory file restoration"
+          >
+            Simulate interrupted restore
+          </ActionButton>
+        )}
+        {onOrbitBackToChat && (
+          <ActionButton
+            type="button"
+            className="synod-button"
+            disabled={busy}
+            onClick={onOrbitBackToChat}
+          >
+            <ArrowLeft size={14} />
+            Sample chat
+          </ActionButton>
+        )}
+        {onOrbitReset && (
+          <ActionButton
+            type="button"
+            className="synod-button"
+            disabled={busy}
+            onClick={onOrbitReset}
+          >
+            <RotateCcw size={14} />
+            Restart sample
+          </ActionButton>
+        )}
+      </div>
+    </div>
+  );
   return (
     <div className={`boss-scroll${isReviewSurface ? ' boss-scroll-review' : ''}`} ref={feed}>
       <section className={`boss-panel${isReviewSurface ? ' boss-panel-review' : ''}`}>
@@ -321,9 +399,11 @@ export function BossPanel({
                 </div>
               </details>
             </div>
+            {orbitBar}
           </>
         ) : (
           <>
+            {orbitBar}
             <div className="boss-goal">{s?.brief.goal ?? goal}</div>
             {stage !== 'CANCELLED' && (
               <div className="phase-track" aria-label="Workflow">
@@ -563,6 +643,14 @@ export function BossPanel({
                     </label>
                   </div>
                 )}
+                {stage === 'RECOVERY' && conflicts && (
+                  <p id={conflictHintId} className="boss-action-hint" role="note" data-tone="warning">
+                    <strong>Resume apply &amp; verify is unavailable</strong> because external changes
+                    conflict with proposed files. Choose <strong>Restore original &amp; cancel</strong>{' '}
+                    to revert Synod&rsquo;s matching replacements safely while keeping external edits, or
+                    reconcile the conflicting files first.
+                  </p>
+                )}
                 <div className={`boss-actions${isReviewSurface ? ' boss-actions-review' : ''}`}>
                   {primary[s.stage] ? (
                     <>
@@ -582,6 +670,12 @@ export function BossPanel({
                       <ActionButton
                         className="synod-button synod-primary"
                         disabled={busy || conflicts || (!!prompt && !reply.trim())}
+                        aria-describedby={stage === 'RECOVERY' && conflicts ? conflictHintId : undefined}
+                        title={
+                          stage === 'RECOVERY' && conflicts
+                            ? 'Unavailable while external file conflicts exist; choose Restore original & cancel'
+                            : undefined
+                        }
                         onClick={() =>
                           void submit(
                             stage === 'WAIT_APPROVAL'

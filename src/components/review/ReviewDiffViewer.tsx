@@ -44,7 +44,10 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
     [file.fingerprint, file.before, file.after],
   );
 
-  const [mode, setMode] = useState<ViewMode>(diff ? 'unified' : 'proposed');
+  const [preferredDiff, setPreferredDiff] = useState<'auto' | 'unified' | 'split'>('auto');
+  const [inspectMode, setInspectMode] = useState<'diff' | 'original' | 'proposed'>(
+    diff ? 'diff' : 'proposed',
+  );
   const [page, setPage] = useState(0);
   const [wrap, setWrap] = useState(true);
   const [expandedGaps, setExpandedGaps] = useState<Set<number>>(() => new Set());
@@ -57,19 +60,23 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
     setExpandedGaps(new Set());
     setActiveHunk(0);
     setCopiedTarget(null);
-    setMode((prev) => {
+    setInspectMode((prev) => {
       if (!diff) return prev === 'original' && typeof file.before === 'string' ? 'original' : 'proposed';
-      if (prev === 'split' && !canSplit) return 'unified';
-      return prev;
+      if (prev === 'original' || prev === 'proposed') return prev;
+      return 'diff';
     });
-  }, [file.path, file.fingerprint, diff, file.before, canSplit]);
+  }, [file.path, file.fingerprint, diff, file.before]);
 
   const effectiveMode: ViewMode =
-    !diff && (mode === 'unified' || mode === 'split')
-      ? 'proposed'
-      : mode === 'split' && !canSplit
-        ? 'unified'
-        : mode;
+    inspectMode === 'original' && typeof file.before === 'string'
+      ? 'original'
+      : inspectMode === 'proposed' || !diff
+        ? 'proposed'
+        : preferredDiff === 'unified'
+          ? 'unified'
+          : canSplit
+            ? 'split'
+            : 'unified';
 
   const expandedLines = useMemo(() => {
     if (!diff) return [];
@@ -216,7 +223,8 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
               type="button"
               aria-pressed={effectiveMode === 'unified'}
               onClick={() => {
-                setMode('unified');
+                setPreferredDiff('unified');
+                setInspectMode('diff');
                 setPage(0);
               }}
             >
@@ -228,7 +236,8 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
               type="button"
               aria-pressed={effectiveMode === 'split'}
               onClick={() => {
-                setMode('split');
+                setPreferredDiff('split');
+                setInspectMode('diff');
                 setPage(0);
               }}
             >
@@ -240,7 +249,7 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
               type="button"
               aria-pressed={effectiveMode === 'original'}
               onClick={() => {
-                setMode('original');
+                setInspectMode('original');
                 setPage(0);
               }}
             >
@@ -251,7 +260,7 @@ export function ReviewDiffViewer({ file, isReviewed, canSplit, onToggleReviewed 
             type="button"
             aria-pressed={effectiveMode === 'proposed'}
             onClick={() => {
-              setMode('proposed');
+              setInspectMode('proposed');
               setPage(0);
             }}
           >

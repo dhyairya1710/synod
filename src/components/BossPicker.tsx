@@ -147,7 +147,7 @@ export function BossPicker({
   return (
     <div className="boss-picker" data-preview={preview}>
       <fieldset>
-        <legend className="sr-only">Choose a Boss AI</legend>
+        <legend className="sr-only">Choose how Synod handles workflow stages</legend>
         {!preview && (
           <div className="agent-scan">
             <span role="status">

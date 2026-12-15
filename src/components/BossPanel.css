@@ -484,3 +484,43 @@
   background: var(--synod-canvas);
   border-radius: 0;
 }
+.orbit-review-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--synod-border);
+  background: var(--synod-surface);
+  font-size: 12px;
+  color: var(--synod-text-secondary);
+}
+.orbit-review-strip-meta,
+.orbit-review-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.orbit-review-strip-actions .synod-button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.boss-panel .boss-action-hint {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(234, 187, 103, 0.36);
+  background: rgba(234, 187, 103, 0.08);
+  color: var(--synod-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.boss-panel .boss-action-hint strong {
+  color: var(--synod-text);
+  font-weight: 600;
+}

@@ -61,6 +61,20 @@ import {
   upsertConversationRecord,
   type ConversationStoreState,
 } from '../utils/conversationState';
+import { seedOrbitDemoConversation } from '../conversation/demoAdapter';
+import {
+  isPreviewBoss,
+  resetOrbitPreviewSession,
+  reviseOrbitPreviewSession,
+  simulateOrbitPreviewRecovery,
+  startOrbitPreviewSession,
+} from '../utils/bossPreview';
+import {
+  ORBIT_SAMPLE_CONVERSATION_ID,
+  ORBIT_SAMPLE_SESSION_ID,
+  replaceOrbitConversationRecord,
+} from '../utils/orbitDemoFixture';
+import { writeReviewedMap } from '../utils/review/reviewModel';
 import { useDiscovery } from '../utils/discovery';
 import { StreamLifecycle } from '../utils/streamLifecycle';
 import { ChatWorkspace } from './ChatWorkspace';
@@ -155,6 +169,7 @@ export function SynodOrchestrator({
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const [showWorkflowLauncher, setShowWorkflowLauncher] = useState(false);
   const [creatingChat, setCreatingChat] = useState(false);
+  const [orbitRevised, setOrbitRevised] = useState(false);
   const [sidebarRenameId, setSidebarRenameId] = useState<string | null>(null);
   const [sidebarRenameDraft, setSidebarRenameDraft] = useState('');
   const chatLoadVersion = useRef(0);
@@ -174,7 +189,7 @@ export function SynodOrchestrator({
       const list = await boss.list();
       if (version === bossVersion.current) setRows(list);
     } catch {
-      if (version === bossVersion.current) setError('Could not load recent Boss tasks. Reload to try again.');
+      if (version === bossVersion.current) setError('Could not load recent Synod workflows. Reload to try again.');
     }
   }, [boss]);
   useEffect(() => {
@@ -804,6 +819,79 @@ export function SynodOrchestrator({
       .finally(() => setBusy(false));
   }
   const bossRows = rows.filter((row) => row.goal.toLowerCase().includes(filter.toLowerCase()));
+  const orbitSessionStage =
+    session?.id === ORBIT_SAMPLE_SESSION_ID
+      ? session.stage
+      : rows.find((r) => r.id === ORBIT_SAMPLE_SESSION_ID)?.stage;
+  const exploreOrbitSample = () => {
+    if (!preview || !conversation || !isPreviewBoss(boss)) return;
+    writeReviewedMap(ORBIT_SAMPLE_SESSION_ID, {});
+    const sampleConv = seedOrbitDemoConversation(conversation, false);
+    startOrbitPreviewSession(boss);
+    if (sampleConv) {
+      setChatState((prev) => replaceOrbitConversationRecord(prev, sampleConv));
+      setActiveChatId(sampleConv.id);
+    }
+    setOrbitRevised(false);
+    setShowWorkflowLauncher(false);
+    setSession(undefined);
+    setQuestions([]);
+    setExchange('');
+    setRun(null);
+    runIdRef.current = null;
+    setError('');
+    void refreshBoss();
+  };
+  const reviseOrbitSample = () => {
+    if (!preview || !conversation || !isPreviewBoss(boss)) return;
+    const nextConv = seedOrbitDemoConversation(conversation, true);
+    const nextSess = reviseOrbitPreviewSession(boss);
+    if (nextConv) {
+      setChatState((prev) => replaceOrbitConversationRecord(prev, nextConv));
+    }
+    setOrbitRevised(true);
+    if (nextSess && session?.id === ORBIT_SAMPLE_SESSION_ID) {
+      setSession(nextSess);
+    }
+    void refreshBoss();
+  };
+  const openOrbitReviewCentre = () => {
+    if (!preview || !isPreviewBoss(boss)) return;
+    startOrbitPreviewSession(boss);
+    openBoss(ORBIT_SAMPLE_SESSION_ID);
+  };
+  const simulateOrbitRecovery = () => {
+    if (!preview || !isPreviewBoss(boss)) return;
+    const recoverySession = simulateOrbitPreviewRecovery(boss);
+    if (recoverySession) {
+      setSession(recoverySession);
+      void refreshBoss();
+    }
+  };
+  const resetOrbitSample = () => {
+    if (!preview || !conversation || !isPreviewBoss(boss)) return;
+    writeReviewedMap(ORBIT_SAMPLE_SESSION_ID, {});
+    const freshConv = seedOrbitDemoConversation(conversation, false);
+    const freshSess = resetOrbitPreviewSession(boss);
+    if (freshConv) {
+      setChatState((prev) => replaceOrbitConversationRecord(prev, freshConv));
+    }
+    setOrbitRevised(false);
+    if (freshSess && session?.id === ORBIT_SAMPLE_SESSION_ID) {
+      setSession(freshSess);
+    }
+    void refreshBoss();
+  };
+  const backToOrbitConversation = () => {
+    if (!preview || !conversation) return;
+    const restored = seedOrbitDemoConversation(conversation, orbitRevised);
+    if (restored) {
+      setChatState((prev) => replaceOrbitConversationRecord(prev, restored));
+    }
+    setSession(undefined);
+    setShowWorkflowLauncher(false);
+    setActiveChatId(ORBIT_SAMPLE_CONVERSATION_ID);
+  };
   function approve(node: SynodStepNode) {
     if (!task || node.status.state !== 'needs_approval') return;
     void perform(async () => {
@@ -966,271 +1054,287 @@ export function SynodOrchestrator({
           const failedConversations = filteredConversations.filter((conv) =>
             isConversationFailed(chatState, conv.id),
           );
-          const attentionBoss = bossRows.filter((row) =>
-            row.stage === 'WAIT_APPROVAL' ||
-            row.stage === 'REVIEW' ||
-            row.stage === 'RECOVERY' ||
-            row.stage === 'BLOCKED',
+          const attentionBoss = bossRows.filter(
+            (row) =>
+              row.stage === 'WAIT_APPROVAL' ||
+              row.stage === 'REVIEW' ||
+              row.stage === 'RECOVERY' ||
+              row.stage === 'BLOCKED',
           );
           const attentionRuns = filteredRuns.filter((item) => {
             const st = item.active_status?.split(': ').at(-1);
             return st === 'failed' || st === 'blocked' || st === 'needs_approval';
           });
-          if (!failedConversations.length && !attentionBoss.length && !attentionRuns.length) {
-            return null;
-          }
+          const attentionBossIds = new Set(attentionBoss.map((row) => row.id));
+          const attentionRunIds = new Set(attentionRuns.map((item) => item.id));
+          const remainingBossRows = bossRows.filter((row) => !attentionBossIds.has(row.id));
+          const remainingRuns = filteredRuns.filter((item) => !attentionRunIds.has(item.id));
           return (
-            <div className="rail-attention-group">
+            <>
+              {(failedConversations.length > 0 ||
+                attentionBoss.length > 0 ||
+                attentionRuns.length > 0) && (
+                <div className="rail-attention-group">
+                  <div className="rail-section-head">
+                    <h2>Needs attention</h2>
+                  </div>
+                  {failedConversations.map((conv) => {
+                    const selectedConv =
+                      !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
+                    return (
+                      <ActionButton
+                        key={`att-chat-${conv.id}`}
+                        type="button"
+                        className="run-row"
+                        onKeyDown={moveTaskFocus}
+                        aria-current={selectedConv || undefined}
+                        disabled={busy || loading || !!streamId || !!chatState.deletingIds[conv.id]}
+                        onClick={() => void selectConversation(conv.id)}
+                        title={`${conv.title} — Failed`}
+                      >
+                        <i data-state="failed" aria-hidden="true" />
+                        <span className="truncated">{conv.title}</span>
+                        <small>Failed</small>
+                      </ActionButton>
+                    );
+                  })}
+                  {attentionBoss.map((row) => (
+                    <ActionButton
+                      key={`att-boss-${row.id}`}
+                      type="button"
+                      className="run-row"
+                      onKeyDown={moveTaskFocus}
+                      aria-current={row.id === session?.id || undefined}
+                      disabled={busy || loading || !!streamId}
+                      onClick={() => openBoss(row.id)}
+                      title={`${row.goal} — ${row.stage}`}
+                    >
+                      <i
+                        data-state={
+                          row.stage === 'BLOCKED' || row.stage === 'RECOVERY'
+                            ? 'failed'
+                            : 'needs_approval'
+                        }
+                        aria-hidden="true"
+                      />
+                      <span className="truncated">{row.goal}</span>
+                      <small>
+                        {row.stage === 'WAIT_APPROVAL'
+                          ? 'Approve'
+                          : row.stage === 'REVIEW'
+                            ? 'Review'
+                            : row.stage === 'RECOVERY'
+                              ? 'Recover'
+                              : 'Blocked'}
+                      </small>
+                    </ActionButton>
+                  ))}
+                  {attentionRuns.map((item) => {
+                    const st = item.active_status?.split(': ').at(-1);
+                    return (
+                      <ActionButton
+                        key={`att-run-${item.id}`}
+                        type="button"
+                        className="run-row"
+                        onKeyDown={moveTaskFocus}
+                        aria-current={item.id === task?.id || undefined}
+                        disabled={busy || !!streamId}
+                        onClick={() => {
+                          mobileRail.current?.close();
+                          setShowWorkflowLauncher(false);
+                          setActiveChatId(null);
+                          void selectRun(item.id);
+                        }}
+                        title={item.goal}
+                      >
+                        <i data-state={st} aria-hidden="true" />
+                        <span className="truncated">{item.goal}</span>
+                        <small>{st === 'needs_approval' ? 'Review' : 'Failed'}</small>
+                      </ActionButton>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="rail-section-head">
-                <h2>Needs attention</h2>
+                <h2>Conversations</h2>
               </div>
-              {failedConversations.map((conv) => {
-                const selectedConv =
-                  !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
-                return (
-                  <ActionButton
-                    key={`att-chat-${conv.id}`}
-                    type="button"
-                    className="run-row"
-                    onKeyDown={moveTaskFocus}
-                    aria-current={selectedConv || undefined}
-                    disabled={busy || loading || !!streamId || !!chatState.deletingIds[conv.id]}
-                    onClick={() => void selectConversation(conv.id)}
-                    title={`${conv.title} — Failed`}
-                  >
-                    <i data-state="failed" aria-hidden="true" />
-                    <span className="truncated">{conv.title}</span>
-                    <small>Failed</small>
-                  </ActionButton>
-                );
-              })}
-              {attentionBoss.map((row) => (
+              {groupConversationsByRecency(filteredConversations).map((group) => (
+                <div className="rail-recency-group" key={group.label}>
+                  <div className="rail-recency-label">{group.label}</div>
+                  {group.items.map((conv) => {
+                    const streamingConv = isConversationStreaming(chatState, conv.id);
+                    const failedConv = isConversationFailed(chatState, conv.id);
+                    const deletingConv = !!chatState.deletingIds[conv.id];
+                    const selectedConv =
+                      !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
+                    const isRowRenaming = sidebarRenameId === conv.id;
+                    const formattedTime = new Date(conv.updatedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+
+                    if (isRowRenaming) {
+                      return (
+                        <form
+                          className="chat-nav-rename"
+                          key={conv.id}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const next = sidebarRenameDraft.trim();
+                            if (!next) return;
+                            void renameConversation(conv.id, next).finally(() =>
+                              setSidebarRenameId(null),
+                            );
+                          }}
+                        >
+                          <InputField
+                            aria-label={`New title for ${conv.title}`}
+                            value={sidebarRenameDraft}
+                            autoFocus
+                            onChange={(e) => setSidebarRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setSidebarRenameId(null);
+                              }
+                            }}
+                          />
+                          <ActionButton
+                            type="submit"
+                            className="synod-icon-button"
+                            aria-label="Save conversation title"
+                          >
+                            <Check size={14} />
+                          </ActionButton>
+                          <ActionButton
+                            type="button"
+                            className="synod-icon-button"
+                            aria-label="Cancel rename"
+                            onClick={() => setSidebarRenameId(null)}
+                          >
+                            <X size={14} />
+                          </ActionButton>
+                        </form>
+                      );
+                    }
+
+                    return (
+                      <div className="chat-nav-row" key={conv.id} data-deleting={deletingConv}>
+                        <ActionButton
+                          type="button"
+                          className="run-row"
+                          onKeyDown={moveTaskFocus}
+                          aria-current={selectedConv || undefined}
+                          disabled={busy || loading || !!streamId || deletingConv}
+                          onClick={() => void selectConversation(conv.id)}
+                          title={
+                            conv.title +
+                            ' · ' +
+                            formattedTime +
+                            (conv.workspace ? ' · ' + conv.workspace : '')
+                          }
+                        >
+                          {(streamingConv || failedConv) && (
+                            <i
+                              data-state={streamingConv ? 'streaming' : 'failed'}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="truncated">{conv.title}</span>
+                        </ActionButton>
+                        <div className="chat-nav-hover-tools">
+                          <time className="chat-nav-time" dateTime={conv.updatedAt}>
+                            {formattedTime}
+                          </time>
+                          <ActionButton
+                            type="button"
+                            className="synod-icon-button chat-nav-action"
+                            aria-label={`Rename ${conv.title}`}
+                            title="Rename conversation"
+                            disabled={deletingConv}
+                            onClick={() => {
+                              setSidebarRenameId(conv.id);
+                              setSidebarRenameDraft(conv.title);
+                            }}
+                          >
+                            <Pencil size={13} />
+                          </ActionButton>
+                          <ActionButton
+                            type="button"
+                            className="synod-icon-button chat-nav-action"
+                            aria-label={`Delete ${conv.title}`}
+                            title="Delete conversation"
+                            disabled={deletingConv}
+                            onClick={() => void deleteConversation(conv.id)}
+                          >
+                            <Trash2 size={13} />
+                          </ActionButton>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+              {!filteredConversations.length && (
+                <p>{filter ? 'No matching conversations.' : 'Start a conversation with Synod.'}</p>
+              )}
+
+              <div className="rail-section-head">
+                <h2>Workflows</h2>
                 <ActionButton
-                  key={`att-boss-${row.id}`}
+                  type="button"
+                  className="rail-section-btn"
+                  disabled={busy || loading || !!streamId}
+                  onClick={() => openWorkflowLauncher()}
+                  title="Start a staged file-editing workflow"
+                >
+                  <GitBranch size={12} />
+                  New
+                </ActionButton>
+              </div>
+              {remainingBossRows.map((row) => (
+                <ActionButton
                   type="button"
                   className="run-row"
                   onKeyDown={moveTaskFocus}
+                  key={row.id}
                   aria-current={row.id === session?.id || undefined}
                   disabled={busy || loading || !!streamId}
                   onClick={() => openBoss(row.id)}
-                  title={`${row.goal} — ${row.stage}`}
+                  title={row.goal + ' · ' + row.stage}
                 >
-                  <i
-                    data-state={
-                      row.stage === 'BLOCKED' || row.stage === 'RECOVERY'
-                        ? 'failed'
-                        : 'needs_approval'
-                    }
-                    aria-hidden="true"
-                  />
+                  <i aria-hidden="true" />
                   <span className="truncated">{row.goal}</span>
-                  <small>
-                    {row.stage === 'WAIT_APPROVAL'
-                      ? 'Approve'
-                      : row.stage === 'REVIEW'
-                        ? 'Review'
-                        : row.stage === 'RECOVERY'
-                          ? 'Recover'
-                          : 'Blocked'}
-                  </small>
+                  <small>{row.stage === 'WAIT_APPROVAL' ? 'Approve' : row.stage.toLowerCase()}</small>
                 </ActionButton>
               ))}
-              {attentionRuns.map((item) => {
-                const st = item.active_status?.split(': ').at(-1);
-                return (
-                  <ActionButton
-                    key={`att-run-${item.id}`}
-                    type="button"
-                    className="run-row"
-                    onKeyDown={moveTaskFocus}
-                    aria-current={item.id === task?.id || undefined}
-                    disabled={busy || !!streamId}
-                    onClick={() => {
-                      mobileRail.current?.close();
-                      setShowWorkflowLauncher(false);
-                      setActiveChatId(null);
-                      void selectRun(item.id);
-                    }}
-                    title={item.goal}
-                  >
-                    <i data-state={st} aria-hidden="true" />
-                    <span className="truncated">{item.goal}</span>
-                    <small>{st === 'needs_approval' ? 'Review' : 'Failed'}</small>
-                  </ActionButton>
-                );
-              })}
-            </div>
+              <RunList
+                runs={remainingRuns}
+                currentId={task?.id}
+                approvedCount={task?.steps.filter((s) => s.status.state === 'approved').length ?? 0}
+                disabled={busy || !!streamId}
+                onSelect={(id) => {
+                  mobileRail.current?.close();
+                  setShowWorkflowLauncher(false);
+                  setActiveChatId(null);
+                  void selectRun(id);
+                }}
+              />
+              {!filteredRuns.length && !bossRows.length ? (
+                <p>
+                  {loading
+                    ? 'Loading workflows…'
+                    : filter
+                      ? 'No matching workflows.'
+                      : 'No file workflows yet.'}
+                </p>
+              ) : !remainingRuns.length && !remainingBossRows.length ? (
+                <p>All workflows appear in Needs attention above.</p>
+              ) : null}
+            </>
           );
         })()}
-
-        <div className="rail-section-head">
-          <h2>Conversations</h2>
-        </div>
-        {groupConversationsByRecency(filteredConversations).map((group) => (
-          <div className="rail-recency-group" key={group.label}>
-            <div className="rail-recency-label">{group.label}</div>
-            {group.items.map((conv) => {
-              const streamingConv = isConversationStreaming(chatState, conv.id);
-              const failedConv = isConversationFailed(chatState, conv.id);
-              const deletingConv = !!chatState.deletingIds[conv.id];
-              const selectedConv =
-                !inBoss && !task && !showWorkflowLauncher && activeChatId === conv.id;
-              const isRowRenaming = sidebarRenameId === conv.id;
-              const formattedTime = new Date(conv.updatedAt).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              });
-
-              if (isRowRenaming) {
-                return (
-                  <form
-                    className="chat-nav-rename"
-                    key={conv.id}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const next = sidebarRenameDraft.trim();
-                      if (!next) return;
-                      void renameConversation(conv.id, next).finally(() =>
-                        setSidebarRenameId(null),
-                      );
-                    }}
-                  >
-                    <InputField
-                      aria-label={`New title for ${conv.title}`}
-                      value={sidebarRenameDraft}
-                      autoFocus
-                      onChange={(e) => setSidebarRenameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.stopPropagation();
-                          setSidebarRenameId(null);
-                        }
-                      }}
-                    />
-                    <ActionButton
-                      type="submit"
-                      className="synod-icon-button"
-                      aria-label="Save conversation title"
-                    >
-                      <Check size={14} />
-                    </ActionButton>
-                    <ActionButton
-                      type="button"
-                      className="synod-icon-button"
-                      aria-label="Cancel rename"
-                      onClick={() => setSidebarRenameId(null)}
-                    >
-                      <X size={14} />
-                    </ActionButton>
-                  </form>
-                );
-              }
-
-              return (
-                <div className="chat-nav-row" key={conv.id} data-deleting={deletingConv}>
-                  <ActionButton
-                    type="button"
-                    className="run-row"
-                    onKeyDown={moveTaskFocus}
-                    aria-current={selectedConv || undefined}
-                    disabled={busy || loading || !!streamId || deletingConv}
-                    onClick={() => void selectConversation(conv.id)}
-                    title={
-                      conv.title +
-                      ' · ' +
-                      formattedTime +
-                      (conv.workspace ? ' · ' + conv.workspace : '')
-                    }
-                  >
-                    {(streamingConv || failedConv) && (
-                      <i
-                        data-state={streamingConv ? 'streaming' : 'failed'}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="truncated">{conv.title}</span>
-                  </ActionButton>
-                  <div className="chat-nav-hover-tools">
-                    <time className="chat-nav-time" dateTime={conv.updatedAt}>
-                      {formattedTime}
-                    </time>
-                    <ActionButton
-                      type="button"
-                      className="synod-icon-button chat-nav-action"
-                      aria-label={`Rename ${conv.title}`}
-                      title="Rename conversation"
-                      disabled={deletingConv}
-                      onClick={() => {
-                        setSidebarRenameId(conv.id);
-                        setSidebarRenameDraft(conv.title);
-                      }}
-                    >
-                      <Pencil size={13} />
-                    </ActionButton>
-                    <ActionButton
-                      type="button"
-                      className="synod-icon-button chat-nav-action"
-                      aria-label={`Delete ${conv.title}`}
-                      title="Delete conversation"
-                      disabled={deletingConv}
-                      onClick={() => void deleteConversation(conv.id)}
-                    >
-                      <Trash2 size={13} />
-                    </ActionButton>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-        {!filteredConversations.length && (
-          <p>{filter ? 'No matching conversations.' : 'Start a conversation with Synod.'}</p>
-        )}
-
-        <div className="rail-section-head">
-          <h2>Workflows</h2>
-          <ActionButton
-            type="button"
-            className="rail-section-btn"
-            disabled={busy || loading || !!streamId}
-            onClick={() => openWorkflowLauncher()}
-            title="Start a staged file-editing workflow"
-          >
-            <GitBranch size={12} />
-            New
-          </ActionButton>
-        </div>
-        {bossRows.map((row) => (
-          <ActionButton
-            type="button"
-            className="run-row"
-            onKeyDown={moveTaskFocus}
-            key={row.id}
-            aria-current={row.id === session?.id || undefined}
-            disabled={busy || loading || !!streamId}
-            onClick={() => openBoss(row.id)}
-            title={row.goal + ' · ' + row.stage}
-          >
-            <i aria-hidden="true" />
-            <span className="truncated">{row.goal}</span>
-            <small>{row.stage === 'WAIT_APPROVAL' ? 'Approve' : row.stage.toLowerCase()}</small>
-          </ActionButton>
-        ))}
-        <RunList
-          runs={filteredRuns}
-          currentId={task?.id}
-          approvedCount={task?.steps.filter((s) => s.status.state === 'approved').length ?? 0}
-          disabled={busy || !!streamId}
-          onSelect={(id) => {
-            mobileRail.current?.close();
-            setShowWorkflowLauncher(false);
-            setActiveChatId(null);
-            void selectRun(id);
-          }}
-        />
-        {!filteredRuns.length && !bossRows.length && (
-          <p>{loading ? 'Loading workflows…' : filter ? 'No matching workflows.' : 'No file workflows yet.'}</p>
-        )}
       </nav>
       <footer>
         {terminal && (
@@ -1483,6 +1587,10 @@ export function SynodOrchestrator({
               if (session) newTask();
               else changeView(() => setQuestions([]), true);
             }}
+            onOrbitRevise={preview ? reviseOrbitSample : undefined}
+            onOrbitSimulateRecovery={preview ? simulateOrbitRecovery : undefined}
+            onOrbitReset={preview ? resetOrbitSample : undefined}
+            onOrbitBackToChat={preview ? backToOrbitConversation : undefined}
           />
         ) : !task && showWorkflowLauncher ? (
           <div className="home grain">
@@ -1595,6 +1703,18 @@ export function SynodOrchestrator({
                 );
               }
             }}
+            onExploreSample={preview ? exploreOrbitSample : undefined}
+            orbitSampleState={
+              preview
+                ? {
+                    revised: orbitRevised,
+                    sessionStage: orbitSessionStage,
+                    onOpenReview: openOrbitReviewCentre,
+                    onRevise: reviseOrbitSample,
+                    onReset: resetOrbitSample,
+                  }
+                : undefined
+            }
           />
         ) : (
           <div className="workspace-body" data-sheet={sheet}>
