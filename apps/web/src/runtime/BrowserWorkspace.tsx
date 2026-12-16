@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Compass, PanelLeft, Search, Settings, ShieldCheck, SquarePen, X } from 'lucide-react';
+import { PanelLeft, Search, Settings, ShieldCheck, SquarePen, X } from 'lucide-react';
 import { ChatWorkspace } from '@synod/ui/chat/ChatWorkspace';
 import { ActionButton, InputField } from '@synod/ui/components/Controls';
 import { CONVERSATION_LIMITS } from '@synod/shared/conversation/validation';
@@ -83,11 +83,10 @@ function ModelDialog({ chat, selected, save, close }: {
   );
 }
 
-export function BrowserWorkspace({ chat, online, children, openDemo }: {
+export function BrowserWorkspace({ chat, online, children }: {
   chat: WebChat;
   online: boolean;
   children?: ReactNode;
-  openDemo(): void;
 }) {
   const [session] = useState(() => chatSession(chat));
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
@@ -199,9 +198,6 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
           : query ? 'No matching conversations' : 'No conversations yet'}</p>}
       </nav>
       <footer>
-        <ActionButton className="rail-item" onClick={() => { mobile.current?.close(); openDemo(); }}>
-          <Compass size={17} />Open demo<small>Simulated</small>
-        </ActionButton>
         <ActionButton className="rail-item" onClick={() => { mobile.current?.close(); setSettings(true); }}>
           <Settings size={17} />Conversation settings
         </ActionButton>
@@ -229,7 +225,6 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
         streaming={streaming} stop={() => void session.stop()}
         commands={[
           { label: 'Choose workspace', run: chooseWorkspace },
-          { label: 'Open demo', detail: 'Simulated', run: openDemo },
           ...data.summaries.map(item => ({ label: item.title, detail: 'Chat', run: () => choose(item.id) })),
         ]}
         notice={<>
@@ -260,10 +255,9 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
         <section className="studio-start">
           <ShieldCheck size={28} />
           <h1>Chat-only session</h1>
-          <p>This server supports conversations. Open Synod desktop for workspace files, workflows and review.</p>
+          <p>This browser-chat preview supports persistent local and OpenAI-compatible conversations. Workspace file workflows are not enabled in this build.</p>
           <div>
             <ActionButton className="synod-button synod-primary" onClick={() => view.change('chat')}>Back to chat</ActionButton>
-            <ActionButton className="synod-button" onClick={openDemo}>Open simulated demo</ActionButton>
           </div>
         </section>
       </WorkspaceShell>

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { subscribeWorkflow } from '@synod/shared/contracts/subscriptions';
 import { routes } from '@synod/shared/workflows/boss';
 import { persistRoutes, readRoutes } from '@synod/shared/utils/setup';
+import { demoRuntime } from '@synod/demo/adapters/demoRuntime';
 import type { Connection } from './connection';
 import { bootstrap, createRuntime } from './createRuntime';
 
@@ -66,13 +67,19 @@ describe('web runtime selection', () => {
     expect(bootstrap()).toEqual({ kind: 'electron', state: 'error' });
     expect(createRuntime({ desktop: true, demo: true })).toEqual({ kind: 'electron', state: 'error' });
   });
+  it('does not attach demo runtime in browser bootstrap even if demo flag is passed without factory', () => {
+    expect(createRuntime({ desktop: false, demo: true })).toEqual({
+      kind: 'web',
+      state: 'unavailable',
+    });
+  });
 });
 
 describe('explicit demo runtime', () => {
   it('cannot acquire native services or call providers even with a direct route', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const r = ready(createRuntime({ ...browser, demo: true }));
+    const r = ready(createRuntime({ ...browser, demo: true, readyFactory: demoRuntime }));
     expect(r.kind).toBe('demo');
     expect(r.terminal).toBeUndefined();
     expect(r.controls).toBeUndefined();
@@ -94,7 +101,7 @@ describe('explicit demo runtime', () => {
       getItem: (k: string) => values.get(k),
       setItem: (k: string, v: string) => values.set(k, v),
     });
-    const demo = ready(createRuntime({ ...browser, demo: true }));
+    const demo = ready(createRuntime({ ...browser, demo: true, readyFactory: demoRuntime }));
     persistRoutes({ ...routes, plan: 'desktop' });
     persistRoutes(routes, true);
     expect(readRoutes().plan).toBe('desktop');
@@ -114,7 +121,7 @@ describe('explicit demo runtime', () => {
 
   it('streams simulated events and resets workflow history on a fresh launch', async () => {
     vi.useFakeTimers();
-    const demo = () => ready(createRuntime({ ...browser, demo: true }));
+    const demo = () => ready(createRuntime({ ...browser, demo: true, readyFactory: demoRuntime }));
     const r = demo();
     expect(r.initialEvents?.('preview-audit')).toHaveLength(15);
     const run = await r.workflows.initRun({ goal: 'Synthetic' });
@@ -132,7 +139,7 @@ describe('explicit demo runtime', () => {
   it('provides isolated in-memory conversation only in explicit demo mode without network calls', async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
-    const r = ready(createRuntime({ ...browser, demo: true }));
+    const r = ready(createRuntime({ ...browser, demo: true, readyFactory: demoRuntime }));
     expect(r.conversation).toBeDefined();
     const conv = await r.conversation!.create();
     const reply = await r.conversation!.send({

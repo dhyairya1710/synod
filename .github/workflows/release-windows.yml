@@ -1,0 +1,52 @@
+name: Windows Release Build (MSVC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+
+jobs:
+  package-windows:
+    name: Build & Package Windows x64 (MSVC)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Prepare workspace-drive TEMP for Windows Cargo tests
+        shell: pwsh
+        run: |
+          $tmp = Join-Path "${{ runner.temp }}" "cargo-tmp"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install npm dependencies
+        run: npm ci --ignore-scripts
+      - name: Run full verification suite (MSVC)
+        run: npm run verify
+      - name: Build release embedded binary (MSVC)
+        run: npm run build:embedded -- --release
+      - name: Run embedded web smoke test
+        run: node tests/e2e/embedded-web-smoke.mjs
+      - name: Package Windows release zip & SHA256SUMS.txt
+        run: node scripts/package-release.mjs
+      - name: Verify zip & SHA-256 checksum
+        shell: pwsh
+        run: |
+          Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256 | Format-List
+          Get-Content .\release\SHA256SUMS.txt
+      - name: Upload Windows release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: synod-v0.1.0-windows-x64
+          path: |
+            release/synod-v0.1.0-windows-x64.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error

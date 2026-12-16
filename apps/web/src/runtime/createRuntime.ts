@@ -1,10 +1,11 @@
-import { demoRuntime } from '@synod/demo/adapters/demoRuntime';
+import type { Runtime } from '@synod/shared/contracts/runtime';
 import type { Connection } from './connection';
 import { isWebTransport, webRuntime } from './webRuntime';
 
 interface Launch {
   desktop: boolean;
   demo: boolean;
+  readyFactory?: () => Runtime;
   bridge?: unknown;
   web?: unknown;
   embedded?: boolean;
@@ -16,7 +17,7 @@ export function createRuntime(launch: Launch): Connection {
     if (launch.desktop || launch.bridge !== undefined) {
       return { state: 'error', kind: 'electron' };
     }
-    if (launch.demo) return { state: 'ready', runtime: demoRuntime() };
+    if (launch.demo && launch.readyFactory) return { state: 'ready', runtime: launch.readyFactory() };
   } catch {
     return { state: 'error', kind: launch.demo ? 'demo' : 'electron' };
   }
@@ -38,7 +39,7 @@ export function createRuntime(launch: Launch): Connection {
 export function bootstrap(): Connection {
   return createRuntime({
     desktop: window.location.hash === '#synod-desktop',
-    demo: import.meta.env.MODE === 'demo',
+    demo: false,
     get bridge() {
       return (window as unknown as { electronAPI?: unknown }).electronAPI;
     },

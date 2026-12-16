@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { runCommand, rustEnv } from './build-embedded.mjs';
+import { ensureShellOnPath, mergeEnv, runCommand, rustEnv } from './build-embedded.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
+const allowTempZig = process.argv.slice(2).includes('--use-temp-zig');
 
 runCommand('npm', ['run', 'typecheck']);
 runCommand('npm', ['run', 'lint']);
@@ -9,7 +10,16 @@ runCommand('npm', ['test']);
 runCommand('npm', ['run', 'build:web']);
 runCommand('npm', ['run', 'build:electron']);
 
-const { toolchain, env } = rustEnv();
+let rustConfig;
+try {
+  rustConfig = rustEnv({ allowTempZig });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+
+const { toolchain } = rustConfig;
+const env = ensureShellOnPath(rustConfig.env);
 const prefix = toolchain ? [toolchain] : [];
 runCommand('cargo', [...prefix, 'test', '--workspace', '--manifest-path', 'engine/Cargo.toml'], env);
 runCommand(
@@ -20,5 +30,5 @@ runCommand(
 runCommand(
   'cargo',
   [...prefix, 'test', '--manifest-path', 'engine/Cargo.toml', '-p', 'synod-web', '--features', 'embed-ui'],
-  { ...env, SYNOD_WEB_DIST: path.join(repoRoot, 'dist') },
+  mergeEnv(env, { SYNOD_WEB_DIST: path.join(repoRoot, 'dist') }),
 );

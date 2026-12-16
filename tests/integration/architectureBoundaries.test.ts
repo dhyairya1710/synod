@@ -100,6 +100,10 @@ describe('architectural package boundaries', () => {
       'windowMinimize',
       'createTerminal',
       'installedAgents',
+      'Open demo',
+      'Open simulated demo',
+      'orbitDemoFixture',
+      'demoRuntime',
     ]) {
       expect(bundle).not.toContain(forbidden);
     }

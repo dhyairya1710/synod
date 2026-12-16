@@ -57,8 +57,9 @@ describe('web discovery and isolation', () => {
     expect(markup).not.toMatch(/Open demo|workspace|Retry connection/);
     const standalone = createRuntime(browser);
     expect(standalone.state).toBe('unavailable');
-    expect(renderToStaticMarkup(<RuntimeProvider initial={standalone}>workspace</RuntimeProvider>))
-      .toContain('Open demo');
+    const standaloneHtml = renderToStaticMarkup(<RuntimeProvider initial={standalone}>workspace</RuntimeProvider>);
+    expect(standaloneHtml).toContain('Local server unavailable');
+    expect(standaloneHtml).not.toMatch(/Open demo|Open simulated demo|desktop app/);
   });
 
   it.each([null, {}, { read: 7 }, [], { get read() { throw Error('private'); } }])(
