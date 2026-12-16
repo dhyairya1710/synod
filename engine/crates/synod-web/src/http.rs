@@ -1,4 +1,4 @@
-use crate::{assets, auth::Session, conversations};
+use crate::{assets, auth::Session, conversations, workflows, workspace};
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -16,6 +16,8 @@ pub(crate) struct Context {
     pub origin: String,
     pub session: Session,
     pub chat: synod_conversation::Service,
+    pub workspace: Option<Arc<workspace::Workspace>>,
+    pub workflows: Option<Arc<workflows::Workflows>>,
     pub streams: Arc<tokio::sync::Semaphore>,
 }
 
@@ -36,9 +38,9 @@ pub(crate) fn router(ctx: Arc<Context>) -> Router {
                 Json(json!({
                     "version": 1,
                     "embeddedFrontend": cfg!(feature = "embed-ui"),
-                    "conversation": true, "workflows": false, "streaming": true,
+                    "conversation": true, "workflows": ctx.workflows.is_some(), "streaming": true,
                     "provider": ctx.chat.provider_status(),
-                    "terminal": false, "fileModification": false, "workspaceInspection": false
+                    "terminal": false, "fileModification": cfg!(windows) && ctx.workflows.is_some(), "workspaceInspection": ctx.workspace.is_some()
                 }))
             }),
         )
@@ -60,6 +62,16 @@ fn is_api(path: &str) -> bool {
 }
 
 async fn fallback(State(ctx): State<Arc<Context>>, req: Request) -> Response {
+    if workflows::matches(req.uri().path()) {
+        return workflows::handle(&ctx, req)
+            .await
+            .unwrap_or_else(|response| response);
+    }
+    if workspace::matches(req.uri().path()) {
+        return workspace::handle(&ctx, req)
+            .await
+            .unwrap_or_else(|response| response);
+    }
     if conversations::matches(req.uri().path()) {
         return conversations::handle(&ctx, req).await;
     }
@@ -102,8 +114,10 @@ fn validate(req: &Request, ctx: &Context) -> Result<(), Response> {
         return Err(error(StatusCode::BAD_REQUEST, "invalid_host"));
     }
     let bootstrap = uri.path() == BOOTSTRAP && req.method() == Method::POST;
-    let mutation =
-        conversations::matches(uri.path()) && !matches!(*req.method(), Method::GET | Method::HEAD);
+    let mutation = (conversations::matches(uri.path())
+        || workspace::matches(uri.path())
+        || workflows::matches(uri.path()))
+        && !matches!(*req.method(), Method::GET | Method::HEAD);
     if (bootstrap || mutation || headers.contains_key(header::ORIGIN))
         && !single(headers, header::ORIGIN, &ctx.origin)
     {
@@ -116,6 +130,8 @@ fn validate(req: &Request, ctx: &Context) -> Result<(), Response> {
         return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
     if conversations::limit(req) == 0
+        && workspace::limit(req) == 0
+        && workflows::limit(req) == 0
         && (headers.contains_key(header::TRANSFER_ENCODING)
             || (headers.contains_key(header::CONTENT_LENGTH)
                 && !single(headers, header::CONTENT_LENGTH, "0")))
@@ -150,4 +166,24 @@ async fn guard(State(ctx): State<Arc<Context>>, req: Request, next: Next) -> Res
         headers.insert(name, HeaderValue::from_static(value));
     }
     response
+}
+pub(crate) async fn parse_json<T: serde::de::DeserializeOwned>(
+    req: Request,
+    max: usize,
+) -> Result<T, Response> {
+    let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
+    if !types
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+        || types.next().is_some()
+        || req.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        return Err(error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected_json"));
+    }
+    let bytes = axum::body::to_bytes(req.into_body(), max)
+        .await
+        .map_err(|_| error(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large"))?;
+    serde_json::from_slice(&bytes).map_err(|_| error(StatusCode::BAD_REQUEST, "invalid_json"))
 }

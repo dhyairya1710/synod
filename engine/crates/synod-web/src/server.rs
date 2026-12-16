@@ -19,20 +19,38 @@ const DRAIN: Duration = Duration::from_secs(2);
 pub(crate) struct Server {
     listener: TcpListener,
     context: Arc<Context>,
-    // Retained for a future, separately authorized workspace capability.
-    _workspace: std::path::PathBuf,
 }
 
 impl Server {
+    #[cfg(test)]
     pub(crate) async fn bind(port: u16) -> io::Result<Self> {
         Self::with_chat(port, synod_conversation::Service::from_env()).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn with_chat(
         port: u16,
         chat: synod_conversation::Service,
     ) -> io::Result<Self> {
-        let workspace = std::env::current_dir()?.canonicalize()?;
+        Self::configured(port, chat, None, None).await
+    }
+
+    pub(crate) async fn configured(
+        port: u16,
+        chat: synod_conversation::Service,
+        root: Option<&std::path::Path>,
+        profile: Option<&std::path::Path>,
+    ) -> io::Result<Self> {
+        let workspace = root
+            .map(crate::workspace::Workspace::open)
+            .transpose()?
+            .map(Arc::new);
+        let workflows = workspace
+            .as_ref()
+            .map(|workspace| {
+                crate::workflows::Workflows::open(workspace.clone(), profile, chat.clone())
+            })
+            .transpose()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
             .map_err(|err| {
@@ -50,14 +68,12 @@ impl Server {
             origin: format!("http://{authority}"),
             authority,
             session: Session::new()?,
+            workspace,
+            workflows,
             chat,
             streams: Arc::new(tokio::sync::Semaphore::new(12)),
         });
-        Ok(Self {
-            listener,
-            context,
-            _workspace: workspace,
-        })
+        Ok(Self { listener, context })
     }
 
     pub(crate) fn origin(&self) -> &str {
@@ -73,6 +89,7 @@ impl Server {
         shutdown: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
         let chat = self.context.chat.clone();
+        let workflows = self.context.workflows.clone();
         let service = TowerToHyperService::new(http::router(self.context));
         let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
@@ -129,6 +146,9 @@ impl Server {
             }
         };
         drop(self.listener);
+        if let Some(service) = workflows {
+            let _ = timeout(Duration::from_secs(5), service.shutdown()).await;
+        }
         let _ = timeout(Duration::from_secs(5), chat.shutdown()).await;
         if timeout(DRAIN, async { while tasks.join_next().await.is_some() {} })
             .await

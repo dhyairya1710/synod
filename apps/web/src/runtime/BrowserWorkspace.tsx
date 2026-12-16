@@ -8,17 +8,23 @@ import { WorkspaceShell, Wordmark } from '@synod/ui/workspace/WorkspaceShell';
 import {
   groupConversationsByRecency, isConversationFailed, isConversationStreaming,
 } from '@synod/shared/conversation/state';
+import { workflowSession } from './workflowSession';
+import type { ProjectAPI, WorkflowsAPI } from '@synod/shared/contracts/native';
+import { ProjectStudio } from './ProjectStudio';
 import { chatSession } from './chatSession';
 import { validModel } from '../adapters/webConversation';
 import { ConnectionStatus, ModelDialog } from './ModelSetup';
 import type { WebChat } from './webRuntime';
 import './BrowserWorkspace.css';
 
-export function BrowserWorkspace({ chat, online, children }: {
+export function BrowserWorkspace({ chat, online, children, project, workflows }: {
+  project?: ProjectAPI;
+  workflows?: WorkflowsAPI;
   chat: WebChat;
   online: boolean;
   children?: ReactNode;
 }) {
+  const [runs] = useState(() => workflows && workflowSession(workflows));
   const [session] = useState(() => chatSession(chat));
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const { active, data, model } = state;
@@ -151,6 +157,7 @@ export function BrowserWorkspace({ chat, online, children }: {
         </>}
         status={<ConnectionStatus model={model} open={openSettings}
           status={chat.provider.valid ? state.modelStatus : 'configuration'} />}
+        files={project ? () => view.change('ide') : undefined}
         search={() => showSidebar(true)} settings={openSettings} newChat={() => choose(null)}
         streaming={streaming} stop={() => void session.stop()}
         commands={[
@@ -170,6 +177,7 @@ export function BrowserWorkspace({ chat, online, children }: {
               draft={state.drafts[active ?? ''] ?? ''} onDraftChange={session.draft} inputRef={input}
               repoPath={label} onEditLabel={editLabel}
               providerStatus={{ available: ready, model, reason }}
+              onStartWorkflow={runs && (seed => { runs.compose(seed); view.change('ide'); })}
               onOpenSettings={openSettings}
               isStreaming={streaming} isCreating={!active && state.creating}
               isDeleting={!!active && !!data.deletingIds[active]}
@@ -181,7 +189,10 @@ export function BrowserWorkspace({ chat, online, children }: {
               onRename={session.rename}
               onDelete={async id => { setRemoving(id); confirm.current?.showModal(); }}
               onDismissError={session.dismiss}
-            />} />
+            />}>
+        {project ? <ProjectStudio project={project} active={view.mode === 'ide'} runs={runs}
+          model={model} ready={ready} settings={openSettings} /> : null}
+      </WorkspaceShell>
       <dialog className="synod-dialog web-label" closedby="any" ref={labelDialog} aria-label="Chat label">
         <form method="dialog" onSubmit={() => setLabel(labelDraft.trim())}>
           <div className="dialog-heading">

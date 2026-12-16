@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, HelpCircle, X } from 'lucide-react';
-import type { Session } from '@synod/shared/workflows/boss';
+import type { ReviewSource } from '@synod/shared/workflows/reviewModel';
 import type { ReviewStageInfo, ReviewTotals } from '@synod/shared/workflows/reviewModel';
 
 type Props = {
-  session: Session;
+  session: ReviewSource;
   stageInfo: ReviewStageInfo;
   totals: ReviewTotals;
   reviewedCount: number;

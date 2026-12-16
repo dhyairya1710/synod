@@ -155,6 +155,36 @@ impl Service {
         self.provider.status()
     }
 
+    /// One tool-free provider request. Workflow callers own the deadline,
+    /// cancellation and persistence. No chat history is read or appended.
+    pub async fn generate_isolated(
+        &self,
+        model: &str,
+        system: &str,
+        input: String,
+        emit: impl FnMut(&str),
+    ) -> Result<()> {
+        if !model::model(model) {
+            return Err(Error::UnsupportedModel);
+        }
+        if system.len() > 8192 || input.len() > 256 * 1024 {
+            return Err(Error::InvalidInput);
+        }
+        let messages = vec![
+            PromptMessage {
+                role: "system",
+                content: system.to_owned(),
+            },
+            PromptMessage {
+                role: "user",
+                content: input,
+            },
+        ];
+        self.provider
+            .generate(self.provider.client()?, model.to_owned(), messages, emit)
+            .await
+    }
+
     // One blocking operation at a time, including read/modify/write. Moving the
     // owned guard into the closure makes admission safe if the HTTP future drops.
     async fn run<T: Send + 'static>(

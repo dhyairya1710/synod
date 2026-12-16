@@ -1,7 +1,7 @@
 import { ReviewTabs } from './ReviewTabs';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import type { Session } from '@synod/shared/workflows/boss';
+import type { ReviewSource } from '@synod/shared/workflows/reviewModel';
 import {
   buildReviewFiles,
   countReviewedFiles,
@@ -73,7 +73,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
-export const ChangeReview = memo(function ChangeReview({ s }: { s: Session }) {
+export const ChangeReview = memo(function ChangeReview({ s }: { s: ReviewSource }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [containerWidth, setContainerWidth] = useState<number>(700);

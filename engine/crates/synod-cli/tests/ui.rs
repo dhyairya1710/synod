@@ -26,7 +26,10 @@ fn ui_help_port_errors_and_occupied_listener_leave_no_database() {
     let help = cli(dir.path()).arg("--help").output().unwrap();
     assert!(help.status.success());
     let usage = String::from_utf8(help.stdout).unwrap();
-    assert!(usage.contains("--port") && usage.contains("--no-open"));
+    assert!(usage.contains("--port") && usage.contains("--no-open") && usage.contains("--workspace"));
+    let invalid = cli(dir.path()).args(["--workspace", "missing", "--no-open"]).output().unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
     for args in [["--port", "65536"], ["--host", "0.0.0.0"]] {
         assert_eq!(
             cli(dir.path())

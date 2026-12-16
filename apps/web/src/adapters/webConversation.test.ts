@@ -48,6 +48,27 @@ function browser(conversations?: ConversationTransport, metadata: unknown = prov
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('browser chat discovery', () => {
+  it('requires a workspace grant and never inspects files during chat', async () => {
+    vi.useFakeTimers();
+    const workspace = { info: vi.fn(), list: vi.fn(), read: vi.fn() };
+    for (const enabled of [true, false]) {
+      const base = browser(transport());
+      const session = webRuntime({
+        ...base, workspace,
+        read: async name => ({ ...await base.read(name) as object, workspaceInspection: enabled }),
+      });
+      const off = session.subscribe(vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+      const status = session.getSnapshot();
+      if (status.state !== 'connected' || !status.chat) throw Error('Expected chat');
+      expect(Boolean(status.project)).toBe(enabled);
+      expect(await status.chat.api.list()).toEqual([summary]);
+      expect(await status.chat.api.send(input)).toEqual(record);
+      off();
+    }
+    for (const method of Object.values(workspace)) expect(method).not.toHaveBeenCalled();
+  });
+
   it('accepts authenticated v1 with an unconfigured local fallback and ignores private fields', async () => {
     vi.useFakeTimers();
     const net = vi.fn();

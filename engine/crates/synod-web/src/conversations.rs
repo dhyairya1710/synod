@@ -4,7 +4,7 @@ use crate::{
 };
 use axum::{
     Json,
-    body::{Body, to_bytes},
+    body::Body,
     extract::Request,
     http::{Method, StatusCode as Code, header},
     response::{IntoResponse, Response},
@@ -70,22 +70,8 @@ fn failure(reason: Error) -> Response {
 }
 
 async fn json<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
-    let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
-    if !types
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-        || types.next().is_some()
-        || req.headers().contains_key(header::CONTENT_ENCODING)
-    {
-        return Err(error(Code::UNSUPPORTED_MEDIA_TYPE, "expected_json"));
-    }
     let max = limit(&req);
-    let bytes = to_bytes(req.into_body(), max)
-        .await
-        .map_err(|_| error(Code::PAYLOAD_TOO_LARGE, "body_too_large"))?;
-    serde_json::from_slice(&bytes).map_err(|_| error(Code::BAD_REQUEST, "invalid_json"))
+    crate::http::parse_json(req, max).await
 }
 
 #[derive(Clone)]

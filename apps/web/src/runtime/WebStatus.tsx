@@ -24,7 +24,9 @@ export function WebSessionView({ session }: { session: WebRuntime }) {
   const status = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const fallback = <WebStatusView status={status} retry={session.retry} />;
   if (status.state === 'error' || !status.chat) return fallback;
-  return <BrowserWorkspace chat={status.chat} online={status.state === 'connected'}>
+  return <BrowserWorkspace chat={status.chat} online={status.state === 'connected'}
+    project={status.state === 'connected' ? status.project : undefined}
+    workflows={status.state === 'connected' ? status.workflows : undefined}>
     {status.state !== 'connected' && fallback}
   </BrowserWorkspace>;
 }

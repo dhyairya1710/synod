@@ -76,6 +76,9 @@ impl From<CliRunner> for RunnerKind {
 enum Commands {
     /// Serve the local browser UI on IPv4 loopback.
     Ui {
+        /// Authorize browser inspection of this local project only.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
         /// Print a private launch link to the terminal instead of opening a browser.
         #[arg(long)]
         no_open: bool,
@@ -279,8 +282,8 @@ fn expand_path(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
 }
 
 fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    if let Commands::Ui { port, no_open } = cli.command {
-        return Ok(synod_web::run(synod_web::Config { port, no_open })?);
+    if let Commands::Ui { port, no_open, workspace } = cli.command {
+        return Ok(synod_web::run(synod_web::Config { port, no_open, workspace })?);
     }
     let mut store = SqliteStore::open(expand_path(&cli.db)?)?;
 

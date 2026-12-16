@@ -15,7 +15,7 @@ pub(crate) struct Preference {
     model: String,
 }
 
-fn valid(model: &str) -> bool {
+pub(crate) fn valid(model: &str) -> bool {
     model.is_empty()
         || (model.len() <= 120
             && (model.as_bytes()[0].is_ascii_alphanumeric() || model.starts_with('_'))
