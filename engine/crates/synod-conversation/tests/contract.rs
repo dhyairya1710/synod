@@ -134,7 +134,7 @@ async fn electron_greeting_advice_history_and_no_project_mutation() {
     assert_eq!(chat.summary.title, "New conversation");
     let instruction = include_str!("../src/system.txt").replace("\r\n", "\n");
     assert!(
-        include_str!("../../../../src/conversation/prompt.ts")
+        include_str!("../../../../packages/shared/conversation/prompt.ts")
             .replace("\r\n", "\n")
             .contains(&instruction)
     );
