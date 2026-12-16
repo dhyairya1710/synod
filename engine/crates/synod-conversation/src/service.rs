@@ -144,6 +144,13 @@ impl Service {
             provider: Arc::new(provider),
         }
     }
+    pub async fn check_model(&self, selected: &str) -> Result<ModelCheck> {
+        if !selected.is_empty() && !model::model(selected) {
+            return Err(Error::UnsupportedModel);
+        }
+        Ok(self.provider.check(selected).await)
+    }
+
     pub fn provider_status(&self) -> ProviderStatus {
         self.provider.status()
     }

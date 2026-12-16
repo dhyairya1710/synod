@@ -14,9 +14,13 @@ use std::convert::Infallible;
 use synod_conversation::{Error, Feed, Submission, Uuid};
 use tokio::sync::OwnedSemaphorePermit;
 
+const MODEL_CHECK: &str = "/api/v1/preferences/chat-model/check";
 const ROOT: &str = "/api/v1/conversations";
 pub(crate) fn matches(path: &str) -> bool {
-    path == ROOT || path.starts_with("/api/v1/conversations/") || path == model_preference::PATH
+    path == MODEL_CHECK
+        || path == ROOT
+        || path.starts_with("/api/v1/conversations/")
+        || path == model_preference::PATH
 }
 
 pub(crate) fn limit(req: &Request) -> usize {
@@ -25,6 +29,7 @@ pub(crate) fn limit(req: &Request) -> usize {
         return 0;
     }
     match *req.method() {
+        Method::POST if path == MODEL_CHECK => 256,
         Method::PUT if path == model_preference::PATH => 256,
         Method::POST if path == ROOT => 32 * 1024,
         Method::POST if path.ends_with("/messages") => 400 * 1024,
@@ -114,6 +119,22 @@ async fn route(ctx: &Context, req: Request) -> Result<Response, Response> {
     let method = req.method().clone();
     let wrong = || error(Code::METHOD_NOT_ALLOWED, "method_not_allowed");
     let unknown = || error(Code::NOT_FOUND, "unknown_api");
+    if path == MODEL_CHECK {
+        if method != Method::POST {
+            return Err(wrong());
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Check {
+            model: String,
+        }
+        let body: Check = json(req).await?;
+        let _permit = ctx
+            .streams
+            .try_acquire()
+            .map_err(|_| failure(Error::Capacity))?;
+        return Ok(Json(chat.check_model(&body.model).await.map_err(failure)?).into_response());
+    }
     if path == model_preference::PATH {
         let update = match method {
             Method::GET | Method::HEAD => None,

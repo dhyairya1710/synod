@@ -17,7 +17,7 @@
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
     if (!response.ok) {
-      if (path.startsWith('conversations') || path === 'preferences/chat-model') {
+      if (path.startsWith('conversations') || path.startsWith('preferences/chat-model')) {
         const reason = await response.json().catch(() => null);
         const code = reason?.error?.code;
         throw failure(typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? code : 'request_failed');
@@ -97,6 +97,7 @@
   };
   const chatModel = Object.freeze({
     get: async () => (await ready)('preferences/chat-model', 'GET'),
+    check: async model => (await ready)('preferences/chat-model/check', 'POST', { model }),
     set: async model => (await ready)('preferences/chat-model', 'PUT', { model }),
   });
   Object.defineProperty(window, 'synodWeb', {

@@ -63,6 +63,31 @@ afterEach(() => {
 });
 
 describe('browser workspace lifecycle', () => {
+  it('keeps metadata checks and verified replies scoped to the selected model', async () => {
+    const { session, snapshot, api, release } = await start();
+    expect(snapshot().modelStatus).toBeUndefined();
+    session.checked('team/original', 'available');
+    expect(snapshot().modelStatus).toBe('available');
+    const pending = deferred<Conversation>();
+    api.send.mockReturnValueOnce(pending.promise);
+    await session.select(a);
+    const sending = session.send('Hi');
+    await session.saveModel('team/new', 'reachable');
+    session.checked('team/original', 'unreachable');
+    pending.resolve(thread(a, pair(a, 'complete', 'Original model')));
+    await sending;
+    expect(snapshot().modelStatus).toBe('reachable');
+    await session.select(b);
+    await session.send('Question');
+    expect(snapshot().modelStatus).toBe('responded');
+    api.send.mockRejectedValueOnce(new ChatError('provider_unavailable'));
+    await session.send('Question');
+    expect(snapshot().modelStatus).toBe('unreachable');
+    await session.saveModel('');
+    expect(snapshot().modelStatus).toBeUndefined();
+    release();
+  });
+
   it('passes the optional label only at creation and keeps it out of model requests', async () => {
     const { api, session, release } = await start();
     await session.select(null);

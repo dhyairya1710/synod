@@ -456,6 +456,35 @@ async fn authenticated_stream_stops_after_first_delta_and_matches_storage() {
 }
 
 #[tokio::test]
+async fn model_check_requires_login_origin_and_bounded_model_only() {
+    use synod_conversation::{Provider, Service};
+    let chat = Service::new(None, Provider::new(Some("invalid"), None, true));
+    let live = Live::started(Server::with_chat(0, chat).await.unwrap());
+    let auth = live.login().await;
+    let route = "POST /api/v1/preferences/chat-model/check";
+    let origin = format!("Origin: http://{}\r\n", live.authority);
+    assert_eq!(live.request(route, &live.authority, &origin).await.0, 401);
+    assert_eq!(live.request(route, &live.authority, &auth).await.0, 403);
+    for (body, status) in [
+        (r#"{"model":"x","url":"invalid"}"#.to_owned(), 400),
+        (r#"{"model":"bad id"}"#.into(), 400),
+        ("x".repeat(257), 413),
+        (r#"{"model":"x"}"#.into(), 200),
+    ] {
+        let data = format!(
+            "{origin}{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len() + 2
+        );
+        let (code, _, response) = live.request(route, &live.authority, &data).await;
+        assert_eq!(code, status);
+        if code == 200 {
+            assert!(response.contains("configuration"));
+        }
+    }
+    live.finish().await;
+}
+
+#[tokio::test]
 async fn model_preference_requires_auth_and_exact_origin_and_rejects_unknown_fields() {
     let live = Live::start(0).await;
     let auth = live.login().await;

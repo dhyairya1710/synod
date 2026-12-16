@@ -164,7 +164,7 @@ fn request_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
-fn model(s: &str) -> bool {
+pub(crate) fn model(s: &str) -> bool {
     (1..=120).contains(&s.len())
         && (s.as_bytes()[0].is_ascii_alphanumeric() || s.starts_with('_'))
         && s.bytes()

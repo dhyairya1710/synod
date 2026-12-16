@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Settings,
   Square,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -38,8 +39,9 @@ interface ChatWorkspaceProps {
   preview: boolean;
   repoPath: string;
   onChooseFolder?: () => void;
+  onEditLabel?: () => void;
   providerStatus: ConversationProviderStatus;
-  onSaveChatModel: (model: string) => Promise<void>;
+  onSaveChatModel?: (model: string) => Promise<void>;
   onOpenSettings: () => void;
   workflowDisabled?: boolean;
   results?: { id: string; title: string; stage: Stage; open(): void }[];
@@ -89,6 +91,7 @@ export function ChatWorkspace({
   preview,
   repoPath,
   onChooseFolder,
+  onEditLabel,
   providerStatus,
   onSaveChatModel,
   onOpenSettings,
@@ -215,6 +218,7 @@ export function ChatWorkspace({
   };
 
   const handleSaveInlineModel = async () => {
+    if (!onSaveChatModel) return;
     const trimmed = modelInput.trim();
     const check = getProviderCapability(trimmed);
     if (!check.supported) {
@@ -256,7 +260,8 @@ export function ChatWorkspace({
     );
   };
 
-  const providerSetupCard = !providerStatus.available && (
+  const needsSetup = !onSaveChatModel && !providerStatus.available;
+  const providerSetupCard = !providerStatus.available && onSaveChatModel && (
     <section className="chat-provider-card" aria-label="Chat model setup">
       <div className="chat-provider-card-head">
         <strong>
@@ -333,7 +338,7 @@ export function ChatWorkspace({
         placeholder={
           providerStatus.available
             ? 'Ask anything, explore an idea, or describe a change…'
-            : 'Configure a model above to start chatting…'
+            : needsSetup ? 'Write a draft…' : 'Configure a model above to start chatting…'
         }
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
@@ -344,7 +349,14 @@ export function ChatWorkspace({
           }
         }}
       />
+      {needsSetup && <p className="chat-disabled">{providerStatus.reason}</p>}
       <div className="composer-line">
+        {onEditLabel && !conversation && <ActionButton
+          type="button" className="composer-chip label-choice" aria-label="Chat label"
+          title={repoPath || 'Chat label'} onClick={onEditLabel}>
+          <Tag size={14} />
+          <span className="truncated">{repoPath || 'Chat label'}</span>
+        </ActionButton>}
         {onChooseFolder && <ActionButton
           type="button"
           className="composer-chip folder-choice"
@@ -357,17 +369,17 @@ export function ChatWorkspace({
           <ChevronDown size={13} />
         </ActionButton>}
 
-        <ActionButton
+        {(!needsSetup || !isEmpty) && <ActionButton
           type="button"
           className="composer-chip"
           onClick={onOpenSettings}
-          title="Configure conversation model and workspace defaults"
+          title="Set up chat model"
         >
           <span className="truncated">
-            {providerStatus.available ? providerStatus.model : 'Model unavailable'}
+            {providerStatus.available ? providerStatus.model : needsSetup ? 'Set up model' : 'Model unavailable'}
           </span>
           <ChevronDown size={13}/>
-        </ActionButton>
+        </ActionButton>}
 
         {onStartWorkflow && <ActionButton
           type="button"
@@ -502,7 +514,7 @@ export function ChatWorkspace({
                 </h2>
                 {conversation.workspace && (
                   <span className="chat-pill truncated" title={conversation.workspace}>
-                    {folderName(conversation.workspace)}
+                    {onEditLabel ? conversation.workspace : folderName(conversation.workspace)}
                   </span>
                 )}
                 {preview && <span className="chat-pill">Demo preview</span>}
@@ -548,7 +560,12 @@ export function ChatWorkspace({
         <div className="chat-empty-wrap">
           <section className="chat-empty-center">
             <SynodMark />
-            <h1>What are we building?</h1>
+            <h1>{needsSetup ? 'Connect a chat model' : 'What are we building?'}</h1>
+            {needsSetup && <>
+              <p className="chat-empty-subtitle">Choose a local model or connect an OpenAI-compatible provider.</p>
+              <ActionButton className="synod-button synod-primary" onClick={onOpenSettings}
+                aria-haspopup="dialog">Set up model</ActionButton>
+            </>}
             {preview && (
               <p className="chat-empty-subtitle">
                 Simulated replies and workflows. No project access.
@@ -557,7 +574,7 @@ export function ChatWorkspace({
             {providerSetupCard}
             {errorBanner}
             {composer}
-            <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>
+            {!needsSetup && <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>}
             {preview && onExploreSample && (
               <div className="chat-sample-entry">
                 <ActionButton

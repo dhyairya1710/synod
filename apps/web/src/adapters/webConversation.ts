@@ -22,6 +22,25 @@ export interface ConversationTransport {
 export interface ModelTransport {
   get(): Promise<{ model: string }>;
   set(model: string): Promise<{ model: string }>;
+  check?(model: string): Promise<unknown>;
+}
+
+export interface ModelCheck {
+  status: 'available' | 'missing' | 'reachable' | 'unreachable' | 'authentication' | 'configuration';
+  models: string[];
+}
+
+export function modelFeedback({ status, models }: ModelCheck, model: string) {
+  switch (status) {
+    case 'available': return 'Connection check passed. Your provider lists this model.';
+    case 'missing': return 'The provider does not list this model. Check its ID or choose another model.';
+    case 'unreachable': return 'Provider unreachable. Start the model server and test again, or check Advanced setup.';
+    case 'authentication': return 'The provider rejected the connection. Check your key on the host and restart Synod.';
+    case 'configuration': return 'The host configuration is invalid. Check Advanced setup, then restart Synod.';
+    case 'reachable': return model ? 'Provider reachable. It did not confirm this model ID.'
+      : models.length ? 'Provider reachable. Choose a model or enter its ID.'
+      : 'Provider reachable. Enter the model ID manually.';
+  }
 }
 
 export interface ProviderInfo {
@@ -37,10 +56,10 @@ const errors = {
   interrupted: 'The response was interrupted. Check the saved reply before sending again.',
   delivery_unknown: 'The provider may have received this message. Check the saved reply before sending again.',
   malformed: 'Synod could not verify the conversation data. Check your server version.',
-  provider_configuration: 'Check SYNOD_CHAT_URL and SYNOD_CHAT_KEY on the host, then restart Synod.',
-  provider_authentication: 'The provider rejected authentication. Check SYNOD_CHAT_KEY on the host.',
+  provider_configuration: 'Check your provider in Advanced setup, then restart Synod.',
+  provider_authentication: 'The provider rejected authentication. Check your key on the host and restart Synod.',
   provider_rate_limited: 'The provider rate limit was reached. Wait before trying again.',
-  provider_unavailable: 'The model server is unavailable. Check that it is running and verify SYNOD_CHAT_URL.',
+  provider_unavailable: 'The model server is unreachable. Start it and test the connection in chat settings.',
   provider_rejected: 'The provider rejected the request. Check the selected model ID.',
   unsupported_model: 'Choose a named OpenAI-compatible chat model.',
   invalid_response: 'The provider returned an empty or invalid response.',
@@ -101,7 +120,23 @@ export function validModel(model: unknown): model is string {
   return typeof model === 'string' && model === model.trim() && getProviderCapability(model).supported;
 }
 
-export function modelPreferences(transport?: ModelTransport) {
+interface ModelPreferences {
+  load(): Promise<string>;
+  save(model: string): Promise<void>;
+  check?(model: string): Promise<ModelCheck>;
+}
+
+function parseModelCheck(value: unknown): ModelCheck {
+  check(object(value) && value.version === 1);
+  const { status, models } = value;
+  check(status === 'available' || status === 'missing' || status === 'reachable' ||
+    status === 'unreachable' || status === 'authentication' || status === 'configuration');
+  // The host checks the complete catalog but returns only a bounded list of suggestions.
+  check(Array.isArray(models) && models.length <= 100 && models.every(validModel));
+  return { status, models: [...models] };
+}
+
+export function modelPreferences(transport?: ModelTransport): ModelPreferences | undefined {
   if (!transport || typeof transport.get !== 'function' || typeof transport.set !== 'function') return;
   const parse = (value: unknown) => {
     check(object(value) && (value.model === '' || validModel(value.model)));
@@ -109,6 +144,10 @@ export function modelPreferences(transport?: ModelTransport) {
   };
   return {
     load: async () => parse(await call(() => transport.get())),
+    check: typeof transport.check !== 'function' ? undefined : async (model: string) => {
+      if (model && !validModel(model)) throw new ChatError('unsupported_model');
+      return parseModelCheck(await call(() => transport.check!(model)));
+    },
     save: async (model: string) => {
       if (model && !validModel(model)) throw new ChatError('unsupported_model');
       check(parse(await call(() => transport.set(model))) === model);

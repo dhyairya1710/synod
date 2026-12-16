@@ -7,14 +7,17 @@ import {
   setPendingSubmission, settleConversationSendSuccess, upsertConversationRecord,
   type ConversationStoreState,
 } from '@synod/shared/conversation/state';
-import { chatError, ChatError, validModel } from '../adapters/webConversation';
+import { chatError, ChatError, validModel, type ModelCheck } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
+
+export type ModelStatus = ModelCheck['status'] | 'responded' | 'failed';
 
 interface Snapshot {
   data: ConversationStoreState;
   active: string | null;
   drafts: Record<string, string>;
   model: string;
+  modelStatus?: ModelStatus;
   initializing: boolean;
   creating: boolean;
   notice: string;
@@ -258,12 +261,23 @@ export function chatSession({ api, preferences }: WebChat) {
       const saved = await api.send(input);
       if (!current(id, revision)) return;
       flush();
-      update({ data: settleConversationSendSuccess(state.data, id, requestId, saved) });
+      const reply = saved.messages.at(-1);
+      update({
+        data: settleConversationSendSuccess(state.data, id, requestId, saved),
+        ...(input.model === state.model && reply?.role === 'assistant' && reply.status === 'complete'
+          ? { modelStatus: 'responded' as const } : {}),
+      });
       attempts.delete(id);
     } catch (reason) {
       if (!current(id, revision)) return;
       flush();
       const error = chatError(reason);
+      if (input.model === state.model) {
+        if (error.code === 'provider_unavailable') update({ modelStatus: 'unreachable' });
+        else if (error.code === 'provider_configuration') update({ modelStatus: 'configuration' });
+        else if (error.code === 'provider_authentication') update({ modelStatus: 'authentication' });
+        else if (error.code.startsWith('provider_') || error.code === 'invalid_response') update({ modelStatus: 'failed' });
+      }
       const terminal = state.data.threads[id]?.messages.find(m => m.id === attempt.assistant);
       const committed = terminal?.status === 'error';
       update({ data: setPendingSubmission(state.data, id, {
@@ -404,11 +418,15 @@ export function chatSession({ api, preferences }: WebChat) {
       void history();
       if (state.active && state.data.pendingByConversation[state.active]?.status !== 'sending') void reconcile(state.active);
     },
-    async saveModel(model: string) {
+    checked(model: string, status: ModelCheck['status']) {
+      if (state.model === model) update({ modelStatus: status });
+    },
+    async saveModel(model: string, modelStatus?: ModelCheck['status']) {
       if (model && !validModel(model)) throw new ChatError('unsupported_model');
       const revision = epoch;
       await preferences?.save(model);
-      if (revision === epoch) update({ model, notice: preferences ? '' : 'This server only supports model selection for this tab.' });
+      if (revision === epoch) update({ model, modelStatus,
+        notice: preferences ? '' : 'This server only supports model selection for this tab.' });
     },
     clearNotice() { update({ notice: '' }); },
     dismiss() {
