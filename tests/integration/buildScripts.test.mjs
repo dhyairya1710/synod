@@ -288,6 +288,7 @@ describe('package-release Windows release packaging', () => {
         checkFreshness: true,
       });
 
+      expect(result.binarySha256).toMatch(/^[a-f0-9]{64}$/);
       expect(result.zipName).toBe('synod-v0.1.0-windows-x64.zip');
       expect(existsSync(result.zipPath)).toBe(true);
       expect(existsSync(result.sumsPath)).toBe(true);

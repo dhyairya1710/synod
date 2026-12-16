@@ -70,6 +70,7 @@ export function verifySha256Sums(sumsFilePath, baseDir = path.dirname(sumsFilePa
       throw new Error(`Invalid SHA256SUMS line: ${line}`);
     }
     const [, expectedHash, fileName] = match;
+    if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(fileName)) throw new Error('Invalid checksum filename.');
     const targetPath = path.join(baseDir, fileName);
     if (!existsSync(targetPath)) {
       throw new Error(`Checksum target missing: ${targetPath}`);
@@ -119,73 +120,29 @@ export function findNewestSourceMtime(repoRoot = DEFAULT_REPO_ROOT) {
 export function generateReadmeTxt(version) {
   return [
     `Synod v${version} Developer Preview (Windows x64)`,
-    '=================================================',
     '',
-    'Synod is a local-first AI workspace powered by a single native executable (`synod.exe`)',
-    'with an embedded browser interface. No Node.js or Electron installation is required.',
+    'Extract all five files. In PowerShell in this folder, run .\\synod.exe ui',
+    'A browser opens automatically. Keep PowerShell open. Press Ctrl+C to stop.',
+    'If needed, run .\\synod.exe ui --no-open and use the private link once.',
+    'Do not share that link. Restart Synod for a fresh link after a refresh.',
     '',
-    '1. Verify Your Download (Recommended)',
-    '-----------------------------------',
-    'In PowerShell inside the folder containing the downloaded files:',
-    `  Get-FileHash .\\synod-v${version}-windows-x64.zip -Algorithm SHA256`,
-    'Compare the printed hash with the value in SHA256SUMS.txt.',
+    'Choose Set up model. Start Ollama with a chat model installed, then choose',
+    'a listed model or enter its exact ID. Test connection and save the model.',
+    'A listing check does not send a chat. Send a short message to verify replies.',
+    'Restart Synod and select your conversation in the sidebar to continue.',
     '',
-    '2. Installation',
-    '---------------',
-    'Extract all files from the zip archive into a permanent folder outside your downloads or',
-    'AppData folders, for example:',
-    '  C:\\Users\\<you>\\Tools\\Synod\\',
+    'Advanced setup',
+    'The default provider is http://127.0.0.1:11434/v1/chat/completions.',
+    'For another compatible provider, set SYNOD_CHAT_URL to the full HTTPS chat',
+    'completions URL and SYNOD_CHAT_KEY if needed in the launching environment.',
+    'Restart Synod after changing them. Only use providers you trust. They receive',
+    'sent messages and may charge for requests. No model is included.',
     '',
-    '3. Configure Your AI Model Provider',
-    '-----------------------------------',
-    'Synod connects to any OpenAI-compatible Chat Completions endpoint configured via host',
-    'environment variables before running `synod.exe ui`. API keys stay on your machine and',
-    'are never sent to the browser UI.',
+    'Chat history is stored locally under %LOCALAPPDATA%\\synod\\chat-v1\\.',
+    'The model ID is saved separately under %LOCALAPPDATA%\\synod\\web-v1\\.',
+    'Close any other instance before opening the same profile.',
     '',
-    'Example A - Local Ollama server (no API key needed):',
-    '  $env:SYNOD_CHAT_URL = "http://127.0.0.1:11434/v1/chat/completions"',
-    '  $env:SYNOD_CHAT_MODEL = "llama3.2"',
-    '  .\\synod.exe ui',
-    '',
-    'Example B - Local LM Studio server:',
-    '  $env:SYNOD_CHAT_URL = "http://127.0.0.1:1234/v1/chat/completions"',
-    '  $env:SYNOD_CHAT_MODEL = "local-model"',
-    '  .\\synod.exe ui',
-    '',
-    'Example C - Remote OpenAI-compatible API:',
-    '  $env:SYNOD_CHAT_URL = "https://api.openai.com/v1/chat/completions"',
-    '  $env:SYNOD_CHAT_KEY = "sk-..."',
-    '  $env:SYNOD_CHAT_MODEL = "gpt-4o-mini"',
-    '  .\\synod.exe ui',
-    '',
-    'Optional settings:',
-    '  SYNOD_CHAT_STREAM=1|0        Enable (default 1) or disable SSE streaming.',
-    '  .\\synod.exe ui --port 4310   Bind a fixed loopback port.',
-    '  .\\synod.exe ui --no-open     Print the origin without opening a browser tab.',
-    '',
-    'Press Ctrl+C in the terminal window to stop the local Synod server cleanly.',
-    '',
-    '4. Local Data Storage Locations (Windows)',
-    '-----------------------------------------',
-    '  Web conversations SQLite DB:   %LOCALAPPDATA%\\synod\\chat-v1\\',
-    '  Web model preference store:    %LOCALAPPDATA%\\synod\\web-v1\\',
-    '  CLI run state database (--db): %XDG_DATA_HOME%\\synod\\synod.db or %HOME%\\.local\\share\\synod\\synod.db',
-    '',
-    'Important: Do not launch synod.exe from inside %LOCALAPPDATA% or above %LOCALAPPDATA%;',
-    'run it from your user home directory, install folder, or a project folder.',
-    '',
-    '5. Troubleshooting & Known Limitations',
-    '--------------------------------------',
-    '- Windows Defender SmartScreen: This Developer Preview binary is unsigned. Inspect',
-    '  SHA256SUMS.txt before choosing "More info -> Run anyway" if SmartScreen prompts.',
-    '- "Session not authorized" / 401: One-time ?ticket=... URLs expire on first use or restart.',
-    '  Stop synod.exe (Ctrl+C), run `synod.exe ui` again, and open the fresh URL.',
-    '- Database busy: Only one `synod.exe ui` process should use the same local chat store.',
-    '- Developer Preview Scope: Local AI Chat, session auth, SQLite persistence, and model',
-    '  preferences are ready for preview. Native browser multi-agent orchestration and browser',
-    '  IDE workspace controls are actively progressing and documented in RELEASE_NOTES.md.',
-    '',
-    'License: MIT OR Apache-2.0 (see LICENSE-MIT, LICENSE-APACHE, and THIRD_PARTY_NOTICES.txt).',
+    'See LICENSE-MIT, LICENSE-APACHE and THIRD_PARTY_NOTICES.txt.',
     '',
   ].join('\r\n');
 }
@@ -321,6 +278,33 @@ export function listZipEntries(zipPath) {
     .filter(Boolean);
 }
 
+export function extractZipEntrySha256(zipPath, entryName) {
+  if (process.platform === 'win32') {
+    const psScript = [
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$z = [System.IO.Compression.ZipFile]::OpenRead('${zipPath.replace(/'/g, "''")}')`,
+      `try { $e = $z.GetEntry('${entryName.replace(/'/g, "''")}'); if (-not $e) { throw 'Missing entry' }; $s = $e.Open(); try { $sha = [System.Security.Cryptography.SHA256]::Create(); try { ([BitConverter]::ToString($sha.ComputeHash($s)) -replace '-','').ToLowerInvariant() } finally { $sha.Dispose() } } finally { $s.Dispose() } } finally { $z.Dispose() }`,
+    ].join('; ');
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+    if (res.status !== 0) {
+      throw new Error(`Failed to hash zip entry ${entryName}: ${res.stderr || res.stdout || res.status}`);
+    }
+    return res.stdout.trim().toLowerCase();
+  }
+
+  const res = spawnSync('unzip', ['-p', zipPath, entryName], {
+    stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.status !== 0) {
+    throw new Error(`Failed to extract zip entry ${entryName}: ${res.stderr?.toString() || res.status}`);
+  }
+  return createHash('sha256').update(res.stdout).digest('hex');
+}
+
 export function packageWindowsRelease(options = {}) {
   const repoRoot = options.repoRoot ?? DEFAULT_REPO_ROOT;
   const version = options.version ?? readPackageVersion(repoRoot);
@@ -373,6 +357,10 @@ export function packageWindowsRelease(options = {}) {
     const expectedEntries = ['LICENSE-APACHE', 'LICENSE-MIT', 'README.txt', 'THIRD_PARTY_NOTICES.txt', 'synod.exe'];
     const entries = assertSafeArchiveEntries(listZipEntries(zipPath), expectedEntries);
 
+    const binarySha256 = sha256File(binaryPath);
+    if (extractZipEntrySha256(zipPath, 'synod.exe') !== binarySha256) {
+      throw new Error('Archived executable differs from the release build.');
+    }
     const zipHash = sha256File(zipPath);
     writeFileSync(sumsPath, `${zipHash} *${zipName}\n`, 'utf8');
 
@@ -381,6 +369,7 @@ export function packageWindowsRelease(options = {}) {
       zipName,
       zipPath,
       sumsPath,
+      binarySha256,
       sha256: zipHash,
       sizeBytes: statSync(zipPath).size,
       binarySizeBytes: binaryStat.size,
