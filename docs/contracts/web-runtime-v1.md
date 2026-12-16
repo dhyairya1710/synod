@@ -33,6 +33,7 @@ Success returns JSON `{"version":1,"token":"<bearer>"}`. The independent 256-bit
 | `GET /api/v1/session` | `{"version":1,"authenticated":true}` |
 | `GET /api/v1/capabilities` | Version 1, boolean `embeddedFrontend`, true values for `conversation` and `streaming`, a `provider` object, and false values for `workflows`, `terminal`, `fileModification` and `workspaceInspection` |
 | `/api/v1/conversations` and children | [Conversation CRUD, SSE submission and stop](conversation-http-v1.md#request-and-response-shapes) |
+| POST `/api/v1/preferences/chat-model/check` | [Host-side metadata check](conversation-http-v1.md#model-connection-check) without generating a message |
 | GET and PUT `/api/v1/preferences/chat-model` | [Non-secret model selection](conversation-http-v1.md#model-preference) across listener ports |
 
 HEAD on a GET endpoint uses the same authorization. Unknown API paths require authentication too. The API never falls back to index HTML. Query strings are rejected. The bootstrap and metadata endpoints remain bodyless. All conversation mutations require the exact Origin and bearer.
@@ -81,7 +82,7 @@ The binary is `engine/target/release/synod` on Unix and `engine\target\release\s
 
 [build.rs](../../engine/crates/synod-web/build.rs) uses the custom Vite IIFE layout. It copies exactly `index.html`, `synod.js`, `synod.css` and `favicon.svg` into Cargo's output directory. Missing inputs or incompatible HTML fail the build. It edits only the embedded HTML to allow same-origin connections and load the transport script before the deferred IIFE. `/` and `/index.html` serve that HTML. The remaining files have explicit JavaScript, CSS and SVG MIME types. The server supplies `/bootstrap.js` itself. No directory walks, runtime disk fallback, source maps, alternate SPA paths or arbitrary files are served.
 
-For isolated builds set `SYNOD_WEB_DIST` to the absolute path of the trusted browser-mode build output before invoking Cargo. Never use demo artifacts. The script validates the layout, not the provenance of a JavaScript bundle. Asset selection uses fixed names and introduces no timestamps. For repeatable releases retain the generated dependency lock and toolchain versions with the release inputs. The repository ignores `engine/Cargo.lock` and `dist/`. Building with no Rust lock can resolve newer compatible dependencies.
+For isolated builds set `SYNOD_WEB_DIST` to the absolute path of the trusted browser-mode build output before invoking Cargo. Never use demo artifacts. The script validates the layout, not the provenance of a JavaScript bundle. Asset selection uses fixed names and introduces no timestamps. For repeatable releases retain the generated dependency lock and toolchain versions with the release inputs. The release branch tracks `engine/Cargo.lock` for reproducible dependency resolution. `dist/` remains a generated build output.
 
 ## Browser adapter
 

@@ -373,6 +373,7 @@ if (isEntrypoint) {
     const cargoArgs = [
       ...(toolchain ? [toolchain] : []),
       'build',
+      '--locked',
       '--manifest-path',
       'engine/Cargo.toml',
       '-p',
