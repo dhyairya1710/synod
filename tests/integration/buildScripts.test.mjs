@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -15,10 +16,16 @@ import {
   assertSafeArchiveEntries,
   generateReadmeTxt,
   generateThirdPartyNotices,
+  listTarEntries,
   listZipEntries,
   packageWindowsRelease,
+  sha256File,
   verifySha256Sums,
 } from '../../scripts/package-release.mjs';
+
+const require = createRequire(import.meta.url);
+const launcher = require('../../packages/cli/bin/synod.cjs');
+const repoRoot = path.resolve(import.meta.dirname, '../..');
 
 function makeExists(paths) {
   const normalized = new Set(paths.map((p) => p.toLowerCase()));
@@ -216,7 +223,69 @@ describe('build-embedded Windows env & toolchain resolution', () => {
   });
 });
 
-describe('package-release Windows release packaging', () => {
+describe('@dhyairya1710/synod npm launcher package', () => {
+  it('retains private root workspace and configures separate publishable CLI manifest', () => {
+    const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    const cliPkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages', 'cli', 'package.json'), 'utf8'));
+    expect(rootPkg.private).toBe(true);
+    expect(cliPkg.private).toBeUndefined();
+    expect(cliPkg.name).toBe('@dhyairya1710/synod');
+    expect(cliPkg.bin).toEqual({ synod: './bin/synod.cjs' });
+    expect(cliPkg.os).toEqual(['win32']);
+    expect(cliPkg.cpu).toEqual(['x64']);
+    expect(cliPkg.files).toEqual([
+      'bin/',
+      'vendor/',
+      'README.md',
+      'LICENSE-MIT',
+      'LICENSE-APACHE',
+      'THIRD_PARTY_NOTICES.txt',
+    ]);
+  });
+
+  it('defaults zero args to ui and passes spaces & explicit CLI args verbatim', () => {
+    expect(launcher.buildLaunchArgs([])).toEqual(['ui']);
+    expect(launcher.buildLaunchArgs(['--help'])).toEqual(['--help']);
+    expect(launcher.buildLaunchArgs(['ui', '--workspace', 'C:\\My Projects\\app'])).toEqual([
+      'ui',
+      '--workspace',
+      'C:\\My Projects\\app',
+    ]);
+  });
+
+  it('reports actionable errors on unsupported OS/arch or missing binary', () => {
+    const errors = [];
+    const exitCodes = [];
+    launcher.runCli([], {
+      platform: 'linux',
+      arch: 'x64',
+      fail: (msg) => errors.push(msg),
+      exit: (code) => exitCodes.push(code),
+    });
+    expect(exitCodes).toEqual([1]);
+    expect(errors[0]).toMatch(/Windows x64 \(win32-x64\)/);
+    expect(errors[0]).toMatch(/build-from-source/);
+
+    const missingErrors = [];
+    const missingCodes = [];
+    const emptyPkg = mkdtempSync(path.join(os.tmpdir(), 'synod-cli-empty-'));
+    try {
+      launcher.runCli([], {
+        platform: 'win32',
+        arch: 'x64',
+        packageRoot: emptyPkg,
+        fail: (msg) => missingErrors.push(msg),
+        exit: (code) => missingCodes.push(code),
+      });
+      expect(missingCodes).toEqual([1]);
+      expect(missingErrors[0]).toMatch(/Bundled synod\.exe binary was not found/);
+    } finally {
+      rmSync(emptyPkg, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('package-release Windows ZIP & npm tarball packaging', () => {
   it('generates README.txt and THIRD_PARTY_NOTICES.txt with key user & license details', () => {
     const readme = generateReadmeTxt('0.1.0');
     expect(readme).toContain('Synod v0.1.0 Developer Preview');
@@ -224,7 +293,6 @@ describe('package-release Windows release packaging', () => {
     expect(readme).toContain('11434');
     expect(readme).toContain('%LOCALAPPDATA%\\synod\\chat-v1\\');
 
-    const repoRoot = path.resolve(import.meta.dirname, '../..');
     const notices = generateThirdPartyNotices(repoRoot);
     expect(notices).toContain('MIT OR Apache-2.0');
     expect(notices).toContain('react 19.2.7');
@@ -232,40 +300,48 @@ describe('package-release Windows release packaging', () => {
     expect(notices).toContain('Public Domain');
   });
 
-  it('rejects forbidden artifacts and unexpected entries in archive validation', () => {
+  it('rejects forbidden artifacts and unexpected entries in ZIP and npm tarballs', () => {
     expect(() =>
       assertSafeArchiveEntries(['synod.exe', 'synod.db'], ['synod.exe']),
     ).toThrow(/Forbidden artifact/);
     expect(() =>
-      assertSafeArchiveEntries(['synod.exe', '.env'], ['synod.exe']),
+      assertSafeArchiveEntries(['package/synod.exe', 'package/.env'], ['package/synod.exe']),
     ).toThrow(/Forbidden artifact/);
     expect(() =>
       assertSafeArchiveEntries(['synod.exe', 'node_modules/foo.js'], ['synod.exe']),
+    ).toThrow(/Forbidden artifact/);
+    expect(() =>
+      assertSafeArchiveEntries(['package/package.json', 'package/apps/web/main.tsx'], ['package/package.json']),
     ).toThrow(/Forbidden artifact/);
     expect(() =>
       assertSafeArchiveEntries(['synod.exe', 'extra.txt'], ['synod.exe']),
     ).toThrow(/Unexpected extra entries/);
   });
 
-  it('packages clean zip + verified SHA256SUMS.txt and blocks stale binaries by default', () => {
+  it('packages matching ZIP, npm tarball & SHA-256 checksums, blocks stale binaries, and cleans staging', () => {
     const sandbox = mkdtempSync(path.join(os.tmpdir(), 'synod-pkg-test-'));
     try {
       const fakeRepo = path.join(sandbox, 'repo');
       const srcDir = path.join(fakeRepo, 'apps', 'web');
+      const cliBinDir = path.join(fakeRepo, 'packages', 'cli', 'bin');
       const binDir = path.join(fakeRepo, 'bin');
       const outDir = path.join(sandbox, 'out');
       mkdirSync(srcDir, { recursive: true });
+      mkdirSync(cliBinDir, { recursive: true });
       mkdirSync(binDir, { recursive: true });
 
-      writeFileSync(path.join(fakeRepo, 'package.json'), JSON.stringify({ name: 'synod', version: '0.1.0' }));
+      writeFileSync(path.join(fakeRepo, 'package.json'), JSON.stringify({ name: 'synod', private: true, version: '0.1.0' }));
       writeFileSync(path.join(fakeRepo, 'LICENSE-MIT'), 'MIT test license');
       writeFileSync(path.join(fakeRepo, 'LICENSE-APACHE'), 'Apache test license');
+      copyFileSync(path.join(repoRoot, 'packages', 'cli', 'package.json'), path.join(fakeRepo, 'packages', 'cli', 'package.json'));
+      copyFileSync(path.join(repoRoot, 'packages', 'cli', 'README.md'), path.join(fakeRepo, 'packages', 'cli', 'README.md'));
+      copyFileSync(path.join(repoRoot, 'packages', 'cli', 'bin', 'synod.cjs'), path.join(cliBinDir, 'synod.cjs'));
+
       const sourceFile = path.join(srcDir, 'main.tsx');
       writeFileSync(sourceFile, 'console.log("source");');
       const fakeExe = path.join(binDir, 'synod.exe');
-      writeFileSync(fakeExe, 'MZ-fake-pe-binary');
+      writeFileSync(fakeExe, 'MZ-fake-pe-binary-for-packaging-parity');
 
-      // Make source newer than binary to test stale-binary guardrail
       const nowSec = Math.floor(Date.now() / 1000);
       utimesSync(fakeExe, nowSec - 120, nowSec - 120);
       utimesSync(sourceFile, nowSec, nowSec);
@@ -279,7 +355,6 @@ describe('package-release Windows release packaging', () => {
         }),
       ).toThrow(/Refusing to package stale executable/);
 
-      // Update binary timestamp to be newer than sources and run full packaging
       utimesSync(fakeExe, nowSec + 10, nowSec + 10);
       const result = packageWindowsRelease({
         repoRoot: fakeRepo,
@@ -288,7 +363,10 @@ describe('package-release Windows release packaging', () => {
         checkFreshness: true,
       });
 
+      const expectedExeHash = sha256File(fakeExe);
       expect(result.zipName).toBe('synod-v0.1.0-windows-x64.zip');
+      expect(result.binarySha256).toBe(expectedExeHash);
+      expect(result.zipExecutableSha256).toBe(expectedExeHash);
       expect(existsSync(result.zipPath)).toBe(true);
       expect(existsSync(result.sumsPath)).toBe(true);
       expect(result.entries).toEqual([
@@ -300,10 +378,34 @@ describe('package-release Windows release packaging', () => {
       ]);
       expect(listZipEntries(result.zipPath).sort()).toEqual(result.entries);
 
-      const verified = verifySha256Sums(result.sumsPath, outDir);
-      expect(verified).toEqual([{ fileName: 'synod-v0.1.0-windows-x64.zip', sha256: result.sha256 }]);
+      expect(result.npm).not.toBeNull();
+      expect(result.npm.filename).toBe('dhyairya1710-synod-0.1.0.tgz');
+      expect(result.npm.executableSha256).toBe(expectedExeHash);
+      expect(existsSync(result.npm.tarballPath)).toBe(true);
+      expect(existsSync(result.npm.npmSumsPath)).toBe(true);
+      expect(result.npm.entries).toEqual([
+        'package/LICENSE-APACHE',
+        'package/LICENSE-MIT',
+        'package/README.md',
+        'package/THIRD_PARTY_NOTICES.txt',
+        'package/bin/synod.cjs',
+        'package/package.json',
+        'package/vendor/win32-x64/synod.exe',
+      ]);
+      expect(listTarEntries(result.npm.tarballPath).sort()).toEqual(result.npm.entries);
+
+      // Verify clean staging cleanup in packages/cli/
+      expect(existsSync(path.join(fakeRepo, 'packages', 'cli', 'vendor'))).toBe(false);
+      expect(existsSync(path.join(fakeRepo, 'packages', 'cli', 'LICENSE-MIT'))).toBe(false);
+
+      expect(verifySha256Sums(result.sumsPath, outDir)).toEqual([
+        { fileName: 'synod-v0.1.0-windows-x64.zip', sha256: result.sha256 },
+      ]);
+      expect(verifySha256Sums(result.npm.npmSumsPath, outDir)).toEqual([
+        { fileName: 'dhyairya1710-synod-0.1.0.tgz', sha256: result.npm.sha256 },
+      ]);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
-  }, 60000);
+  }, 120000);
 });

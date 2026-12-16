@@ -1,0 +1,42 @@
+{
+  "name": "@dhyairya1710/synod",
+  "version": "0.1.0",
+  "description": "Local-first AI chat workspace powered by a native Rust server and embedded browser UI (Windows x64 preview)",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dhyairya1710/synod.git"
+  },
+  "homepage": "https://github.com/dhyairya1710/synod#readme",
+  "bugs": {
+    "url": "https://github.com/dhyairya1710/synod/issues"
+  },
+  "keywords": [
+    "synod",
+    "ai",
+    "chat",
+    "local-first",
+    "cli",
+    "rust"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "synod": "./bin/synod.cjs"
+  },
+  "files": [
+    "bin/",
+    "vendor/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD_PARTY_NOTICES.txt"
+  ]
+}

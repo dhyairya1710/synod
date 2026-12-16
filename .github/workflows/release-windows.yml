@@ -35,18 +35,23 @@ jobs:
         run: npm run build:embedded -- --release
       - name: Run embedded web smoke test
         run: node tests/e2e/embedded-web-smoke.mjs
-      - name: Package Windows release zip & SHA256SUMS.txt
+      - name: Package Windows ZIP, npm tarball, and checksums
         run: node scripts/package-release.mjs
-      - name: Verify zip & SHA-256 checksum
+      - name: Verify ZIP, tarball, and synod.exe SHA-256 hashes
         shell: pwsh
         run: |
+          Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256 | Format-List
           Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256 | Format-List
           Get-Content .\release\SHA256SUMS.txt
-      - name: Upload Windows release archive artifact
+          Get-Content .\release\NPM_SHA256SUMS.txt
+      - name: Upload Windows release archives
         uses: actions/upload-artifact@v4
         with:
           name: synod-v0.1.0-windows-x64
           path: |
             release/synod-v0.1.0-windows-x64.zip
             release/SHA256SUMS.txt
+            release/dhyairya1710-synod-0.1.0.tgz
+            release/NPM_SHA256SUMS.txt
           if-no-files-found: error

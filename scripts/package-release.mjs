@@ -39,6 +39,8 @@ const FORBIDDEN_ENTRY_PATTERNS = [
   /node_modules/i,
   /^target\//i,
   /^dist\//i,
+  /^apps\//i,
+  /^engine\//i,
   /electron/i,
   /\.(pdb|log|tsbuildinfo)$/i,
 ];
@@ -48,10 +50,12 @@ export function readPackageVersion(repoRoot = DEFAULT_REPO_ROOT) {
   return pkg.version || '0.1.0';
 }
 
+export function sha256Buffer(buf) {
+  return createHash('sha256').update(buf).digest('hex').toLowerCase();
+}
+
 export function sha256File(filePath) {
-  const hash = createHash('sha256');
-  hash.update(readFileSync(filePath));
-  return hash.digest('hex').toLowerCase();
+  return sha256Buffer(readFileSync(filePath));
 }
 
 export function verifySha256Sums(sumsFilePath, baseDir = path.dirname(sumsFilePath)) {
@@ -88,6 +92,8 @@ export function findNewestSourceMtime(repoRoot = DEFAULT_REPO_ROOT) {
     path.join(repoRoot, 'apps', 'web'),
     path.join(repoRoot, 'packages', 'ui'),
     path.join(repoRoot, 'packages', 'shared'),
+    path.join(repoRoot, 'packages', 'cli', 'bin'),
+    path.join(repoRoot, 'packages', 'cli', 'package.json'),
     path.join(repoRoot, 'engine', 'crates'),
     path.join(repoRoot, 'package.json'),
     path.join(repoRoot, 'vite.config.ts'),
@@ -121,8 +127,8 @@ export function generateReadmeTxt(version) {
     `Synod v${version} Developer Preview (Windows x64)`,
     '=================================================',
     '',
-    'Synod is a local-first AI workspace powered by a single native executable (`synod.exe`)',
-    'with an embedded browser interface. No Node.js or Electron installation is required.',
+    'Synod is a local-first AI chat workspace powered by a single native executable (`synod.exe`)',
+    'with an embedded browser interface. No Node.js, Rust, or Electron installation is required.',
     '',
     '1. Verify Your Download (Recommended)',
     '-----------------------------------',
@@ -178,12 +184,11 @@ export function generateReadmeTxt(version) {
     '--------------------------------------',
     '- Windows Defender SmartScreen: This Developer Preview binary is unsigned. Inspect',
     '  SHA256SUMS.txt before choosing "More info -> Run anyway" if SmartScreen prompts.',
-    '- "Session not authorized" / 401: One-time ?ticket=... URLs expire on first use or restart.',
+    '- "Session not authorized" / 401: One-time #bootstrap= URLs expire on first use or restart.',
     '  Stop synod.exe (Ctrl+C), run `synod.exe ui` again, and open the fresh URL.',
     '- Database busy: Only one `synod.exe ui` process should use the same local chat store.',
-    '- Developer Preview Scope: Local AI Chat, session auth, SQLite persistence, and model',
-    '  preferences are ready for preview. Native browser multi-agent orchestration and browser',
-    '  IDE workspace controls are actively progressing and documented in RELEASE_NOTES.md.',
+    '- Developer Preview Scope: Authenticated browser chat, SQLite persistence, streaming,',
+    '  and model preferences are included with zero simulated demo entry points.',
     '',
     'License: MIT OR Apache-2.0 (see LICENSE-MIT, LICENSE-APACHE, and THIRD_PARTY_NOTICES.txt).',
     '',
@@ -229,7 +234,9 @@ export function generateThirdPartyNotices(repoRoot = DEFAULT_REPO_ROOT) {
       .map((m) => ({ name: m[1], version: m[2] }))
       .filter((c) => !c.name.startsWith('synod-'));
     lines.push(`Total third-party Cargo packages in lockfile: ${crateMatches.length}`);
-    lines.push('Notable bundled / C / Unicode components: libsqlite3-sys + SQLite (Public Domain), icu_* (Unicode-3.0), windows-* / winapi.');
+    lines.push(
+      'Notable bundled / C / Unicode components: libsqlite3-sys + SQLite (Public Domain), icu_* (Unicode-3.0), windows-* / winapi.',
+    );
     lines.push('');
     for (const crate of crateMatches) {
       lines.push(`- ${crate.name} ${crate.version}`);
@@ -242,26 +249,72 @@ export function generateThirdPartyNotices(repoRoot = DEFAULT_REPO_ROOT) {
   return lines.join('\r\n');
 }
 
-export function assertSafeArchiveEntries(entries, expectedNames) {
-  const normalized = entries.map((e) => e.replace(/\\/g, '/').replace(/^\/+/, ''));
+export function assertSafeArchiveEntries(entries, expectedNames, archiveLabel = 'release archive') {
+  const normalized = entries
+    .map((e) => e.replace(/\\/g, '/').replace(/^\/+/, ''))
+    .filter((e) => e && !e.endsWith('/'));
   for (const entry of normalized) {
+    const relativeTarget = entry.replace(/^package\//, '');
     for (const pattern of FORBIDDEN_ENTRY_PATTERNS) {
-      if (pattern.test(entry)) {
-        throw new Error(`Forbidden artifact detected in release archive: ${entry}`);
+      if (pattern.test(entry) || pattern.test(relativeTarget)) {
+        throw new Error(`Forbidden artifact detected in ${archiveLabel}: ${entry}`);
       }
     }
   }
   const actualSet = new Set(normalized);
   for (const required of expectedNames) {
     if (!actualSet.has(required)) {
-      throw new Error(`Missing required release entry: ${required}`);
+      throw new Error(`Missing required entry in ${archiveLabel}: ${required}`);
     }
   }
   if (actualSet.size !== expectedNames.length) {
     const extras = [...actualSet].filter((name) => !expectedNames.includes(name));
-    throw new Error(`Unexpected extra entries in release archive: ${extras.join(', ')}`);
+    throw new Error(`Unexpected extra entries in ${archiveLabel}: ${extras.join(', ')}`);
   }
   return [...actualSet].sort();
+}
+
+function createAndInspectZip(stagingDir, zipPath, targetEntryName) {
+  if (process.platform === 'win32') {
+    const psScript = [
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$zipPath = '${zipPath.replace(/'/g, "''")}'`,
+      `$stagingDir = '${stagingDir.replace(/'/g, "''")}'`,
+      `$target = '${targetEntryName.replace(/'/g, "''")}'`,
+      'if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }',
+      '[System.IO.Compression.ZipFile]::CreateFromDirectory($stagingDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)',
+      '$z = [System.IO.Compression.ZipFile]::OpenRead($zipPath)',
+      'try {',
+      '  $entries = @($z.Entries | ForEach-Object { $_.FullName })',
+      '  $e = $z.GetEntry($target)',
+      '  if (-not $e) { throw "Missing entry: $target" }',
+      '  $s = $e.Open()',
+      '  try {',
+      '    $sha = [System.Security.Cryptography.SHA256]::Create()',
+      '    try { $hash = ([BitConverter]::ToString($sha.ComputeHash($s)) -replace "-","").ToLowerInvariant() } finally { $sha.Dispose() }',
+      '  } finally { $s.Dispose() }',
+      '  @{ entries = $entries; entrySha256 = $hash } | ConvertTo-Json -Compress',
+      '} finally { $z.Dispose() }',
+    ].join('; ');
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+    if (res.status !== 0) {
+      throw new Error(`Failed to create/verify zip archive: ${res.stderr || res.stdout || res.status}`);
+    }
+    const parsed = JSON.parse(res.stdout.trim());
+    return {
+      entries: Array.isArray(parsed.entries) ? parsed.entries : [parsed.entries].filter(Boolean),
+      entrySha256: String(parsed.entrySha256).toLowerCase(),
+    };
+  }
+
+  createZipFromDir(stagingDir, zipPath);
+  return {
+    entries: listZipEntries(zipPath),
+    entrySha256: extractZipEntrySha256(zipPath, targetEntryName),
+  };
 }
 
 function createZipFromDir(stagingDir, zipPath) {
@@ -321,12 +374,171 @@ export function listZipEntries(zipPath) {
     .filter(Boolean);
 }
 
+export function extractZipEntrySha256(zipPath, entryName) {
+  if (process.platform === 'win32') {
+    const psScript = [
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$z = [System.IO.Compression.ZipFile]::OpenRead('${zipPath.replace(/'/g, "''")}')`,
+      `try { $e = $z.GetEntry('${entryName.replace(/'/g, "''")}'); if (-not $e) { throw 'Missing entry' }; $s = $e.Open(); try { $sha = [System.Security.Cryptography.SHA256]::Create(); try { ([BitConverter]::ToString($sha.ComputeHash($s)) -replace '-','').ToLowerInvariant() } finally { $sha.Dispose() } } finally { $s.Dispose() } } finally { $z.Dispose() }`,
+    ].join('; ');
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+    if (res.status !== 0) {
+      throw new Error(`Failed to hash zip entry ${entryName}: ${res.stderr || res.stdout || res.status}`);
+    }
+    return res.stdout.trim().toLowerCase();
+  }
+
+  const res = spawnSync('unzip', ['-p', zipPath, entryName], {
+    stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.status !== 0) {
+    throw new Error(`Failed to extract zip entry ${entryName}: ${res.stderr?.toString() || res.status}`);
+  }
+  return sha256Buffer(res.stdout);
+}
+
+export function listTarEntries(tarballPath) {
+  const res = spawnSync('tar', ['-tf', tarballPath], { stdio: 'pipe', encoding: 'utf8' });
+  if (res.status !== 0) {
+    throw new Error(`Failed to inspect tarball entries: ${res.stderr || res.stdout || res.status}`);
+  }
+  return res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+export function extractTarEntrySha256(tarballPath, entryName) {
+  const res = spawnSync('tar', ['-xOf', tarballPath, entryName], {
+    stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.status !== 0) {
+    throw new Error(`Failed to hash tarball entry ${entryName}: ${res.stderr?.toString() || res.status}`);
+  }
+  return sha256Buffer(res.stdout);
+}
+
+function runNpmPack(packageDir, outDir) {
+  const isWin = process.platform === 'win32';
+  const siblingNpmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npmCli = process.env.npm_execpath || (existsSync(siblingNpmCli) ? siblingNpmCli : null);
+  const executable = npmCli ? process.execPath : isWin ? process.env.ComSpec || 'cmd.exe' : 'npm';
+  const args = npmCli
+    ? [npmCli, 'pack', '--pack-destination', outDir, '--json']
+    : isWin
+      ? ['/d', '/s', '/c', 'npm.cmd', 'pack', '--pack-destination', outDir, '--json']
+      : ['pack', '--pack-destination', outDir, '--json'];
+  const res = spawnSync(executable, args, {
+    cwd: packageDir,
+    stdio: 'pipe',
+    encoding: 'utf8',
+    shell: false,
+  });
+  if (res.status !== 0) {
+    throw new Error(`npm pack failed in ${packageDir}: ${res.stderr || res.stdout || res.status}`);
+  }
+  const parsed = JSON.parse(res.stdout.trim());
+  const packInfo = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!packInfo?.filename) {
+    throw new Error(`Unexpected npm pack JSON output: ${res.stdout}`);
+  }
+  return {
+    filename: packInfo.filename,
+    tarballPath: path.join(outDir, packInfo.filename),
+    sizeBytes: packInfo.size,
+  };
+}
+
+export function packageNpmTarball(options) {
+  const {
+    repoRoot,
+    binaryPath,
+    binarySha256,
+    outDir,
+    noticesText,
+    licenseMitPath,
+    licenseApachePath,
+    keepStage = false,
+  } = options;
+  const cliDir = path.join(repoRoot, 'packages', 'cli');
+  const cliPkgPath = path.join(cliDir, 'package.json');
+  if (!existsSync(cliPkgPath)) {
+    throw new Error(`Missing publishable launcher package manifest: ${cliPkgPath}`);
+  }
+
+  const vendorDir = path.join(cliDir, 'vendor');
+  const vendorBinDir = path.join(vendorDir, 'win32-x64');
+  const stagedBinary = path.join(vendorBinDir, 'synod.exe');
+  const stagedMit = path.join(cliDir, 'LICENSE-MIT');
+  const stagedApache = path.join(cliDir, 'LICENSE-APACHE');
+  const stagedNotices = path.join(cliDir, 'THIRD_PARTY_NOTICES.txt');
+
+  mkdirSync(vendorBinDir, { recursive: true });
+  try {
+    copyFileSync(binaryPath, stagedBinary);
+    copyFileSync(licenseMitPath, stagedMit);
+    copyFileSync(licenseApachePath, stagedApache);
+    writeFileSync(stagedNotices, noticesText, 'utf8');
+
+    const packed = runNpmPack(cliDir, outDir);
+    const expectedTarEntries = [
+      'package/LICENSE-APACHE',
+      'package/LICENSE-MIT',
+      'package/README.md',
+      'package/THIRD_PARTY_NOTICES.txt',
+      'package/bin/synod.cjs',
+      'package/package.json',
+      'package/vendor/win32-x64/synod.exe',
+    ];
+    const entries = assertSafeArchiveEntries(
+      listTarEntries(packed.tarballPath),
+      expectedTarEntries,
+      packed.filename,
+    );
+
+    const tarballExeSha256 = extractTarEntrySha256(packed.tarballPath, 'package/vendor/win32-x64/synod.exe');
+    if (tarballExeSha256 !== binarySha256) {
+      throw new Error(
+        `Executable hash mismatch inside ${packed.filename}: expected ${binarySha256}, got ${tarballExeSha256}`,
+      );
+    }
+
+    const tarballSha256 = sha256File(packed.tarballPath);
+    const npmSumsPath = path.join(outDir, 'NPM_SHA256SUMS.txt');
+    writeFileSync(npmSumsPath, `${tarballSha256} *${packed.filename}\n`, 'utf8');
+
+    return {
+      filename: packed.filename,
+      tarballPath: packed.tarballPath,
+      npmSumsPath,
+      sha256: tarballSha256,
+      executableSha256: tarballExeSha256,
+      sizeBytes: statSync(packed.tarballPath).size,
+      entries,
+    };
+  } finally {
+    if (!keepStage) {
+      rmSync(vendorDir, { recursive: true, force: true });
+      rmSync(stagedMit, { force: true });
+      rmSync(stagedApache, { force: true });
+      rmSync(stagedNotices, { force: true });
+    }
+  }
+}
+
 export function packageWindowsRelease(options = {}) {
   const repoRoot = options.repoRoot ?? DEFAULT_REPO_ROOT;
   const version = options.version ?? readPackageVersion(repoRoot);
   const binaryPath = options.binaryPath ?? path.join(repoRoot, 'engine', 'target', 'release', 'synod.exe');
   const outDir = options.outDir ?? path.join(repoRoot, 'release');
   const checkFreshness = options.checkFreshness ?? true;
+  const includeNpm = options.includeNpm ?? existsSync(path.join(repoRoot, 'packages', 'cli', 'package.json'));
+  const keepStage = options.keepStage ?? false;
 
   if (!existsSync(binaryPath)) {
     throw new Error(
@@ -360,21 +572,41 @@ export function packageWindowsRelease(options = {}) {
   const zipPath = path.join(outDir, zipName);
   const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
   const stagingDir = mkdtempSync(path.join(os.tmpdir(), 'synod-release-stage-'));
+  const noticesText = generateThirdPartyNotices(repoRoot);
+  const binarySha256 = sha256File(binaryPath);
 
   try {
     copyFileSync(binaryPath, path.join(stagingDir, 'synod.exe'));
     writeFileSync(path.join(stagingDir, 'README.txt'), generateReadmeTxt(version), 'utf8');
     copyFileSync(licenseMitPath, path.join(stagingDir, 'LICENSE-MIT'));
     copyFileSync(licenseApachePath, path.join(stagingDir, 'LICENSE-APACHE'));
-    writeFileSync(path.join(stagingDir, 'THIRD_PARTY_NOTICES.txt'), generateThirdPartyNotices(repoRoot), 'utf8');
+    writeFileSync(path.join(stagingDir, 'THIRD_PARTY_NOTICES.txt'), noticesText, 'utf8');
 
-    createZipFromDir(stagingDir, zipPath);
+    const zipInfo = createAndInspectZip(stagingDir, zipPath, 'synod.exe');
 
     const expectedEntries = ['LICENSE-APACHE', 'LICENSE-MIT', 'README.txt', 'THIRD_PARTY_NOTICES.txt', 'synod.exe'];
-    const entries = assertSafeArchiveEntries(listZipEntries(zipPath), expectedEntries);
+    const entries = assertSafeArchiveEntries(zipInfo.entries, expectedEntries, zipName);
+
+    const zipExeSha256 = zipInfo.entrySha256;
+    if (zipExeSha256 !== binarySha256) {
+      throw new Error(`Executable hash mismatch inside ${zipName}: expected ${binarySha256}, got ${zipExeSha256}`);
+    }
 
     const zipHash = sha256File(zipPath);
     writeFileSync(sumsPath, `${zipHash} *${zipName}\n`, 'utf8');
+
+    const npmResult = includeNpm
+      ? packageNpmTarball({
+          repoRoot,
+          binaryPath,
+          binarySha256,
+          outDir,
+          noticesText,
+          licenseMitPath,
+          licenseApachePath,
+          keepStage,
+        })
+      : null;
 
     return {
       version,
@@ -382,9 +614,12 @@ export function packageWindowsRelease(options = {}) {
       zipPath,
       sumsPath,
       sha256: zipHash,
+      binarySha256,
+      zipExecutableSha256: zipExeSha256,
       sizeBytes: statSync(zipPath).size,
       binarySizeBytes: binaryStat.size,
       entries,
+      npm: npmResult,
     };
   } finally {
     rmSync(stagingDir, { recursive: true, force: true });
@@ -397,6 +632,10 @@ function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === '--allow-stale') {
       opts.checkFreshness = false;
+    } else if (arg === '--skip-npm-pack') {
+      opts.includeNpm = false;
+    } else if (arg === '--keep-cli-stage') {
+      opts.keepStage = true;
     } else if (arg === '--version' && argv[i + 1]) {
       opts.version = argv[++i];
     } else if (arg === '--binary' && argv[i + 1]) {
@@ -418,9 +657,17 @@ if (isEntrypoint) {
   try {
     const result = packageWindowsRelease(parseCliArgs(process.argv.slice(2)));
     console.log(`Packaged ${result.zipName} (${result.sizeBytes} bytes)`);
-    console.log(`Entries: ${result.entries.join(', ')}`);
-    console.log(`SHA256: ${result.sha256}`);
+    console.log(`ZIP Entries: ${result.entries.join(', ')}`);
+    console.log(`ZIP SHA256: ${result.sha256}`);
+    console.log(`synod.exe SHA256 (verified in ZIP): ${result.zipExecutableSha256}`);
     console.log(`Checksums: ${result.sumsPath}`);
+    if (result.npm) {
+      console.log(`Packaged npm tarball: ${result.npm.filename} (${result.npm.sizeBytes} bytes)`);
+      console.log(`Tarball Entries: ${result.npm.entries.join(', ')}`);
+      console.log(`Tarball SHA256: ${result.npm.sha256}`);
+      console.log(`synod.exe SHA256 (verified in tarball): ${result.npm.executableSha256}`);
+      console.log(`Tarball Checksums: ${result.npm.npmSumsPath}`);
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
