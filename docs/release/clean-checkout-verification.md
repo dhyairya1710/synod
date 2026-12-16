@@ -1,6 +1,6 @@
 # Clean-Checkout Release Verification Procedure
 
-Run this procedure before creating final GitHub release archives (`synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt`) so the shipped executable is guaranteed to come strictly from committed source with zero untracked files or stale binaries.
+Run this procedure before publishing release archives (`synod-v0.1.0-windows-x64.zip`, `SHA256SUMS.txt`, and `@dhyairya1710/synod` tarball) so shipped binaries are built strictly from committed source with zero untracked files or stale executables.
 
 ## Prerequisites
 
@@ -12,21 +12,12 @@ Run this procedure before creating final GitHub release archives (`synod-v0.1.0-
   - MinGW-w64 (`gcc.exe` + `ar.exe` on `PATH`) for GNU (`+stable-gnu`).
   - Temporary Zig wrappers (`%TEMP%\synod-tools`) are **disabled by default** and must not be used for final distributed release artifacts.
 
-## Step 1: Clone Clean Working Copy
-
-From a temporary directory outside your active development repo:
+## Step 1: Clone Clean Working Copy (or CI `windows-latest` Runner)
 
 ```powershell
 $cleanDir = Join-Path $env:TEMP "synod-release-verify"
 if (Test-Path $cleanDir) { Remove-Item -Recurse -Force $cleanDir }
-git clone --branch master https://github.com/dhyairya1710/synod.git $cleanDir
-Set-Location $cleanDir
-```
-
-Or test your exact local `HEAD` commit before pushing:
-
-```powershell
-git clone --local C:\Users\dhyai\OneDrive\Desktop\synod $cleanDir
+git clone --branch release/v0.1.0-preview https://github.com/dhyairya1710/synod.git $cleanDir
 Set-Location $cleanDir
 ```
 
@@ -42,57 +33,45 @@ npm run verify
 Confirm all checks pass with zero errors:
 - `npm run typecheck` (`tsc -b`)
 - `npm run lint` (`oxlint`)
-- `npm test` (`vitest run`)
+- `npm test` (`vitest run`, including `@synod/demo` exclusion checks in `architectureBoundaries.test.ts` and launcher/packaging checks in `buildScripts.test.mjs`)
 - `npm run build:web` & `npm run build:electron`
 - `cargo test --workspace --manifest-path engine/Cargo.toml`
 - `cargo clippy --workspace --all-targets --manifest-path engine/Cargo.toml -- -D warnings`
 - `cargo test --manifest-path engine/Cargo.toml -p synod-web --features embed-ui`
 
-## Step 3: Build Release Executable & Embedded Smoke Check
+## Step 3: Build Release Executable & Package Both Archives
 
 ```powershell
 npm run build:embedded -- --release
 node tests/e2e/embedded-web-smoke.mjs
-```
-
-Confirm `engine\target\release\synod.exe` was freshly compiled after `npm run build:web`.
-
-## Step 4: Package & Verify Release Archive
-
-```powershell
 node scripts/package-release.mjs
 ```
 
-Verify the generated archive and checksums in `release\`:
+Verify hashes match across `synod.exe`, the ZIP archive, and the npm tarball:
 
 ```powershell
+Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256
 Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256
 Get-Content .\release\SHA256SUMS.txt
+Get-Content .\release\NPM_SHA256SUMS.txt
 ```
 
-## Step 5: Isolated End-User Extraction Test (No Dev Environment)
+## Step 4: Test Extracted ZIP & Global npm Tarball Outside Repo
 
-1. Extract `release\synod-v0.1.0-windows-x64.zip` into a clean empty folder (for example, `Join-Path $env:TEMP "synod-user-test"`).
-2. Confirm the folder contains **only**:
-   - `synod.exe`
-   - `README.txt`
-   - `LICENSE-MIT`
-   - `LICENSE-APACHE`
-   - `THIRD_PARTY_NOTICES.txt`
-3. Verify `synod.exe` runs with a minimal `PATH` (no Node.js, Rust, or repo checkout needed):
+1. **ZIP test:** Extract `release\synod-v0.1.0-windows-x64.zip` into an empty folder (`%TEMP%\synod-zip-test`), verify only `synod.exe`, `README.txt`, `LICENSE-MIT`, `LICENSE-APACHE`, and `THIRD_PARTY_NOTICES.txt` exist, run `.\synod.exe ui` with a fresh `%LOCALAPPDATA%` + fresh browser profile, connect a model, stream a reply, restart Synod, reopen the saved conversation, confirm zero demo entry points, and stop with `Ctrl+C`.
+2. **npm tarball test:** From a folder outside the repo, install into an isolated global prefix (`npm install -g .\release\dhyairya1710-synod-0.1.0.tgz`), test `synod --help`, `synod.cmd --help`, `synod` (and `Ctrl+C` shutdown + spaces in paths), then verify `npm uninstall -g @dhyairya1710/synod` removes the installation cleanly.
+
+## Step 5: Publish Commands (Owner Authorization Required)
+
+After verifying the draft prerelease assets and npm login status (`npm whoami` as scope owner `@dhyairya1710`):
 
 ```powershell
-Set-Location (Join-Path $env:TEMP "synod-user-test")
-.\synod.exe --help
-.\synod.exe ui --no-open
+# Publish GitHub prerelease (from draft or release commit)
+gh release create v0.1.0-preview .\release\synod-v0.1.0-windows-x64.zip .\release\SHA256SUMS.txt --title "Synod v0.1.0 Developer Preview" --notes-file RELEASE_NOTES.md --prerelease --target <COMMIT_SHA>
+
+# Publish npm package interactively (never store npm tokens in git/scripts)
+npm publish --access public .\release\dhyairya1710-synod-0.1.0.tgz
 ```
 
-4. Open the printed URL in a browser, verify chat UI rendering and health/session behavior, then stop cleanly with `Ctrl+C`.
-
-## Step 6: Cleanup Temporary Directories
-
-```powershell
-Set-Location $HOME
-Remove-Item -Recurse -Force (Join-Path $env:TEMP "synod-release-verify")
-Remove-Item -Recurse -Force (Join-Path $env:TEMP "synod-user-test")
-```
+Verify the published ZIP URL signed-out (`curl -I` / private browser window) and `npm view @dhyairya1710/synod`.
