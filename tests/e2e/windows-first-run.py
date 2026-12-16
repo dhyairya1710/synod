@@ -94,12 +94,32 @@ def server(profile):
         assert proc.returncode == 0
 
 
-def walk(browser, profile):
+@contextmanager
+def fresh_browser():
+    # Close both Edge and Playwright before broadcasting Ctrl+C to the
+    # dedicated test console. A restart must use a new browser profile.
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=str(edge), headless=True, timeout=90000,
+                                     args=['--disable-background-networking', '--no-first-run'])
+        print('Microsoft Edge', browser.version)
+        try:
+            yield browser
+        except Exception:
+            for ctx in browser.contexts:
+                for pg in ctx.pages:
+                    if '#' not in pg.url:
+                        pg.screenshot(path=out / 'diagnostic.png', timeout=5000)
+            raise
+        finally:
+            browser.close()
+
+
+def walk(profile):
     global stage
     errors = []
     for first in [True, False]:
         stage = 'first run' if first else 'restart'
-        with server(profile) as link:
+        with server(profile) as link, fresh_browser() as browser:
             context = browser.new_context(viewport={'width': 1440, 'height': 900})
             page = context.new_page()
             page.set_default_timeout(90000)
@@ -185,20 +205,8 @@ def walk(browser, profile):
 
 
 try:
-    with tempfile.TemporaryDirectory(prefix='Synod preview ') as temp, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=str(edge), headless=True, timeout=90000,
-                                     args=['--disable-background-networking', '--no-first-run'])
-        print('Microsoft Edge', browser.version)
-        try:
-            walk(browser, Path(temp) / 'clean profile')
-        except Exception:
-            for ctx in browser.contexts:
-                for pg in ctx.pages:
-                    if '#' not in pg.url:
-                        pg.screenshot(path=out / 'diagnostic.png', timeout=5000)
-            raise
-        finally:
-            browser.close()
+    with tempfile.TemporaryDirectory(prefix='Synod preview ') as temp:
+        walk(Path(temp) / 'clean profile')
 except Exception as exc:
     print('FAIL', stage, type(exc).__name__,
           [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__])
