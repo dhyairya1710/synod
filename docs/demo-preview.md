@@ -1,6 +1,6 @@
 # Synod Interactive Product Demo (`mode: demo`)
 
-Synod's browser demo preview runs the real React application (`SynodOrchestrator`, `ChatWorkspace`, `BossPanel`, and `ChangeReview`) against an in-memory demo runtime (`src/runtime/demoRuntime.ts`). It never opens local files, executes shell commands, contacts AI providers, or writes to disk.
+Synod's browser demo preview runs the real React application (`SynodOrchestrator`, `ChatWorkspace`, `BossPanel`, and `ChangeReview`) against an in-memory demo runtime (`packages/demo/adapters/demoRuntime.ts`). It never opens local files, executes shell commands, contacts AI providers, or writes to disk.
 
 ---
 
@@ -49,14 +49,14 @@ npm ci --ignore-scripts
 
 ### Genuinely implemented UI & client logic
 
-- **`ChangeReview` diff engine & state**: Real `diff`-based line comparison (`src/utils/reviewDiff.ts`), FNV-1a content fingerprinting, session-isolated review progress (`sessionStorage`), split/unified/original/proposed modes, folded gap expansion, hunk stepping (`↑ / ↓`), keyboard navigation (`J`, `K`, `V`, `Esc`), file search & filtering, and raw source copy.
-- **Conversation workspace state**: Thread switching, rename/delete lifecycle, message Markdown rendering & code-block copy, scroll tracking, request ID tracking, and provider capability gating (`src/utils/conversationState.ts`).
+- **`ChangeReview` diff engine & state**: Real `diff`-based line comparison (`packages/shared/workflows/reviewDiff.ts`), FNV-1a content fingerprinting, session-isolated review progress (`sessionStorage`), split/unified/original/proposed modes, folded gap expansion, hunk stepping (`↑ / ↓`), keyboard navigation (`J`, `K`, `V`, `Esc`), file search & filtering, and raw source copy.
+- **Conversation workspace state**: Thread switching, rename/delete lifecycle, message Markdown rendering & code-block copy, scroll tracking, request ID tracking, and provider capability gating (`packages/shared/conversation/state.ts`).
 - **Accessibility & responsiveness**: Real desktop and narrow mobile (`390px`–`1920px`) layouts, keyboard focus management, and reduced-motion rules.
 
 ### Explicitly simulated (in-memory only)
 
-- **Orbit sample conversation & agent summaries** (`src/utils/orbitDemoFixture.ts`, `src/conversation/demoAdapter.ts`).
-- **Staged preview workflow & verification reports** (`src/utils/bossPreview.ts`, `src/utils/synodPreview.ts`) — clearly labeled `Simulated` / `Demo preview`; no real host commands, compiler checks, tests, or git/file mutations execute.
+- **Orbit sample conversation & agent summaries** (`packages/demo/fixtures/orbitDemoFixture.ts`, `packages/demo/adapters/demoConversation.ts`).
+- **Staged preview workflow & verification reports** (`packages/demo/adapters/bossPreview.ts`, `packages/demo/adapters/synodPreview.ts`) — clearly labeled `Simulated` / `Demo preview`; no real host commands, compiler checks, tests, or git/file mutations execute.
 - **Recovery / restoration state** — updates only the in-memory `Map` in `bossPreview.ts` and leaves real files untouched.
 
 ---

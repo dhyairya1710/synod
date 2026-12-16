@@ -1,6 +1,6 @@
 # Conversation v1 contract
 
-Phase 03A introduces a conversation-first domain (`src/conversation/` and `electron/conversation*.ts`) alongside the existing [Boss workflow contract](boss-v1.md), [frontend runtime contract](frontend-runtime-v1.md), and [Rust execution runtime contract](rust-runtime-v1.md).
+Phase 03A introduces a conversation-first domain (`packages/shared/conversation/` and `apps/electron/main/conversation*.ts`) alongside the existing [Boss workflow contract](boss-v1.md), [frontend runtime contract](frontend-runtime-v1.md), and [Rust execution runtime contract](rust-runtime-v1.md).
 
 Ordinary chat messages flow directly to the configured conversation-capable provider with role-separated history and explicit capability boundaries. Ordinary conversation never creates workflows, forces questionnaires, runs background workers, or modifies repository files.
 
@@ -15,7 +15,7 @@ Ordinary chat messages flow directly to the configured conversation-capable prov
 
 ## Shared frontend contract and message records
 
-Use `useRuntime().conversation` and the [shared types](../../src/conversation/types.ts). Both `Runtime` and `IElectronAPI` declare this capability as optional. An older bridge can omit it. An incomplete bridge fails initialization. Show an unavailable state when it is absent.
+Use `useRuntime().conversation` and the [shared types](../../packages/shared/conversation/types.ts). Both `Runtime` and `IElectronAPI` declare this capability as optional. An older bridge can omit it. An incomplete bridge fails initialization. Show an unavailable state when it is absent.
 
 | Method | Result and behavior |
 | --- | --- |
@@ -37,13 +37,13 @@ A `ChatMessage` has a stable `id`, `conversationId`, `role` (user or assistant),
 
 ## Natural conversational behaviour
 
-[The editable system instructions](../../src/conversation/prompt.ts) describe Boss as a technical collaborator. The host sends one direct request per new submission. No greeting detector, intent classifier, questionnaire, compactor, planner or worker runs. The first user message supplies the default title, with collapsed whitespace and a shortened preview.
+[The editable system instructions](../../packages/shared/conversation/prompt.ts) describe Boss as a technical collaborator. The host sends one direct request per new submission. No greeting detector, intent classifier, questionnaire, compactor, planner or worker runs. The first user message supplies the default title, with collapsed whitespace and a shortened preview.
 
 `buildConversationPromptMessages` sends the system instruction, recent complete user and assistant pairs in chronological order, then the new user message. The default content budget is 96,000 UTF-16 code units. A new message can contain up to 65,536. The host omits stopped and failed exchanges and drops older pairs together. This budget is approximate for models that count tokens.
 
 ## Provider capabilities
 
-[Route validation](../../src/conversation/capabilities.ts) and the [HTTP adapter](../../electron/conversationProvider.ts) support named OpenAI-compatible Chat Completions models. Use `getProviderCapability(model)` to show unavailable routes before submission. The server determines which named models it serves.
+[Route validation](../../packages/shared/conversation/capabilities.ts) and the [HTTP adapter](../../apps/electron/main/conversationProvider.ts) support named OpenAI-compatible Chat Completions models. Use `getProviderCapability(model)` to show unavailable routes before submission. The server determines which named models it serves.
 
 | Route | Chat behavior |
 | --- | --- |
@@ -57,13 +57,13 @@ Streaming is requested by default. Set `SYNOD_CHAT_STREAM=0` in the desktop envi
 
 ## Streaming and cancellation lifecycle
 
-[ConversationHost](../../electron/conversationHost.ts) reserves one generation per conversation. Each generation has an independent abort controller and identity. The host saves the user message, assistant placeholder and request ID together before invoking the provider. A concurrent duplicate joins the same operation. A persisted duplicate returns current history without another call. An unrelated submission to a busy thread rejects. Request IDs are scoped to one conversation, use up to 128 letters, digits, dots, underscores, colons or hyphens, and remain reserved after errors and stops.
+[ConversationHost](../../apps/electron/main/conversationHost.ts) reserves one generation per conversation. Each generation has an independent abort controller and identity. The host saves the user message, assistant placeholder and request ID together before invoking the provider. A concurrent duplicate joins the same operation. A persisted duplicate returns current history without another call. An unrelated submission to a busy thread rejects. Request IDs are scoped to one conversation, use up to 128 letters, digits, dots, underscores, colons or hyphens, and remain reserved after errors and stops.
 
 Stop preserves the accumulated text and rejects late chunks. A provider failure saves partial text with error status, emits the final message and diagnostic, and rejects the send. A required final write failure reports a persistence error and emits no successful completion. Once a result is being committed, a late stop cannot undo the decision. Deletion blocks new sends until the active generation settles and the store finishes removal.
 
 ## Storage format and Rust migration path
 
-[ConversationStore](../../electron/conversationStore.ts) writes one plaintext file at `<userData>/conversations/<uuid>.json`. The legacy `<userData>/boss/` and Rust database are separate. The v1 record contains the public conversation fields plus `schemaVersion: 1` and `processedRequestIds`, one ID per exchange. A new record looks like this.
+[ConversationStore](../../apps/electron/main/conversationStore.ts) writes one plaintext file at `<userData>/conversations/<uuid>.json`. The legacy `<userData>/boss/` and Rust database are separate. The v1 record contains the public conversation fields plus `schemaVersion: 1` and `processedRequestIds`, one ID per exchange. A new record looks like this.
 
 ```json
 {
@@ -85,9 +85,9 @@ A future Rust importer should validate the schema version, preserve message orde
 
 ## Transport, legacy coexistence and demo mode
 
-[Preload](../../electron/preload.ts) binds seven fixed `synod:conversation-` invoke channels for list, create, get, send, stop, rename and remove. [Main](../../electron/main.ts) checks the owning main frame, entry document, renderer generation and [arguments](../../electron/validation.ts). The event channel is `synod:conversation-event`. Reload detaches forwarding and aborts pending chat work before the next renderer proceeds.
+[Preload](../../apps/electron/preload/preload.ts) binds seven fixed `synod:conversation-` invoke channels for list, create, get, send, stop, rename and remove. [Main](../../apps/electron/main/main.ts) checks the owning main frame, entry document, renderer generation and [arguments](../../apps/electron/main/validation.ts). The event channel is `synod:conversation-event`. Reload detaches forwarding and aborts pending chat work before the next renderer proceeds.
 
-The legacy Boss interview, sessions, workflow IPC and Rust DAG remain available independently. Explicit demo mode uses [in-memory preview data](../../src/conversation/demoAdapter.ts) labeled Demo preview. It contacts no server and resets on reload. Ordinary browser production mode remains unavailable without a real transport.
+The legacy Boss interview, sessions, workflow IPC and Rust DAG remain available independently. Explicit demo mode uses [in-memory preview data](../../packages/demo/adapters/demoConversation.ts) labeled Demo preview. It contacts no server and resets on reload. Ordinary browser production mode remains unavailable without a real transport.
 
 ## Native Rust service
 

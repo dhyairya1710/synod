@@ -1,6 +1,6 @@
 # Native conversation HTTP API v1
 
-Phase 04C adds a [Rust domain service](../../engine/crates/synod-conversation/src/lib.rs) and authenticated [HTTP routes](../../engine/crates/synod-web/src/conversations.rs). Phase 04D integrates the [browser adapter](../../src/runtime/webConversation.ts) with the shared React chat workspace.
+Phase 04C adds a [Rust domain service](../../engine/crates/synod-conversation/src/lib.rs) and authenticated [HTTP routes](../../engine/crates/synod-web/src/conversations.rs). Phase 04D integrates the [browser adapter](../../apps/web/src/adapters/webConversation.ts) with the shared React chat workspace.
 
 ## Authority and scope
 
@@ -20,7 +20,7 @@ Anyone authenticated to this local service can access **all** conversations in t
 | POST `/conversations/{id}/messages` | `{"requestId":"turn-1","model":"org/model:tag","content":"Hello"}`, 400 KiB | 200, fetch-compatible SSE |
 | POST `/conversations/{id}/stop` | `{"messageId":"<assistant UUID>"}`, `{}` or no body, 1 KiB | 204 after settlement |
 
-A summary contains `id`, `title`, `createdAt`, `updatedAt` and optional `workspace`. Timestamps are UTC RFC 3339 strings. A conversation adds chronological `messages`. A message contains `id`, `conversationId`, `role`, `content`, `createdAt` and `status`. The [shared types](../../src/conversation/types.ts) describe the same public records. Internal request bindings never appear in them.
+A summary contains `id`, `title`, `createdAt`, `updatedAt` and optional `workspace`. Timestamps are UTC RFC 3339 strings. A conversation adds chronological `messages`. A message contains `id`, `conversationId`, `role`, `content`, `createdAt` and `status`. The [shared types](../../packages/shared/conversation/types.ts) describe the same public records. Internal request bindings never appear in them.
 
 Use a different request ID for each intentional submission. One to 128 ASCII letters, digits, underscores, dots, colons and hyphens are accepted. The key is scoped to the conversation. Reusing it requires exactly the original content and the same trimmed model. A matching live duplicate joins from a snapshot of that turn. A settled duplicate replays the two saved messages and any failure. Neither dispatches again. A conflict returns 409 even after restart. Reservation survives errors, cancellation and crashes. An explicit new ID can cause a second charge. Never silently retry a submission.
 

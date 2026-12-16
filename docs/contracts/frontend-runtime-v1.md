@@ -4,7 +4,7 @@ Phase 04D connects the shared conversation workspace to the authenticated Rust b
 
 ## Launch policy
 
-`src/main.tsx` calls `bootstrap()` once before rendering StrictMode. `createRuntime` checks the Electron and explicit demo cases before inspecting the [browser transport](web-runtime-v1.md). Read the table from top to bottom.
+`apps/web/src/main.tsx` calls `bootstrap()` once before rendering StrictMode (while `apps/electron/renderer/main.tsx` calls `bootstrapDesktop()`). `createRuntime` checks desktop markers and explicit demo cases before inspecting the [browser transport](web-runtime-v1.md). Read the table from top to bottom.
 
 | Launch intent | Preload bridge | Result |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Only Vite mode `demo` or a click on **Open demo** from the standalone page or au
 
 ## Interface and capabilities
 
-`src/runtime/types.ts` defines the `Connection` union. Only Electron and explicit demo mounts supply the full services to `useRuntime()`. The `web` branch owns a separate [session](../../src/runtime/webRuntime.ts). Its [status view](../../src/runtime/WebStatus.tsx) displays connectivity and recovery instructions. When the authenticated server supports conversation streaming and exposes all seven helper methods, [BrowserWorkspace](../../src/runtime/BrowserWorkspace.tsx) mounts the shared ChatWorkspace, Markdown renderer and conversation history. The browser supplies no Boss, file, project, shell, workflow or window services. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
+`apps/web/src/runtime/connection.ts` defines the `Connection` union and `packages/shared/contracts/runtime.ts` defines `Runtime`. Only Electron and explicit demo mounts supply the full services to `useRuntime()`. The `web` branch owns a separate [session](../../apps/web/src/runtime/webRuntime.ts). Its [status view](../../apps/web/src/runtime/WebStatus.tsx) displays connectivity and recovery instructions. When the authenticated server supports conversation streaming and exposes all seven helper methods, [BrowserWorkspace](../../apps/web/src/runtime/BrowserWorkspace.tsx) mounts the shared ChatWorkspace, Markdown renderer and conversation history. The browser supplies no Boss, file, project, shell, workflow or window services. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
 
 | Member | Electron | Demo |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ Install with `npm ci`. Use a disposable checkout for `npm run build` if the gene
 4. In a browser open the built page with `#synod-desktop` and reload. Expect a desktop error and **Retry**. Repeat with a browser test harness injecting `window.electronAPI = { boss: {} }` before page scripts. Neither case should show sample runs.
 5. Run `npm run dev` or launch the built Electron app with a local CLI available. Use a saved manual CLI run to check history, Flow and Graph. Change a default folder, save and reload. Verify the saved path. Open the terminal, wait for the shell prompt and close it.
 6. Select manual Boss routes in the disposable workspace. Answer the interview, review the brief, confirm the scratch AGENTS file, approve the plan and submit controlled plan, build and verification replies. Accept the result. Do not select a paid provider.
-7. Run `npx --no-install vitest run src/runtime` for selection, delegation, metadata validation, cleanup, recovery and isolation checks. Run `npx --no-install vitest run electron/bossConformance.test.ts` for the existing Boss contract.
+7. Run `npx --no-install vitest run apps/web/src/runtime apps/electron/adapters` for selection, delegation, metadata validation, cleanup, recovery and isolation checks. Run `npx --no-install vitest run apps/electron/main/bossConformance.test.ts` for the existing Boss contract.
 8. Follow the [embedded build procedure](web-runtime-v1.md#development-and-release-builds). Open a fresh launch link. Verify that the fragment disappears and the session connects. Reuse the link in a second tab, then refresh that tab. Expect authorization failure followed by fresh-link guidance. Take the first tab offline, wait for connection loss, restore the network and use **Retry connection**. The browser should issue only metadata reads during retry. Stop the server and check that a fresh launch connects.
 
 ## Browser session lifecycle
@@ -89,9 +89,9 @@ Future execution needs authoritative run status, replay or reconciliation and op
 
 ## Browser conversations
 
-The [browser adapter](../../src/runtime/webConversation.ts) implements ConversationAPI over the [v1 helper](conversation-http-v1.md#browser-integration). It validates UUIDs, dates, complete pairs, lengths and per-turn event order. A streaming assistant ID is the stop target. Stop requested before admission waits for that ID. A successful terminal must agree with the stream and the subsequent GET. Provider bodies and unrecognized diagnostics are discarded.
+The [browser adapter](../../apps/web/src/adapters/webConversation.ts) implements ConversationAPI over the [v1 helper](conversation-http-v1.md#browser-integration). It validates UUIDs, dates, complete pairs, lengths and per-turn event order. A streaming assistant ID is the stop target. Stop requested before admission waits for that ID. A successful terminal must agree with the stream and the subsequent GET. Provider bodies and unrecognized diagnostics are discarded.
 
-The [chat session](../../src/runtime/chatSession.ts) subscribes before loading history. It keeps transient drafts and submissions per thread. New chat opens a blank composer and creates a record on first send. A failed create preserves the draft. Existing history loads on selection. Confirmed deletions leave a tombstone so late reads and events cannot recreate them. Failed deletion leaves the thread visible. The UI coalesces deltas per animation frame, flushes before terminal records, and routes updates by both thread and assistant identity. An active reply can continue while a different conversation is selected.
+The [chat session](../../apps/web/src/runtime/chatSession.ts) subscribes before loading history. It keeps transient drafts and submissions per thread. New chat opens a blank composer and creates a record on first send. A failed create preserves the draft. Existing history loads on selection. Confirmed deletions leave a tombstone so late reads and events cannot recreate them. Failed deletion leaves the thread visible. The UI coalesces deltas per animation frame, flushes before terminal records, and routes updates by both thread and assistant identity. An active reply can continue while a different conversation is selected.
 
 On an interrupted send, reconcile against saved history. Only a selected detached streaming reply receives periodic GETs. Retry repeats the same conversation, request ID, content and model after another read. **Try again** on a confirmed failed turn and **Regenerate** are deliberate new submissions and can incur a second provider charge. Browser disconnection leaves the host running. A new launch uses the same Rust history and model preference. A refresh requires a new launch link.
 

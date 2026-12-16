@@ -1,6 +1,6 @@
 ---
 name: synod-ui
-description: Interaction, typography, color and accessibility standards for the SYNOD desktop workspace. Read before editing src/.
+description: Interaction, typography, color and accessibility standards for the SYNOD workspace. Read before editing apps/ or packages/ui/.
 ---
 
 # SYNOD desktop UI
@@ -21,7 +21,7 @@ Use #000000 for canvas, #111111 for surfaces, #262626 for dividers, #FFFFFF for 
 
 ## Typography
 
-Use local @fontsource-variable packages through src/fonts.ts. Keep the renderer offline and compatible with the existing CSP. Use Bricolage Grotesque for --font-display with -0.03em tracking, Plus Jakarta Sans for --font-sans, and JetBrains Mono for --font-mono with tabular numerals. Keep headings concise, controls in sentence case and prose readable at narrow widths.
+Use local @fontsource-variable packages through packages/ui/styles/fonts.ts. Keep the renderer offline and compatible with the existing CSP. Use Geist Sans for --font-sans and JetBrains Mono for --font-mono with tabular numerals. Keep headings concise, controls in sentence case and prose readable at narrow widths.
 
 ## Motion and accessibility
 
