@@ -1,98 +1,24 @@
-# Clean-Checkout Release Verification Procedure
+# Release verification checklist
 
-Run this procedure before creating final GitHub release archives (`synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt`) so the shipped executable is guaranteed to come strictly from committed source with zero untracked files or stale binaries.
+These steps define the evidence needed for a candidate. A successful run for an earlier SHA does not verify a new candidate.
 
-## Prerequisites
+1. Confirm Git status is clean and record `git rev-parse HEAD`. Match that SHA to the MSVC run. Validate [build and packaging](building-and-packaging.md) using the locked dependencies.
+2. Compare SHA-256 for the ZIP and launcher tarball with their separate checksum files. Extract the ZIP outside the checkout. Expect only synod.exe, README.txt, LICENSE-MIT, LICENSE-APACHE and THIRD_PARTY_NOTICES.txt. Verify the unpacked executable matches the one in the npm package.
+3. On a new profile, launch the extracted executable with `ui`. Check the browser opens, the interface contains no demo option, and **Set up model** accepts keyboard navigation. Test Esc, focus restoration, manual entry, model listing, provider errors and a 360 px viewport.
+4. Use a real local model. Confirm multiple streamed deltas and a completed answer. Shut down with Ctrl+C. Start the app again and open the saved conversation.
+5. With Windows PowerShell, install the tested local tarball globally in a fresh temporary prefix. Put the prefix first in PATH and launch `synod`. If policy blocks the script shim, run `synod.cmd` without changing policy. Compare explicit arguments with the native CLI, including a path containing spaces, help and invalid-argument exit codes. Repeat the browser checks. Uninstall and verify the shims disappear.
 
-- Git
-- Node.js (`>= 20`) + `npm`
-- Rust toolchain via `rustup` (`cargo` + `rustc` on `PATH` or via `CARGO_HOME`)
-- Windows C/C++ linker toolchain:
-  - Visual Studio Build Tools ("Desktop development with C++") for MSVC, **or**
-  - MinGW-w64 (`gcc.exe` + `ar.exe` on `PATH`) for GNU (`+stable-gnu`).
-  - Temporary Zig wrappers (`%TEMP%\synod-tools`) are **disabled by default** and must not be used for final distributed release artifacts.
+## Reproducible browser checks
 
-## Step 1: Clone Clean Working Copy
-
-From a temporary directory outside your active development repo:
+Use Edge, Python with Playwright and a local OpenAI-compatible server on 127.0.0.1 port 11434 with a chat model that supports streaming. These checks send real prompts and create temporary profiles. Set the model ID to the local model under test. Run the first check again with SYNOD_BIN pointing to the installed synod.cmd.
 
 ```powershell
-$cleanDir = Join-Path $env:TEMP "synod-release-verify"
-if (Test-Path $cleanDir) { Remove-Item -Recurse -Force $cleanDir }
-git clone --branch master https://github.com/dhyairya1710/synod.git $cleanDir
-Set-Location $cleanDir
+$env:SYNOD_BIN = "C:\Tests\Synod preview\synod.exe"
+$env:SYNOD_SCREENSHOTS = Join-Path $env:TEMP "synod-preview-screens"
+$env:SYNOD_TEST_MODEL = "qwen2.5-coder:0.5b"
+python tests/e2e/windows-first-run.py
 ```
 
-Or test your exact local `HEAD` commit before pushing:
 
-```powershell
-git clone --local C:\Users\dhyai\OneDrive\Desktop\synod $cleanDir
-Set-Location $cleanDir
-```
 
-## Step 2: Install Exact Dependencies & Run Full Verification
-
-Run from a fresh Windows PowerShell 5.1 session (`powershell.exe -NoProfile`) without manually altering `PATH`:
-
-```powershell
-npm ci --ignore-scripts
-npm run verify
-```
-
-Confirm all checks pass with zero errors:
-- `npm run typecheck` (`tsc -b`)
-- `npm run lint` (`oxlint`)
-- `npm test` (`vitest run`)
-- `npm run build:web` & `npm run build:electron`
-- `cargo test --workspace --manifest-path engine/Cargo.toml`
-- `cargo clippy --workspace --all-targets --manifest-path engine/Cargo.toml -- -D warnings`
-- `cargo test --manifest-path engine/Cargo.toml -p synod-web --features embed-ui`
-
-## Step 3: Build Release Executable & Embedded Smoke Check
-
-```powershell
-npm run build:embedded -- --release
-node tests/e2e/embedded-web-smoke.mjs
-```
-
-Confirm `engine\target\release\synod.exe` was freshly compiled after `npm run build:web`.
-
-## Step 4: Package & Verify Release Archive
-
-```powershell
-node scripts/package-release.mjs
-```
-
-Verify the generated archive and checksums in `release\`:
-
-```powershell
-Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256
-Get-Content .\release\SHA256SUMS.txt
-```
-
-## Step 5: Isolated End-User Extraction Test (No Dev Environment)
-
-1. Extract `release\synod-v0.1.0-windows-x64.zip` into a clean empty folder (for example, `Join-Path $env:TEMP "synod-user-test"`).
-2. Confirm the folder contains **only**:
-   - `synod.exe`
-   - `README.txt`
-   - `LICENSE-MIT`
-   - `LICENSE-APACHE`
-   - `THIRD_PARTY_NOTICES.txt`
-3. Verify `synod.exe` runs with a minimal `PATH` (no Node.js, Rust, or repo checkout needed):
-
-```powershell
-Set-Location (Join-Path $env:TEMP "synod-user-test")
-.\synod.exe --help
-.\synod.exe ui --no-open
-```
-
-4. Open the printed URL in a browser, verify chat UI rendering and health/session behavior, then stop cleanly with `Ctrl+C`.
-
-## Step 6: Cleanup Temporary Directories
-
-```powershell
-Set-Location $HOME
-Remove-Item -Recurse -Force (Join-Path $env:TEMP "synod-release-verify")
-Remove-Item -Recurse -Force (Join-Path $env:TEMP "synod-user-test")
-```
+Keep logs free of bootstrap links, tokens and secrets. Record provider fixtures separately from actual model results. Before announcing a public download, repeat checksum verification on a signed-out download of the published asset.

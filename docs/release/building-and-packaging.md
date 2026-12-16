@@ -1,78 +1,31 @@
-# Building and Packaging
+# Windows preview build
 
-Related release documentation:
-- [Windows User Guide](windows-user-guide.md)
-- [Clean-Checkout Release Verification Procedure](clean-checkout-verification.md)
-- [v0.1.0 Release Notes](../../RELEASE_NOTES.md)
+The Windows release job runs on a fresh GitHub-hosted Windows runner for pushes to `release/**`. It can also be dispatched when the workflow exists on the default branch. It creates private build artifacts only. It does not tag, publish or install globally.
 
-## Web Application (`dist/`)
+## Build from source
 
-The browser bundle is compiled as a classic IIFE (`dist/synod.js`, `dist/synod.css`, `dist/index.html`, `dist/favicon.svg`) because local `file://` opens and strict CSP environments forbid cross-module script assumptions.
+Use Windows x64, Node.js 24, Git, stable Rust with Clippy, the MSVC C++ build tools and Windows SDK. Run from the project root in PowerShell. The root npm project is private. The lockfiles pin the sources used for the dependency notices.
 
-```sh
-npm ci --ignore-scripts
-npm run build:web
-```
-
-`npm run build:web` runs `vite build --mode browser`, targeting [`apps/web/src/main.tsx`](../../apps/web/src/main.tsx) and [`apps/web/index.html`](../../apps/web/index.html) with zero Electron or Node.js modules.
-
-## Standalone Embedded Rust Executable
-
-[`engine/crates/synod-web/build.rs`](../../engine/crates/synod-web/build.rs) embeds the four browser artifacts from `SYNOD_WEB_DIST` (defaulting to `../../../dist`) when built with `--features embed-ui`, rewriting only `connect-src 'none'` -> `connect-src 'self'` and injecting `<script src="/bootstrap.js"></script>` into `index.html`.
-
-```sh
-npm run build:embedded -- --release
-```
-
-### Windows Toolchain & Temporary Zig Opt-In
-
-`scripts/build-embedded.mjs` resolves environment keys case-insensitively on Windows (preserving mixed-case `Path` without duplicate `Path`/`PATH` entries) and discovers `cargo` from `CARGO`, `PATH`, `CARGO_HOME\bin`, or `~/.cargo/bin`.
-
-For Windows C/C++ native crate compilation (such as `libsqlite3-sys`):
-1. Explicit user `SYNOD_RUST_TOOLCHAIN`, `RUSTUP_TOOLCHAIN`, or `CC` overrides are always respected.
-2. Otherwise standard **MSVC Build Tools** (`cl.exe`, `VCINSTALLDIR`/`VCToolsInstallDir`, or Visual Studio `vswhere.exe`) is used.
-3. Otherwise standard **MinGW-w64** (`gcc.exe` + `ar.exe` on `PATH`) is used with `+stable-gnu`.
-4. **Temporary agent-installed Zig wrappers (`%TEMP%\synod-tools`) are disabled by default** so distributable builds never depend silently on temporary tooling. Only when neither MSVC nor MinGW is installed can a local developer explicitly opt in via `--use-temp-zig`, `SYNOD_USE_TEMP_ZIG=1`, or `SYNOD_ZIG_TOOLS_DIR=<path>`.
-
-- **Windows output:** `engine/target/release/synod.exe` (self-contained single executable; requires no `node_modules/`, `dist/`, or Electron at runtime).
-- **Unix output:** `engine/target/release/synod`.
-
-## Windows Release Archive (`scripts/package-release.mjs`)
-
-After a clean integrated release build (`npm run build:embedded -- --release`), package the Windows release zip and checksums:
-
-```sh
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run verify
+npm.cmd run build:embedded -- --release
+node tests/e2e/embedded-web-smoke.mjs
 node scripts/package-release.mjs
+node scripts/pack-launcher.mjs --release-dir release
 ```
 
-Produces inside `release/` (gitignored/excluded from source commits):
-- `synod-v<version>-windows-x64.zip` containing only `synod.exe`, `README.txt`, `LICENSE-MIT`, `LICENSE-APACHE`, and `THIRD_PARTY_NOTICES.txt`
-- `SHA256SUMS.txt` containing the lowercase SHA-256 checksum for the archive
+Stop on a nonzero exit. Verification includes TypeScript, lint, frontend tests and builds, Rust workspace tests, Clippy with warnings denied and embedded web tests. The Electron build checks compatibility only. Windows hosts lacking the MSVC tools may opt into a locally prepared GNU/Zig setup with `--use-temp-zig` on the build and verification scripts. That result must be distinguished from the MSVC CI artifact.
 
-Safety checks built into `package-release.mjs`:
-- Refuses to package a stale `synod.exe` whose modification timestamp is older than source files under `apps/web/`, `packages/ui/`, `packages/shared/`, or `engine/crates/` (unless `--allow-stale` is explicitly passed for local dry-runs).
-- Inspects every entry in the created `.zip` and fails if any unexpected file or development/credential/database artifact appears.
+## Inspect and test
 
-## Legacy Electron Build (`dist-electron/`)
+The ZIP script rejects stale inputs and checks archive entries and the SHA-256 of the embedded executable. The launcher packer reads the verified ZIP, stages the x64 executable and license files outside the checkout and checks packed contents. Use the tarball in `release`. The template alone lacks the executable.
 
-```sh
-npm run build:electron
+```powershell
+Get-FileHash .\release\*.zip, .\release\*.tgz, .\engine\target\release\synod.exe
+Get-Content .\release\SHA256SUMS.txt, .\release\NPM_SHA256SUMS.txt
+tar -tf .\release\synod-v0.1.0-windows-x64.zip
+tar -tf .\release\dhyairya1710-synod-0.1.0.tgz
 ```
 
-Emits:
-- `dist-electron/main.js` (main process from [`apps/electron/main/main.ts`](../../apps/electron/main/main.ts))
-- `dist-electron/preload.cjs` (sandboxed preload from [`apps/electron/preload/preload.ts`](../../apps/electron/preload/preload.ts))
-- `dist-electron/renderer/` (`index.html`, `synod.js`, `synod.css`, `favicon.svg` from [`apps/electron/renderer/`](../../apps/electron/renderer))
-
-## Platform Compatibility Summary
-
-| Target | Web server (`synod ui`) | Rust runtime (`synod-runtime`) | Legacy Electron |
-| --- | --- | --- | --- |
-| **Windows x64** | Built & verified (`ShellExecuteW`, `Ctrl+C`/`Ctrl+Break`, exclusive SQLite). | Built & verified (`CreateProcess` suspended + Job Object kill-on-close, `Global\Synod.Workspace.v1.*` kernel event lock). | Built & unit-tested; native PTY tested via mocked/ConPTY hooks. |
-| **Linux** | Code implemented (`/usr/bin/gio open`, `SIGTERM`, `0700` data dir); **unverified natively on Windows hosts**. | Code implemented (`setsid`/process group, `waitid(WNOWAIT)` + `SIGKILL`, `O_DIRECTORY | O_NOFOLLOW` `try_lock`); **unverified natively on Windows hosts**. | `node-pty` & Linux keyring prerequisites documented; **unverified natively on Windows hosts**. |
-| **macOS** | Code implemented (`/usr/bin/open`, `~/Library/Application Support`); **unverified natively on Windows hosts**. | Shares Unix process-group & `try_lock` paths; **unverified natively on Windows hosts**. | Code paths present; **unverified natively on Windows hosts**. |
-
-## Release Automation
-
-- CI workflow: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) validates frontend typecheck, lint, Vitest, web/Electron builds, Cargo workspace tests, Clippy, `embed-ui` tests, and release builds on `ubuntu-latest` and `windows-latest`.
-- Local reproducible Windows zip & checksum creation is automated via `scripts/package-release.mjs` (see [Clean-Checkout Release Verification Procedure](clean-checkout-verification.md)); automated signed installers and remote tag publishing are not yet wired into GitHub Actions.
+Test the actual artifacts on Windows before making release claims. Follow [clean verification](clean-checkout-verification.md). Preserve the source commit, Actions run URL, exact checksums and fresh-profile results together. Never publish a candidate that was changed after testing.
