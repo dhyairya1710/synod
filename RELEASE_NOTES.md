@@ -19,9 +19,11 @@ Choose **Set up model** and select a model from your local server or enter its e
 - Separate server and model statuses, manual model setup and model suggestions when supported.
 - Normal chat sends messages to your configured provider. It may charge for use. No API key is saved in the browser.
 
-## Scope
+## Experimental single-file workflow
 
-This preview provides browser chat only. Chat labels grant no folder access. File changes, project tests and multi-agent execution are outside this build.
+To grant folder access, run `.\synod.exe ui --workspace "C:\Projects\example"` with an existing local folder. Open **IDE**, select one existing UTF-8 text file up to 32 KiB and describe a change. Starting sends the relative path, task and whole file to the configured model. Review the diff. Reject to leave the file alone or choose **Approve and apply** to replace it on Windows. **Verify changes** checks bytes and SHA-256 and parses JSON for .json files. No project tests run.
+
+External changes block stale approvals. Back up important files. Writes are in place and can be interrupted. Reopen the same folder after a crash, inspect uncertain results and use the saved original for manual repair. Original and proposed revisions are stored locally in plaintext.
 
 ## Limitations
 

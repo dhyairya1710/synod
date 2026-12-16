@@ -19,6 +19,6 @@ $env:SYNOD_TEST_MODEL = "qwen2.5-coder:0.5b"
 python tests/e2e/windows-first-run.py
 ```
 
-
+Run `python tests/e2e/native-workflows.py` with Git available and SYNOD_TEST_MODEL set for a live one-file review in a temporary Git repository. Run it again with the variable unset for the deterministic provider fixture. Test rejection, external changes, approval, verification, cancellation and restart.
 
 Keep logs free of bootstrap links, tokens and secrets. Record provider fixtures separately from actual model results. Before announcing a public download, repeat checksum verification on a signed-out download of the published asset.
