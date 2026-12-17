@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 if len(sys.argv) == 1:
     # A dedicated, non-visible console keeps the one-use link out of logs.
     info = sp.STARTUPINFO()
@@ -260,6 +261,72 @@ def inspect_review():
 
 def content():
     return target.read_bytes().decode()
+
+
+def agents_run():
+    global stage
+    for i in range(600):
+        (root / f'component-{i:03}.txt').touch()
+    stage = 'create project specialists'
+    with server() as (_, link):
+        launch(link)
+        button('IDE').click()
+        field = page.get_by_label('Project-relative file path')
+        field.fill('src/settings.json')
+        field.press('Enter')
+        page.locator('.project-preview pre').wait_for()
+        roles()
+        button('Manage agents').click()
+        dialog = page.get_by_role('dialog', name='Project agents')
+        for i, name in enumerate(['Architect', 'Test lead']):
+            button('Add agent').click()
+            card = dialog.locator('article').nth(i)
+            card.get_by_label('Name', exact=True).fill(name)
+            card.get_by_label('Architecture' if i == 0 else 'Test strategy', exact=True).check()
+            if i == 0:
+                card.get_by_label('LLM Council', exact=True).check()
+                assert not button('Save team').is_enabled()
+            else:
+                card.locator('input[type=file]').set_input_files({
+                    'name': 'SKILL.md', 'mimeType': 'text/markdown',
+                    'buffer': b'Check the numeric type and the final newline.',
+                })
+                page.wait_for_function("document.querySelectorAll('article textarea')[1].value.length > 0")
+        shot('agents-configured')
+        page.set_viewport_size({'width':360,'height':800})
+        shot('agents-narrow')
+        page.set_viewport_size({'width':1440,'height':900})
+        button('Save team').click()
+        dialog.wait_for(state='hidden')
+        saved = page.evaluate('window.synodWeb.workflows.roles().then(r => r.saved.agents)')
+        assert len(saved) == 2 and saved[1]['guidance'].startswith('Check the numeric')
+    stage = 'consult persisted specialists'
+    with server() as (_, link):
+        launch(link)
+        button('IDE').click()
+        field = page.get_by_label('Project-relative file path')
+        field.fill('src/settings.json')
+        field.press('Enter')
+        page.locator('.project-preview pre').wait_for()
+        roles()
+        assert page.evaluate('window.synodWeb.workflows.roles().then(r => r.saved.agents)') == saved
+        page.get_by_label('Development task').fill('Change pageSize from 10 to 24. Keep the file as one line with its final newline.')
+        button('Ask Boss AI').click()
+        button('Start Implementer').or_(page.get_by_text('Execution failed',exact=True)).wait_for()
+        run = page.evaluate('window.synodWeb.workflows.list().then(r => r.runs[0])')
+        print('Council result',run['status'],run['error'],run['events'],flush=True)
+        assert run['status'] == 'planned' and run['plan'].strip()
+        assert [(v['name'],v['peer']) for v in run['advice']] == [
+            ('Architect',False), ('Test lead',False), ('Architect',True)]
+        for opinion in run['advice']:
+            print(opinion['name'],opinion['peer'],repr(opinion['text'][:460]),flush=True)
+            assert opinion['text'].strip()
+        print('Boss synthesis',repr(run['plan'][:520]),flush=True)
+        for summary in page.locator('.boss-handoff summary').all():
+            summary.click()
+        shot('agents-council')
+        assert content() == original and not button('Approve and apply').count() and not errors
+        print('PASS imported skill, restart, two agents, blind peer review and Boss plan before any delegation')
 
 
 def live_run():
@@ -525,7 +592,10 @@ try:
         page.on('request', lambda request: requests.append((request.method, urlsplit(request.url).path)))
         try:
             if live_model:
-                live_run()
+                if os.environ.get('SYNOD_TEST_TEAM') == '1':
+                    agents_run()
+                else:
+                    live_run()
             else:
                 run()
         except Exception:

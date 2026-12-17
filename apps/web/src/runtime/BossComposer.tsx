@@ -1,3 +1,4 @@
+import { AgentEditor } from './AgentEditor';
 import { useEffect, useState } from 'react';
 import type { NativeRun, ProjectAPI, ProjectFile, Roles } from '@synod/shared/contracts/native';
 import { ActionButton } from '@synod/ui/components/Controls';
@@ -9,6 +10,10 @@ export function Handoff({ run }: { run: NativeRun }) {
   return <div className="boss-handoff">
     <p>Boss AI · {run.team.boss} · {run.team.provider}</p>
     {run.plan && <>
+      {run.advice?.map((opinion, index) => <details key={index}>
+        <summary>{opinion.peer ? 'Council review' : 'Advice'} · {opinion.name} · {opinion.model}</summary>
+        <p className="boss-plan">{opinion.text}</p>
+      </details>)}
       <h3>Boss plan</h3>
       <p className="boss-plan">{run.plan}</p>
       <p>Implementer · {run.team.implementer} · {run.team.provider}</p>
@@ -47,7 +52,8 @@ export function BossComposer({ runs, project, file, busy, draft }: {
   const saved = roles?.saved;
   const ready = saved && roles.provider === saved.provider && boss && implementer &&
     saved.boss === boss && saved.implementer === implementer && roles.models.includes(boss) &&
-    roles.models.includes(implementer);
+    roles.models.includes(implementer) && !saved.agents?.some(a => a.enabled && !roles.models.includes(a.model));
+  const selected = saved?.agents?.filter(a => a.enabled) ?? [];
   const locked = busy || pending;
   const rule = file?.path.split('/').pop()?.toLowerCase() === 'agents.md';
   const runAction = async (action: () => Promise<void>) => {
@@ -83,9 +89,11 @@ export function BossComposer({ runs, project, file, busy, draft }: {
       {pick('Implementer', implementer, setImplementer)}
       {!ready && <ActionButton type="button" className="synod-button" disabled={locked || !boss || !implementer}
         onClick={() => void runAction(async () => {
-          if (roles?.provider) setRoles(await runs.saveRoles({ boss, implementer, provider: roles.provider }));
+          if (roles?.provider) setRoles(await runs.saveRoles({ boss, implementer, provider: roles.provider, agents: saved?.agents }));
         })}>Save roles</ActionButton>}
     </section>
+    {roles?.provider && <AgentEditor roles={roles} boss={boss} implementer={implementer}
+      disabled={locked || !boss || !implementer} save={async team => setRoles(await runs.saveRoles(team))} />}
     {notice && <p role="alert">{notice}</p>}
     {file && !rule && <section className="boss-guide">
       <ActionButton type="button" className="synod-button" disabled={locked}
@@ -97,7 +105,7 @@ export function BossComposer({ runs, project, file, busy, draft }: {
       placeholder={rule ? 'What convention should Boss add?' : 'Ask Boss AI for a change…'} value={draft}
       disabled={locked} onChange={e => runs.draft(e.target.value)} />
     <div>
-      <p>{file ? <>Send <b>{file.path}</b>{guide && !rule ? ', AGENTS.md' : ''} and your request to Boss.
+      <p>{file ? <>Send <b>{file.path}</b>{guide && !rule ? ', AGENTS.md' : ''} and your request to Boss{!rule && selected.length > 0 ? ' and ' + selected.map(a => a.name).join(', ') : ''}.
         {rule ? ' Review one new rule before saving.' : ' Review the plan before delegation.'}</> :
         'Select a file. Ready means both models are listed by the server. A local server can forward requests to a hosted provider.'}</p>
       <ActionButton type="submit" className="synod-button synod-primary" disabled={locked || !ready || !file || !draft.trim()}>

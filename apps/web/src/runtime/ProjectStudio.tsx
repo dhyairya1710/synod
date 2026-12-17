@@ -115,6 +115,19 @@ export function ProjectStudio({ project, active, runs }: Props) {
           onClick={() => void runs.cancel()}>Cancel workflow</ActionButton>}
       </section> : <div className="project-browser">
         <nav aria-label="Project files">
+          <form className="project-jump" onSubmit={event => {
+            event.preventDefault();
+            const input = new FormData(event.currentTarget).get('path');
+            if (typeof input !== 'string' || !input.trim()) return;
+            const next = input.trim().replaceAll('\\', '/');
+            setFile(undefined);
+            setPath(next);
+            setRefresh(n => n + 1);
+          }}>
+            <input aria-label="Project-relative file path" name="path" maxLength={1024}
+              placeholder="src/file.ts" autoComplete="off" />
+            <button className="synod-button">Open</button>
+          </form>
           {folder && <ActionButton className="rail-item" onClick={() => navigate(folder.split('/').slice(0, -1).join('/'))}>
             <ChevronUp size={15} />Parent folder
           </ActionButton>}

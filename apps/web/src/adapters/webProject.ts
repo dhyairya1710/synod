@@ -31,6 +31,7 @@ const messages = {
   execution_failed: 'The proposal step failed. Check the project and start a new workflow.',
   stale_guidance: 'AGENTS.md changed. Start a new task and review the current instructions.',
   role_unavailable: 'A selected model or endpoint is unavailable. Start a new task and check project roles.',
+  invalid_advice: 'An agent returned empty or oversized advice. Shorten its instructions or change the model.',
   invalid_plan: 'Boss AI could not produce a distinct plan. Try a clearer task or a different model.',
   invalid_rule: 'Boss AI did not return a single new rule. Try a more specific request.',
   timeout: 'The workflow timed out. Check the model server before starting another task.',

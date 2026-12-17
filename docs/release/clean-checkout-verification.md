@@ -22,6 +22,6 @@ $env:SYNOD_TEST_MODEL = "qwen2.5-coder:0.5b"
 python tests/e2e/windows-first-run.py
 ```
 
-Run `python tests/e2e/native-workflows.py` with Git available and SYNOD_TEST_MODEL set for a live one-file review in a temporary Git repository. Run it again with the variable unset for the deterministic provider fixture. Test rejection, external changes, approval, verification, cancellation and restart.
+Run `python tests/e2e/native-workflows.py` with Git available and SYNOD_TEST_MODEL set for a live one-file review in a temporary Git repository. For the live approval test obtain human approval for the exact temporary changes first. Append `- The Implementer should always preserve the newline on edits.` to AGENTS.md and replace `{"pageSize":10}` with `{"pageSize":24}` with the final newline preserved. Only then set SYNOD_APPROVED_TEST_DIFFS=1 for that run. Repeat with SYNOD_TEST_TEAM=1 to test two saved specialists, Markdown skill import, a directory with 600 extra files and Council planning. Unset all three variables for the deterministic provider fixture. Test rejection, external changes, approval, verification, cancellation and restart.
 
 Keep logs free of bootstrap links, tokens and secrets. Record provider fixtures separately from actual model results. Before announcing a public download, repeat checksum verification on a signed-out download of the published asset.

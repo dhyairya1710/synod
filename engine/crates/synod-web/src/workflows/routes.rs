@@ -34,7 +34,7 @@ pub(crate) fn limit(req: &Request) -> usize {
             || req.uri().path() == ROLES
             || (matches(req.uri().path()) && req.uri().path().ends_with("/delegate")))
     {
-        20 * 1024
+        240 * 1024
     } else if req.method() == Method::POST
         && matches(req.uri().path())
         && (req.uri().path().ends_with("/approve") || req.uri().path().ends_with("/reject"))

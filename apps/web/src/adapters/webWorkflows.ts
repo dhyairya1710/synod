@@ -25,7 +25,17 @@ function parseTeam(value: unknown): Team {
   const { boss, implementer, provider } = value as Partial<Team>;
   check(validModel(boss) && validModel(implementer) && typeof provider === 'string' &&
     /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(provider));
-  return { boss, implementer, provider };
+  const { agents } = value as Partial<Team>;
+  if (agents != null) {
+    check(Array.isArray(agents) && agents.length <= 8);
+    for (const agent of agents) {
+      check(agent && isSafeNonBlankText(agent.name, 64) && validModel(agent.model) &&
+        typeof agent.enabled === 'boolean' && typeof agent.guidance === 'string' &&
+        agent.guidance.length <= 16384 && Array.isArray(agent.skills) &&
+        agent.skills.every((s: unknown) => typeof s === 'string' && s.length <= 40));
+    }
+  }
+  return { boss, implementer, provider, agents: agents?.length ? agents : undefined };
 }
 
 function parseRoles(raw: unknown): Roles {
@@ -57,7 +67,11 @@ function run(raw: unknown, expected?: string): NativeRun {
   check(plan === undefined || isSafeNonBlankText(plan, 2000));
   check(status !== 'planned' || (team && plan));
   check(instructions === undefined || (typeof instructions === 'string' && instructions.length <= 32768));
-  return { ...taskFields(data), team, plan, instructions, id, status, error, events: [...events] };
+  const advice = data.advice ?? [];
+  check(Array.isArray(advice) && advice.length <= 16 && advice.every(a =>
+    a && typeof a.name === 'string' && validModel(a.model) && typeof a.peer === 'boolean' &&
+    typeof a.text === 'string' && a.text.length <= 4096));
+  return { ...taskFields(data), team, advice, plan, instructions, id, status, error, events: [...events] };
 }
 
 export function webWorkflows(wire?: WorkflowTransport, canApply = false): WorkflowsAPI | undefined {

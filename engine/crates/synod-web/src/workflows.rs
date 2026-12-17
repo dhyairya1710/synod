@@ -1,6 +1,7 @@
 //! Browser policy around a single read-only DAG turn. SQLite holds the
 //! review decision separately from the core engine's step state.
 mod agent;
+mod council;
 mod review;
 mod routes;
 mod team;
@@ -71,6 +72,8 @@ struct Record {
     #[serde(default)]
     plan: Option<String>,
     #[serde(default)]
+    advice: Vec<council::Opinion>,
+    #[serde(default)]
     instructions: Option<String>,
     events: Vec<String>,
     status: Status,
@@ -85,7 +88,7 @@ fn is_guidance(path: &str) -> bool {
 
 impl Record {
     fn summary(&self) -> Value {
-        json!({"version":1,"id":self.id,"task":self.task,"path":self.path,"model":self.model,"revision":self.revision,"status":self.status,"events":self.events,"error":self.error,"team":self.team,"plan":self.plan,"instructions":self.instructions})
+        json!({"version":1,"id":self.id,"task":self.task,"path":self.path,"model":self.model,"revision":self.revision,"status":self.status,"events":self.events,"error":self.error,"advice":self.advice,"team":self.team,"plan":self.plan,"instructions":self.instructions})
     }
     fn event(&mut self, message: String) {
         if self.events.len() == 16 {
@@ -315,6 +318,7 @@ impl Workflows {
             team: Some(team),
             instructions,
             plan: None,
+            advice: vec![],
             status: Status::Created,
             events: vec!["Saved original revision".into()],
             error: None,
@@ -398,6 +402,10 @@ impl Workflows {
             handle.block_on(team.check(&self.chat))?;
             cancel.check().map_err(|_| "cancelled")?;
             if run.plan.is_none() {
+                if !is_guidance(&run.path) {
+                    run.advice =
+                        handle.block_on(council::consult(&run, &self.chat, &cancel, &progress))?;
+                }
                 return handle.block_on(agent::boss(&run, &self.chat, &cancel, &progress));
             }
             agent::execute(

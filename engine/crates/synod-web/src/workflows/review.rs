@@ -223,6 +223,7 @@ mod tests {
                 team: None,
                 instructions: None,
                 plan: None,
+                advice: vec![],
                 revision: revision(b"old"),
                 status: Status::Applying,
                 error: None,

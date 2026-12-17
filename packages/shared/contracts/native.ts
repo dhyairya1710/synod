@@ -22,7 +22,11 @@ export interface ProjectAPI {
   read(path: string): Promise<ProjectFile>;
 }
 
-export interface Team { boss: string; implementer: string; provider: string }
+export interface Specialist {
+  name: string; model: string; enabled: boolean; skills: string[]; guidance: string;
+}
+export interface Opinion { name: string; model: string; peer: boolean; text: string }
+export interface Team { agents?: Specialist[]; boss: string; implementer: string; provider: string }
 export interface Roles { provider: string | null; models: string[]; saved: Team | null; status: string }
 
 export interface NativeTask {
@@ -36,6 +40,7 @@ export interface NativeTask {
 
 export interface NativeRun extends NativeTask {
   id: string;
+  advice?: Opinion[];
   plan?: string;
   instructions?: string;
   status: 'planned' | 'created' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'review' |
