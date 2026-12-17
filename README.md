@@ -1,62 +1,52 @@
 # Synod
 
-Synod runs locally on Windows and opens chat in your browser. The app stores conversations on your computer. Your chosen model provider processes the messages you send.
+Synod is a local-first Windows workspace for **Boss AI**. Give Boss a task, choose the models for your project, and review the proposed change before applying it. The app opens in your browser and keeps conversation history on your computer.
 
-## Download for Windows x64
+## Download and run on Windows x64
 
-Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0). If the preview is not listed, the public download is pending. The Windows installer and portable ZIP each include the native application and browser interface. Neither requires Git, Rust, Node.js or Electron. Bring a compatible model.
+Open [GitHub Releases](https://github.com/dhyairya1710/synod/releases) and choose a **Boss AI** preview that lists the Windows assets below. If the Boss preview is still pending, use the [Windows CI build for `ad886f4`](https://github.com/dhyairya1710/synod/actions/runs/49968073818) and download **synod-v0.1.0-windows-x64** under **Artifacts** while signed in to GitHub. Extract the artifact to get the MSI, portable ZIP, and checksums.
 
-### Install and launch
-
-Download `synod-v0.1.0-windows-x64.msi` and `MSI_SHA256SUMS.txt` from the same release. Compare the output of `Get-FileHash .\synod-v0.1.0-windows-x64.msi` with the checksum before running the installer. It adds the native launcher to your user PATH.
-
-Close the terminal. Open a new Windows PowerShell window in any folder and type
+**Install once, then type `synod`.** Download `synod-v0.1.0-windows-x64.msi` and `MSI_SHA256SUMS.txt`. Run the command below from the download folder and confirm the hashes match. Run the MSI, close PowerShell, then open a fresh PowerShell window and type `synod` from any folder.
 
 ```powershell
-synod
+Get-FileHash .\synod-v0.1.0-windows-x64.msi -Algorithm SHA256
+Get-Content .\MSI_SHA256SUMS.txt
 ```
 
-Keep PowerShell open while using the browser. Press **Ctrl+C** to stop. Use `synod --help` for commands.
+**Portable option.** Download `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt`. Compare the ZIP’s SHA-256 with the checksum, extract all files, open PowerShell in the extracted folder, and run `.\synod.exe`.
 
-### Portable ZIP
+Both downloads include the native app and browser UI. They require no Git, Node.js, Rust, or Electron. GitHub’s **Code → Download ZIP** contains the source tree. Keep PowerShell open while using Synod and press **Ctrl+C** to stop it.
 
-1. Save `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt` in the same folder.
-2. Open PowerShell in that folder. Check that these hashes match before extracting.
+## Connect a model
 
-   ```powershell
-   Get-FileHash .\synod-v0.1.0-windows-x64.zip -Algorithm SHA256
-   Get-Content .\SHA256SUMS.txt
-   ```
+1. Start a trusted local model server such as Ollama with a chat model installed. Synod ships without model weights.
+2. In Synod, open **Set up model**, select an available model or enter its exact ID, then choose **Test connection** and **Save model**. The connection check reads provider metadata. Send a chat message to verify generation.
+3. For a custom chat provider, see **Advanced setup** and the [Windows guide](docs/release/windows-user-guide.md). Boss AI uses the local OpenAI-compatible server at `http://127.0.0.1:11434/v1/models` for role selection in this preview.
 
-3. Extract the ZIP. In the extracted folder, run
+## Run your first Boss AI task
 
-   ```powershell
-   .\synod.exe
-   ```
-
-4. Choose **Set up model**. Start Ollama with a model installed, then select the model or type its ID. Use **Test connection** and **Save model**. For other providers, open **Advanced setup**.
-5. Send a message. Press **Ctrl+C** in PowerShell to stop the app. Run the same command again and select your chat in the sidebar.
-
-[Windows guide](docs/release/windows-user-guide.md) · [Preview scope](RELEASE_NOTES.md) · [Build and verification](docs/release/building-and-packaging.md)
-
-## Experimental Boss AI workflow
-
-Authorize one existing local project explicitly. For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` in the extracted folder.
+Start Synod with an existing folder you want to authorize. Replace the example with your project path. If Synod is already running, stop it with **Ctrl+C** first.
 
 ```powershell
 synod ui --workspace "C:\Projects\example"
 ```
 
-1. Open **Boss AI** or **IDE**. Start a trusted local OpenAI-compatible model server with a model listed at `http://127.0.0.1:11434/v1/models`. Select **Boss** and **Implementer**, then **Save roles**. One model can serve both roles in separate requests. Choices are saved for this project. **Ready** confirms the server lists both models. Generation can still fail. Check roles or choose again if either becomes unavailable.
-2. Optional for larger projects, open **Manage agents** and **Add agent**. Name up to eight specialists and choose their models. Assign Architecture, Compatibility or Test strategy, write instructions, or import a trusted UTF-8 **SKILL.md** as text. Review the instructions before **Save team**. Synod stores them locally in plaintext (16 KiB per agent, 32 KiB total). Scripts and linked files do not run.
-3. Browse or enter a project-relative path to one existing UTF-8 file up to 32 KiB. Ask for a change. **Include AGENTS.md** optionally adds the root instructions shown in the preview. **Ask Boss AI** sends the task, selected file and included guidance to the local server. A local server can forward requests to a hosted provider. Check its configuration before sharing project data.
-4. Each enabled specialist receives the same task, file and included guidance plus its own skills in a separate request. For peer review, enable at least two specialists and assign **LLM Council** to one or more. Each assigned specialist compares the first answers with author labels removed. Boss uses the advice to plan. Requests run in sequence and must fit your model’s context.
-5. Read the advice and generated plan. **Start Implementer** sends the same inputs and the plan to the selected model. No agent has tools or direct file access. Cancel to stop generation. In Review Centre, reject to leave the file alone or **Approve and apply** to save the reviewed revision.
-6. **Verify changes** reopens the file, compares bytes and SHA-256 and parses JSON files. No project tests run. To update the project rules, select the existing AGENTS.md and use **Propose rule**. Boss alone proposes a single addition for review. Guidance cannot grant permissions.
+For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` from the extracted folder.
 
-Ordinary chat stays separate. **Chat label** only labels conversations. The browser workflow has no CLI agents or post-edit model reviewer. This preview supports one request and one file per task.
+1. Open **Boss AI** or **IDE**. Choose a **Boss** and an **Implementer**, then **Save roles**. You can use the same model for both roles. Synod saves your choices for that project.
+2. Select one existing UTF-8 file up to 32 KiB. Describe the change. Use **Include AGENTS.md** if you want to share the project instructions shown in the preview. Choose **Ask Boss AI** to generate a plan.
+3. Read the plan and select **Start Implementer**. Open **Review Centre** to inspect the diff. Reject to leave the file alone or select **Approve and apply** to save the reviewed change. External edits block stale approvals.
+4. Use **Verify changes** to check saved bytes, SHA-256, and JSON syntax for `.json` files. Run any project tests separately.
 
-External changes block stale approvals. Back up important files. Writes are in place and can be interrupted. Reopen the same folder after a crash, inspect uncertain results and use the saved original for manual repair. Original and proposed revisions are stored locally in plaintext.
+**Project rules.** Select an existing `AGENTS.md` and choose **Propose rule**. Boss proposes a single addition that you can inspect in Review Centre before applying it. Project instructions cannot grant file permissions.
+
+**Specialists and LLM Council.** Under **Manage agents**, add up to eight specialists with individual models and instructions. You can import a trusted UTF-8 `SKILL.md` as text. To enable peer review, enable at least two specialists and assign **LLM Council** to one or more. The Council compares the first answers before Boss writes its plan. Its advice is separate from post-edit verification. Skills are stored locally in plaintext (16 KiB per agent, 32 KiB total).
+
+## Preview limits
+
+The Windows browser preview supports one request and one file per task. Boss, Implementer, and specialists make model requests through the configured local server. Installed Codex, Claude Code, Antigravity, and Freebuff CLIs are outside this build. Check whether your local server forwards requests to a hosted provider before sharing project data. Original and proposed revisions are stored locally in plaintext. Writes can be interrupted, so keep backups of important files.
+
+[Windows setup and troubleshooting](docs/release/windows-user-guide.md) · [Release notes](RELEASE_NOTES.md) · [Build and verification](docs/release/building-and-packaging.md)
 
 ## Build from source
 
@@ -65,6 +55,7 @@ Use Node.js 24, npm and stable Rust with Clippy. On Windows install the MSVC Des
 ```powershell
 git clone https://github.com/dhyairya1710/synod.git
 cd synod
+git switch release/v0.1.0-boss
 npm.cmd ci --ignore-scripts
 npm.cmd run verify
 npm.cmd run build:embedded -- --release
