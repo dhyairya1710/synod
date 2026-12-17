@@ -35,6 +35,13 @@ fn default_db_path() -> PathBuf {
 
 #[derive(Debug, Parser)]
 #[command(name = "synod", version, about = "SYNOD local-first AI workflow runner")]
+#[cfg_attr(
+    feature = "embed-ui",
+    command(
+        override_usage = "synod [OPTIONS] [COMMAND]",
+        after_help = "Run synod with no arguments to open the browser UI. Press Ctrl+C to stop."
+    )
+)]
 struct Cli {
     /// Path to the SQLite state database.
     #[arg(long, global = true, default_value_os_t = default_db_path())]
@@ -257,8 +264,14 @@ enum Commands {
     },
 }
 
+fn parse_launch(args: impl ExactSizeIterator<Item = std::ffi::OsString>) -> clap::error::Result<Cli> {
+    // Only an empty command line is shorthand. Let clap validate all explicit arguments.
+    let open_ui = cfg!(feature = "embed-ui") && args.len() == 1;
+    Cli::try_parse_from(args.chain(open_ui.then(|| "ui".into())))
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_launch(std::env::args_os()).unwrap_or_else(|err| err.exit());
     match dispatch(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -985,6 +998,27 @@ fn print_status(run: &WorkflowRun) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bare_embedded_launch_defaults_to_ui() {
+        use clap::error::ErrorKind;
+        let parse = |args: &[&str]| parse_launch(args.iter().map(std::ffi::OsString::from));
+        if cfg!(feature = "embed-ui") {
+            assert!(matches!(
+                parse(&["synod.exe"]).unwrap().command,
+                Commands::Ui { workspace: None, no_open: false, port: 0 }
+            ));
+        } else {
+            assert!(parse(&["synod"]).is_err());
+        }
+        assert_eq!(parse(&["synod", "--help"]).unwrap_err().kind(), ErrorKind::DisplayHelp);
+        assert!(parse(&["synod", "--db", "file.db"]).is_err());
+        assert!(parse(&["synod", "--no-open"]).is_err());
+        assert!(matches!(
+            parse(&["synod", "ui", "--no-open"]).unwrap().command,
+            Commands::Ui { no_open: true, .. }
+        ));
+    }
 
     #[test]
     fn print_step_output_derives_verdict_from_step_status_not_exit_code() {

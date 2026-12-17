@@ -39,7 +39,18 @@ jobs:
         run: node scripts/package-release.mjs
       - name: Pack the launcher using the verified ZIP
         run: node scripts/pack-launcher.mjs --release-dir release
-      - name: Verify ZIP, tarball, and synod.exe SHA-256 hashes
+      - name: Build the per-user MSI from the same verified ZIP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          $tools = Join-Path $env:RUNNER_TEMP 'wix314'
+          Invoke-WebRequest 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31') {
+            throw 'Unexpected WiX toolset checksum'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools
+          node scripts/pack-installer.mjs --release-dir release --wix-bin $tools
+      - name: Verify ZIP, MSI, tarball, and synod.exe SHA-256 hashes
         shell: pwsh
         run: |
           Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256 | Format-List
@@ -47,6 +58,8 @@ jobs:
           Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256 | Format-List
           Get-Content .\release\SHA256SUMS.txt
           Get-Content .\release\NPM_SHA256SUMS.txt
+          Get-FileHash .\release\synod-v0.1.0-windows-x64.msi -Algorithm SHA256 | Format-List
+          Get-Content .\release\MSI_SHA256SUMS.txt
       - name: Upload Windows release archives
         uses: actions/upload-artifact@v4
         with:
@@ -56,4 +69,6 @@ jobs:
             release/SHA256SUMS.txt
             release/dhyairya1710-synod-0.1.0.tgz
             release/NPM_SHA256SUMS.txt
+            release/synod-v0.1.0-windows-x64.msi
+            release/MSI_SHA256SUMS.txt
           if-no-files-found: error

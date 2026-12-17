@@ -55,13 +55,8 @@ export function checkWindowsX64(exe) {
   }
 }
 
-export function packLauncher(dir) {
+export function readWindowsRelease(dir) {
   const version = readPackageVersion();
-  const manifest = JSON.parse(readFileSync(path.join(template, 'package.json'), 'utf8'));
-  if (manifest.version !== version || manifest.name !== '@dhyairya1710/synod') {
-    throw new Error('Check the launcher package name and version against this release.');
-  }
-
   const zipName = `synod-v${version}-windows-x64.zip`;
   const zipPath = path.resolve(dir, zipName);
   const sums = verifySha256Sums(path.resolve(dir, 'SHA256SUMS.txt'));
@@ -70,13 +65,23 @@ export function packLauncher(dir) {
   checkFiles(entries(zipPath), [...notices, 'README.txt', 'synod.exe']);
   const exe = readEntry(zipPath, 'synod.exe');
   checkWindowsX64(exe);
+  const licenses = notices.map((file) => [file, readEntry(zipPath, file)]);
+  return { version, exe, licenses, zipSha256: zip.sha256 };
+}
+
+export function packLauncher(dir) {
+  const { version, exe, licenses, zipSha256 } = readWindowsRelease(dir);
+  const manifest = JSON.parse(readFileSync(path.join(template, 'package.json'), 'utf8'));
+  if (manifest.version !== version || manifest.name !== '@dhyairya1710/synod') {
+    throw new Error('Check the launcher package name and version against this release.');
+  }
 
   const stage = mkdtempSync(path.join(os.tmpdir(), 'synod-cli-'));
   try {
     mkdirSync(path.join(stage, 'bin'));
     mkdirSync(path.dirname(path.join(stage, binary)), { recursive: true });
     for (const file of sources) copyFileSync(path.join(template, file), path.join(stage, file));
-    for (const file of notices) writeFileSync(path.join(stage, file), readEntry(zipPath, file));
+    for (const [file, contents] of licenses) writeFileSync(path.join(stage, file), contents);
     writeFileSync(path.join(stage, binary), exe);
 
     // npm.cmd is a batch file. Only a fixed command ever reaches cmd.exe.
@@ -99,7 +104,7 @@ export function packLauncher(dir) {
     writeFileSync(checksums, `${tgzSha256} *${filename}\n`, 'utf8');
     verifySha256Sums(checksums);
     return {
-      filename, files: pack.files, zipSha256: zip.sha256,
+      filename, files: pack.files, zipSha256,
       exeSha256: sha256File(path.join(stage, binary)), tgzSha256,
     };
   } finally {

@@ -1,22 +1,27 @@
 # Synod for Windows x64
 
-This Developer Preview packages the Rust executable and embedded browser UI with a small Node.js launcher. It requires Windows and x64 Node.js 20 or newer. It does not download executables during installation. For other platforms see [Build from source](https://github.com/dhyairya1710/synod#build-from-source).
+The Windows preview bundles the native Rust server and its browser UI. The npm package requires x64 Node.js 20 or newer. The Windows installer works without Node.js. See [Build from source](https://github.com/dhyairya1710/synod#build-from-source) for other platforms.
 
 ## Install from a verified tarball
 
-In PowerShell, compare the tarball's SHA-256 with the hash supplied by the release owner. From the folder containing that file, run
+Compare the tarball's SHA-256 with NPM_SHA256SUMS.txt. In the folder containing the file, run
 
 ```powershell
-npm.cmd install -g .\dhyairya1710-synod-0.1.0.tgz
+npm install -g .\dhyairya1710-synod-0.1.0.tgz
+```
+
+Close the terminal. Open a fresh Windows PowerShell window in your home folder or any other folder and run
+
+```powershell
 synod
 ```
 
-A bare `synod` runs `synod ui`. It opens a local browser session. Keep the terminal open. If PowerShell blocks the script shim, use `synod.cmd` with the same arguments. Leave your execution policy unchanged.
+Synod starts a local server and opens your browser. Keep the window open. Press **Ctrl+C** to stop the server. Use `synod --help` for commands. Launching without arguments grants no project access.
 
-Choose **Connect a chat model** and enter a model available to your provider. The default endpoint is a local Ollama server. No model is bundled. See advanced setup before using a different provider. Prompts are sent to the configured provider and may incur charges.
+If PowerShell blocks npm scripts or cannot find the command, verify and run `synod-v0.1.0-windows-x64.msi` from the same preview. It registers the native executable on your user PATH. Reopen the terminal and run `synod`. Leave your execution policy unchanged.
 
-The launcher passes explicit arguments through to the Rust CLI and preserves your current directory. Use `synod.cmd --help` for commands or `synod.cmd ui --no-open` to open the private launch link manually. Keep the link private. Press **Ctrl+C** in the terminal to stop Synod. Start it again to reopen saved conversations.
+Choose **Set up model** and select an available model. The default endpoint is a local Ollama server. Your provider receives your prompts and may charge for use. To open a session manually, use `synod ui --no-open` and keep the private link to yourself.
 
-Synod keeps local data under `%LOCALAPPDATA%\synod`. Uninstall the launcher with `npm.cmd uninstall -g @dhyairya1710/synod`. Uninstalling leaves that data in place.
+Remove the npm package with `npm uninstall -g @dhyairya1710/synod`. Remove the MSI through **Settings → Apps → Installed apps**. Each uninstall leaves your data under `%LOCALAPPDATA%\synod` in place.
 
 See `LICENSE-MIT`, `LICENSE-APACHE` and `THIRD_PARTY_NOTICES.txt` for licensing.

@@ -4,7 +4,21 @@ Synod runs locally on Windows and opens chat in your browser. The app stores con
 
 ## Download for Windows x64
 
-Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dhyairya1710/synod/releases). If the preview is not listed, the public download is pending. The ZIP includes the native application and browser interface. It requires no Git, Rust, Node.js or Electron. Bring a compatible model.
+Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dhyairya1710/synod/releases). If the preview is not listed, the public download is pending. The Windows installer and portable ZIP each include the native application and browser interface. Neither requires Git, Rust, Node.js or Electron. Bring a compatible model.
+
+### Install and launch
+
+Download `synod-v0.1.0-windows-x64.msi` and `MSI_SHA256SUMS.txt` from the same release. Compare the output of `Get-FileHash .\synod-v0.1.0-windows-x64.msi` with the checksum before running the installer. It adds the native launcher to your user PATH.
+
+Close the terminal. Open a new Windows PowerShell window in any folder and type
+
+```powershell
+synod
+```
+
+Keep PowerShell open while using the browser. Press **Ctrl+C** to stop. Use `synod --help` for commands.
+
+### Portable ZIP
 
 1. Save `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt` in the same folder.
 2. Open PowerShell in that folder. Check that these hashes match before extracting.
@@ -17,7 +31,7 @@ Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dh
 3. Extract the ZIP. In the extracted folder, run
 
    ```powershell
-   .\synod.exe ui
+   .\synod.exe
    ```
 
 4. Choose **Set up model**. Start Ollama with a model installed, then select the model or type its ID. Use **Test connection** and **Save model**. For other providers, open **Advanced setup**.
@@ -27,7 +41,7 @@ Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dh
 
 ## Experimental single-file workflow
 
-To grant folder access, run `.\synod.exe ui --workspace "C:\Projects\example"` with an existing local folder. Open **IDE**, select one existing UTF-8 text file up to 32 KiB and describe a change. Starting sends the relative path, task and whole file to the configured model. Review the diff. Reject to leave the file alone or choose **Approve and apply** to replace it on Windows. **Verify changes** checks bytes and SHA-256 and parses JSON for .json files. No project tests run.
+To grant folder access, run `synod ui --workspace "C:\Projects\example"` with an existing local folder. Open **IDE**, select one existing UTF-8 text file up to 32 KiB and describe a change. Starting sends the relative path, task and whole file to the configured model. Review the diff. Reject to leave the file alone or choose **Approve and apply** to replace it on Windows. **Verify changes** checks bytes and SHA-256 and parses JSON for .json files. No project tests run.
 
 External changes block stale approvals. Back up important files. Writes are in place and can be interrupted. Reopen the same folder after a crash, inspect uncertain results and use the saved original for manual repair. Original and proposed revisions are stored locally in plaintext.
 
@@ -41,7 +55,7 @@ cd synod
 npm.cmd ci --ignore-scripts
 npm.cmd run verify
 npm.cmd run build:embedded -- --release
-.\engine\target\release\synod.exe ui
+.\engine\target\release\synod.exe
 ```
 
 These commands build the checked-out revision. For a published preview, check out its release tag before installing dependencies. The [release build guide](docs/release/building-and-packaging.md) covers checksums, browser testing and packaging.

@@ -121,7 +121,8 @@ export function generateReadmeTxt(version) {
   return [
     `Synod v${version} Developer Preview (Windows x64)`,
     '',
-    'Extract all five files. In PowerShell in this folder, run .\\synod.exe ui',
+    'After installing the MSI or npm package, open fresh PowerShell and run synod.',
+    'For portable use, extract all five ZIP files and run .\\synod.exe in this folder.',
     'A browser opens automatically. Keep PowerShell open. Press Ctrl+C to stop.',
     'If needed, run .\\synod.exe ui --no-open and use the private link once.',
     'Do not share that link. Restart Synod for a fresh link after a refresh.',

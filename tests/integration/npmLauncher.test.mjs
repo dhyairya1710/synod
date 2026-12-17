@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { packInstaller } from '../../scripts/pack-installer.mjs';
 import { checkFiles, checkWindowsX64, packLauncher } from '../../scripts/pack-launcher.mjs';
 
 const require = createRequire(import.meta.url);
@@ -82,6 +83,7 @@ describe('npm package integrity', () => {
       writeFileSync(path.join(dir, 'SHA256SUMS.txt'), `${'0'.repeat(64)} *${filename}\n`);
       writeFileSync(path.join(dir, filename), 'corrupt');
       expect(() => packLauncher(dir)).toThrow('Checksum mismatch');
+      expect(() => packInstaller(dir, 'unused')).toThrow('Checksum mismatch');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

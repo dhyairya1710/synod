@@ -29,6 +29,6 @@ runCommand(
 );
 runCommand(
   'cargo',
-  [...prefix, 'test', '--locked', '--manifest-path', 'engine/Cargo.toml', '-p', 'synod-web', '--features', 'embed-ui'],
+  [...prefix, 'test', '--locked', '--manifest-path', 'engine/Cargo.toml', '-p', 'synod-web', '-p', 'synod-cli', '--features', 'embed-ui'],
   mergeEnv(env, { SYNOD_WEB_DIST: path.join(repoRoot, 'dist') }),
 );

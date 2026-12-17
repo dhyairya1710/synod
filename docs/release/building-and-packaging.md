@@ -4,7 +4,7 @@ The Windows release job runs on a fresh GitHub-hosted Windows runner for pushes 
 
 ## Build from source
 
-Use Windows x64, Node.js 24, Git, stable Rust with Clippy, the MSVC C++ build tools and Windows SDK. Run from the project root in PowerShell. The root npm project is private. The lockfiles pin the sources used for the dependency notices.
+Use Windows x64, Node.js 24, Git, stable Rust with Clippy, the MSVC C++ build tools and Windows SDK. Run from the project root in PowerShell. For the MSI, extract [WiX 3.14.1 binaries](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) into a build directory after comparing the ZIP hash against the pinned value in the [workflow](../../.github/workflows/release-windows.yml). The root npm project is private. The lockfiles pin the sources used for the dependency notices.
 
 ```powershell
 npm.cmd ci --ignore-scripts
@@ -13,17 +13,18 @@ npm.cmd run build:embedded -- --release
 node tests/e2e/embedded-web-smoke.mjs
 node scripts/package-release.mjs
 node scripts/pack-launcher.mjs --release-dir release
+node scripts/pack-installer.mjs --release-dir release --wix-bin C:\Tools\wix314
 ```
 
 Stop on a nonzero exit. Verification includes TypeScript, lint, frontend tests and builds, Rust workspace tests, Clippy with warnings denied and embedded web tests. The Electron build checks compatibility only. Windows hosts lacking the MSVC tools may opt into a locally prepared GNU/Zig setup with `--use-temp-zig` on the build and verification scripts. That result must be distinguished from the MSVC CI artifact.
 
 ## Inspect and test
 
-The ZIP script rejects stale inputs and checks archive entries and the SHA-256 of the embedded executable. The launcher packer reads the verified ZIP, stages the x64 executable and license files outside the checkout and checks packed contents. Use the tarball in `release`. The template alone lacks the executable.
+The ZIP script rejects stale inputs and checks archive entries and the SHA-256 of the embedded executable. Both packers read the verified ZIP and stage the x64 executable and license files outside the checkout. The MSI is per-user only. ICE91 describes that scope. Use the tarball in `release`. The template alone lacks the executable.
 
 ```powershell
-Get-FileHash .\release\*.zip, .\release\*.tgz, .\engine\target\release\synod.exe
-Get-Content .\release\SHA256SUMS.txt, .\release\NPM_SHA256SUMS.txt
+Get-FileHash .\release\*.zip, .\release\*.msi, .\release\*.tgz, .\engine\target\release\synod.exe
+Get-Content .\release\SHA256SUMS.txt, .\release\NPM_SHA256SUMS.txt, .\release\MSI_SHA256SUMS.txt
 tar -tf .\release\synod-v0.1.0-windows-x64.zip
 tar -tf .\release\dhyairya1710-synod-0.1.0.tgz
 ```
