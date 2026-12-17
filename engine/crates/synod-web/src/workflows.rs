@@ -3,7 +3,9 @@
 mod agent;
 mod review;
 mod routes;
+mod team;
 pub(crate) use routes::{handle, limit, matches};
+use team::Team;
 
 use crate::{
     model_preference,
@@ -31,12 +33,15 @@ struct Create {
     path: String,
     revision: String,
     model: String,
+    team: Team,
+    guidance: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Created,
+    Planned,
     Running,
     Review,
     Rejected,
@@ -60,14 +65,27 @@ struct Record {
     revision: String,
     original: String,
     proposal: Option<String>,
+    // ASTRA-013 reviews remain readable but cannot be started as Boss runs.
+    #[serde(default)]
+    team: Option<Team>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
     events: Vec<String>,
     status: Status,
     error: Option<String>,
 }
 
+fn is_guidance(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("AGENTS.md"))
+}
+
 impl Record {
     fn summary(&self) -> Value {
-        json!({"version":1,"id":self.id,"task":self.task,"path":self.path,"model":self.model,"revision":self.revision,"status":self.status,"events":self.events,"error":self.error})
+        json!({"version":1,"id":self.id,"task":self.task,"path":self.path,"model":self.model,"revision":self.revision,"status":self.status,"events":self.events,"error":self.error,"team":self.team,"plan":self.plan,"instructions":self.instructions})
     }
     fn event(&mut self, message: String) {
         if self.events.len() == 16 {
@@ -204,6 +222,9 @@ impl Workflows {
                  PRAGMA locking_mode=EXCLUSIVE;
                  PRAGMA synchronous=FULL;
                  BEGIN EXCLUSIVE;
+                 CREATE TABLE IF NOT EXISTS roles(
+                    id INTEGER PRIMARY KEY CHECK(id=1), selection TEXT NOT NULL
+                 );
                  CREATE TABLE IF NOT EXISTS reviews(
                     id TEXT PRIMARY KEY, data BLOB NOT NULL, pending INTEGER NOT NULL
                  );
@@ -245,7 +266,32 @@ impl Workflows {
             model,
             path,
             revision: expected,
+            team,
+            guidance,
         } = input;
+        let editing_rules = is_guidance(&path);
+        let assignee = if editing_rules {
+            &team.boss
+        } else {
+            &team.implementer
+        };
+        if &model != assignee
+            || state.team()?.as_ref() != Some(&team)
+            || self.chat.workflow_origin().as_ref() != Some(&team.provider)
+        {
+            return Err("role_unavailable");
+        }
+        let instructions = match guidance {
+            None => None,
+            Some(_) if editing_rules => return Err("invalid_input"),
+            Some(hash) => {
+                let text = self.workspace.project.read("AGENTS.md")?;
+                if revision(text.as_bytes()) != hash {
+                    return Err("stale_guidance");
+                }
+                Some(text)
+            }
+        };
         if task.trim().is_empty()
             || task.encode_utf16().count() > 2000
             || task.contains('\0')
@@ -266,6 +312,9 @@ impl Workflows {
             revision: expected,
             original,
             proposal: None,
+            team: Some(team),
+            instructions,
+            plan: None,
             status: Status::Created,
             events: vec!["Saved original revision".into()],
             error: None,
@@ -274,10 +323,25 @@ impl Workflows {
         Ok(run.summary())
     }
 
-    fn start(self: &Arc<Self>, state: &mut State, id: &str) -> Result<Value> {
+    fn start(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: &str,
+        approved: Option<String>,
+    ) -> Result<Value> {
         let mut run = state.load(id)?;
-        if run.status != Status::Created {
-            return Err("invalid_state");
+        match (run.status, approved) {
+            (Status::Created, None) if run.plan.is_none() => {}
+            (Status::Planned, Some(plan)) if run.plan.as_ref() == Some(&plan) => {}
+            _ => return Err("invalid_state"),
+        }
+        if run.team.is_none() || run.team != state.team()? {
+            return Err("role_unavailable");
+        }
+        if let Some(text) = &run.instructions
+            && self.workspace.project.read("AGENTS.md").as_ref().ok() != Some(text)
+        {
+            return Err("stale_guidance");
         }
         if state.active.is_some() {
             return Err("workspace_busy");
@@ -289,7 +353,16 @@ impl Workflows {
             return Err("stale_revision");
         }
         run.status = Status::Running;
-        run.event("Starting native workflow".into());
+        run.event(
+            if run.plan.is_some() {
+                "Plan approved. Starting the Implementer."
+            } else if is_guidance(&run.path) {
+                "Boss AI is drafting one new instruction."
+            } else {
+                "Boss AI is planning the change."
+            }
+            .into(),
+        );
         state.save(&run)?;
         let cancel = CancellationToken::new();
         let initial = run.summary();
@@ -305,16 +378,28 @@ impl Workflows {
     }
 
     fn execute(&self, mut run: Record, cancel: CancellationToken, updates: watch::Sender<Value>) {
+        let speaker = if run.plan.is_none() {
+            "Boss AI"
+        } else {
+            "Implementer"
+        };
         let progress = |message: String| {
             updates.send_modify(|snapshot| {
                 if let Some(events) = snapshot["events"].as_array_mut()
                     && events.len() < 14
                 {
-                    events.push(Value::String(message))
+                    events.push(Value::String(format!("{speaker} · {message}")))
                 }
             })
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let team = run.team.as_ref().ok_or("role_unavailable")?;
+            let handle = tokio::runtime::Handle::current();
+            handle.block_on(team.check(&self.chat))?;
+            cancel.check().map_err(|_| "cancelled")?;
+            if run.plan.is_none() {
+                return handle.block_on(agent::boss(&run, &self.chat, &cancel, &progress));
+            }
             agent::execute(
                 &self.engine,
                 self.workspace.project.root(),
@@ -334,10 +419,20 @@ impl Workflows {
                 run.status = Status::Cancelled;
                 run.event("Cancelled without applying changes".into());
             }
+            Ok(text) if run.plan.is_none() && !is_guidance(&run.path) => {
+                run.plan = Some(text);
+                run.status = Status::Planned;
+                run.event("Boss AI finished the plan. Waiting for your approval.".into());
+            }
             Ok(text) => {
                 run.proposal = Some(text);
                 run.status = Status::Review;
-                run.event("Ready for your review".into());
+                let author = if run.plan.is_some() {
+                    "Implementer"
+                } else {
+                    "Boss AI"
+                };
+                run.event(format!("{author} proposal ready for your review."));
             }
             Err(code) => {
                 run.status = Status::Failed;

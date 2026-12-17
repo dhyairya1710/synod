@@ -83,6 +83,9 @@
   const thread = id => 'conversations/' + checkedId(id);
   const run = id => 'workflows/' + checkedId(id);
   const workflows = Object.freeze({
+    roles: async () => (await ready)('workflows/roles', 'GET'),
+    saveRoles: async team => (await ready)('workflows/roles', 'POST', team),
+    delegate: async (id, plan) => (await ready)(run(id) + '/delegate', 'POST', { plan }),
     list: async () => (await ready)('workflows', 'GET'),
     create: async input => (await ready)('workflows', 'POST', input),
     get: async id => (await ready)(run(id), 'GET'),

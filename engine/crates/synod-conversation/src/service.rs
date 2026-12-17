@@ -151,6 +151,10 @@ impl Service {
         Ok(self.provider.check(selected).await)
     }
 
+    pub fn workflow_origin(&self) -> Option<String> {
+        self.provider.workflow_origin()
+    }
+
     pub fn provider_status(&self) -> ProviderStatus {
         self.provider.status()
     }

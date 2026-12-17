@@ -72,8 +72,8 @@ pub(crate) fn reply(value: impl Serialize) -> Response {
 
 pub(crate) fn failure(code: &str) -> Response {
     let status = match code {
-        "invalid_state" | "workspace_busy" | "stale_revision" | "workspace_required"
-        | "permission_denied" => Code::CONFLICT,
+        "invalid_state" | "workspace_busy" | "stale_revision" | "stale_guidance"
+        | "role_unavailable" | "workspace_required" | "permission_denied" => Code::CONFLICT,
         "provider_configuration" => Code::SERVICE_UNAVAILABLE,
         "not_found" | "file_unavailable" => Code::NOT_FOUND,
         "binary_file" => Code::UNSUPPORTED_MEDIA_TYPE,

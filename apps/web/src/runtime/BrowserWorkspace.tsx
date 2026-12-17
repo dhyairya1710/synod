@@ -191,7 +191,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
               onDismissError={session.dismiss}
             />}>
         {project ? <ProjectStudio project={project} active={view.mode === 'ide'} runs={runs}
-          model={model} ready={ready} settings={openSettings} /> : null}
+          /> : null}
       </WorkspaceShell>
       <dialog className="synod-dialog web-label" closedby="any" ref={labelDialog} aria-label="Chat label">
         <form method="dialog" onSubmit={() => setLabel(labelDraft.trim())}>
@@ -200,7 +200,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
             <ActionButton type="button" className="synod-icon-button" aria-label="Close label editor"
               onClick={() => labelDialog.current?.close()}><X size={16}/></ActionButton>
           </div>
-          <p>Label new chats in this tab. Existing conversations stay the same.</p>
+          <p>Label new chats in this tab. A label grants no project access. For Boss AI, start Synod with <code>synod ui --workspace "C:\Projects\example"</code> using your project folder.</p>
           <InputField aria-label="Chat label" maxLength={CONVERSATION_LIMITS.maxWorkspaceChars}
             value={labelDraft} onChange={event => setLabelDraft(event.target.value)} placeholder="Optional label" />
           <ActionButton className="synod-button synod-primary dialog-done">Save label</ActionButton>

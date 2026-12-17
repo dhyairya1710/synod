@@ -1,10 +1,13 @@
 import type { ReviewSource } from '@synod/shared/workflows/reviewModel';
-import type { NativeRun, NativeTask, Proposal, WorkflowsAPI } from '@synod/shared/contracts/native';
+import type { NativeRun, NativeTask, Team, Roles, Proposal, WorkflowsAPI } from '@synod/shared/contracts/native';
 import { isConversationUuid as uuid, isSafeNonBlankText } from '@synod/shared/conversation/validation';
 import { validModel } from './webConversation';
 import { check, relative, response } from './webProject';
 
 export interface WorkflowTransport {
+  roles(): Promise<unknown>;
+  saveRoles(team: Team): Promise<unknown>;
+  delegate(id: string, plan: string): Promise<unknown>;
   approve(id: string, revision: string, digest: string): Promise<unknown>;
   reject(id: string, revision: string, digest: string): Promise<unknown>;
   verify(id: string): Promise<unknown>;
@@ -17,6 +20,21 @@ export interface WorkflowTransport {
   events(id: string, receive: (run: unknown) => void): Promise<void>;
 }
 
+function parseTeam(value: unknown): Team {
+  check(value && typeof value === 'object');
+  const { boss, implementer, provider } = value as Partial<Team>;
+  check(validModel(boss) && validModel(implementer) && typeof provider === 'string' &&
+    /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(provider));
+  return { boss, implementer, provider };
+}
+
+function parseRoles(raw: unknown): Roles {
+  const { saved, models, provider, status } = response(raw);
+  check(typeof status === 'string' && (provider === null || typeof provider === 'string') &&
+    Array.isArray(models) && models.length <= 100 && models.every(m => validModel(m)));
+  return { provider, status, models, saved: saved === null ? null : parseTeam(saved) };
+}
+
 function taskFields({ task, path, revision, model }: Partial<Record<keyof NativeTask, unknown>>): NativeTask {
   check(isSafeNonBlankText(task, 2000) && typeof path === 'string' && relative(path) &&
     typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision) && validModel(model));
@@ -27,17 +45,23 @@ function run(raw: unknown, expected?: string): NativeRun {
   const data = response(raw);
   const { id, status, events, error } = data;
   check(uuid(id) && (!expected || id === expected));
-  check(status === 'created' || status === 'running' || status === 'cancelled' ||
+  check(status === 'planned' || status === 'created' || status === 'running' || status === 'cancelled' ||
     status === 'failed' || status === 'interrupted' || status === 'review' || status === 'applied' ||
     status === 'conflict' || status === 'rejected' || status === 'recovery' ||
     status === 'verified' || status === 'verification_failed');
   check(error === null || (typeof error === 'string' && /^[a-z_]{1,40}$/.test(error)));
   check(Array.isArray(events) && events.length <= 16 && events.every(message => isSafeNonBlankText(message, 512)));
-  return { ...taskFields(data), id, status, error, events: [...events] };
+  const team = data.team == null ? undefined : parseTeam(data.team);
+  const plan = data.plan ?? undefined;
+  const instructions = data.instructions ?? undefined;
+  check(plan === undefined || isSafeNonBlankText(plan, 2000));
+  check(status !== 'planned' || (team && plan));
+  check(instructions === undefined || (typeof instructions === 'string' && instructions.length <= 32768));
+  return { ...taskFields(data), team, plan, instructions, id, status, error, events: [...events] };
 }
 
 export function webWorkflows(wire?: WorkflowTransport, canApply = false): WorkflowsAPI | undefined {
-  if (!wire || (['create', 'start', 'list', 'get', 'cancel', 'events', 'proposal', 'verify', 'approve', 'reject'] as const)
+  if (!wire || (['roles', 'saveRoles', 'delegate', 'create', 'start', 'list', 'get', 'cancel', 'events', 'proposal', 'verify', 'approve', 'reject'] as const)
     .some(key => typeof wire[key] !== 'function')) return;
   const byId = async (method: 'get' | 'start' | 'cancel' | 'verify', id: string) => {
     check(uuid(id));
@@ -45,6 +69,12 @@ export function webWorkflows(wire?: WorkflowTransport, canApply = false): Workfl
   };
   return {
     canApply,
+    async roles() { return parseRoles(await wire.roles()); },
+    async saveRoles(team) { return parseRoles(await wire.saveRoles(parseTeam(team))); },
+    async delegate(current) {
+      check(uuid(current.id) && current.status === 'planned' && current.plan && current.team);
+      return run(await wire.delegate(current.id, current.plan), current.id);
+    },
     async decide(current, digest, action) {
       check(current.status === 'review' && uuid(current.id) && /^[a-f0-9]{64}$/.test(digest));
       check(action === 'reject' || (action === 'approve' && canApply));
@@ -75,10 +105,21 @@ export function webWorkflows(wire?: WorkflowTransport, canApply = false): Workfl
     },
     async create(input) {
       const fields = taskFields(input);
+      fields.team = parseTeam(input.team);
+      if (input.guidance) {
+        check(/^[a-f0-9]{64}$/.test(input.guidance));
+        fields.guidance = input.guidance;
+      }
       const created = run(await wire.create(fields));
       // The next request starts model work. Bind it to exactly what the user selected.
       check(created.status === 'created' && created.task === fields.task && created.path === fields.path &&
-        created.revision === fields.revision && created.model === fields.model);
+        created.revision === fields.revision && created.model === fields.model &&
+        JSON.stringify(created.team) === JSON.stringify(fields.team));
+      if (fields.guidance) {
+        check(typeof created.instructions === 'string');
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(created.instructions));
+        check(Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('') === fields.guidance);
+      } else check(created.instructions === undefined);
       return created;
     },
     get: id => byId('get', id),

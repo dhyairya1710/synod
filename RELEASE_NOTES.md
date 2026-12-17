@@ -1,10 +1,12 @@
 # Synod v0.1.0 Developer Preview for Windows x64
 
-Run Synod from a ZIP and chat in your browser. No development toolchain or model is included or required to start the app. Connect your own compatible model to get replies.
+Run Synod on Windows, chat in your browser and review single-file proposals from Boss AI. No development toolchain or model is included or required to start the app. Connect your own compatible model to get replies.
 
 ## Get started
 
-Download `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt` from this prerelease. Compare the ZIP with the checksum using PowerShell, then extract all files and run `.\synod.exe ui` in the extracted folder.
+For bare `synod`, check `synod-v0.1.0-windows-x64.msi` against `MSI_SHA256SUMS.txt`, install it and open a new PowerShell window. Type `synod` to launch the browser.
+
+For the portable build download `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt` from this prerelease. Compare the ZIP with the checksum using PowerShell, then extract all files and run `.\synod.exe` in the extracted folder.
 
 ```powershell
 Get-FileHash .\synod-v0.1.0-windows-x64.zip -Algorithm SHA256
@@ -19,14 +21,25 @@ Choose **Set up model** and select a model from your local server or enter its e
 - Separate server and model statuses, manual model setup and model suggestions when supported.
 - Normal chat sends messages to your configured provider. It may charge for use. No API key is saved in the browser.
 
-## Experimental single-file workflow
+## Experimental Boss AI workflow
 
-To grant folder access, run `.\synod.exe ui --workspace "C:\Projects\example"` with an existing local folder. Open **IDE**, select one existing UTF-8 text file up to 32 KiB and describe a change. Starting sends the relative path, task and whole file to the configured model. Review the diff. Reject to leave the file alone or choose **Approve and apply** to replace it on Windows. **Verify changes** checks bytes and SHA-256 and parses JSON for .json files. No project tests run.
+Authorize one existing local project explicitly. For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` in the extracted folder.
+
+```powershell
+synod ui --workspace "C:\Projects\example"
+```
+
+1. Open **Boss AI** or **IDE**. Start a trusted local OpenAI-compatible model server with a model listed at `http://127.0.0.1:11434/v1/models`. Select **Boss** and **Implementer**, then **Save roles**. One model can serve both roles in separate requests. Choices are saved for this project. **Ready** confirms the server lists both models. Generation can still fail. Check roles or choose again if either becomes unavailable.
+2. Choose one existing UTF-8 file up to 32 KiB. Ask for a change. **Include AGENTS.md** optionally adds the root instructions shown in the preview. **Ask Boss AI** sends the task, selected file and included guidance to the local server. A local server can forward requests to a hosted provider. Check its configuration before sharing project data.
+3. Read the generated plan. **Start Implementer** sends the same inputs and the plan to the selected model. Neither role has tools or direct file access. Cancel to stop generation. In Review Centre, reject to leave the file alone or **Approve and apply** to save the reviewed revision.
+4. **Verify changes** reopens the file, compares bytes and SHA-256 and parses JSON files. No project tests run. To update the project rules, select the existing AGENTS.md and use **Propose rule**. Boss proposes a single addition for review. Guidance cannot grant permissions.
+
+Ordinary chat stays separate. **Chat label** only labels conversations. The browser workflow has no CLI agents or independent Reviewer. This preview supports one request and one file per task.
 
 External changes block stale approvals. Back up important files. Writes are in place and can be interrupted. Reopen the same folder after a crash, inspect uncertain results and use the saved original for manual repair. Original and proposed revisions are stored locally in plaintext.
 
 ## Limitations
 
-Windows x64 only. No integrated terminal, multi-agent orchestration, cloud sync, bundled AI model or project test runner. A page refresh requires a new launch link. Conversation data is stored locally in plaintext. Back up important files and review provider privacy settings.
+Windows x64 only. No integrated terminal, autonomous agent execution, cloud sync, bundled AI model or project test runner. A page refresh requires a new launch link. Conversation data is stored locally in plaintext. Back up important files and review provider privacy settings.
 
 See the [Windows guide](https://github.com/dhyairya1710/synod/blob/v0.1.0-preview/docs/release/windows-user-guide.md) for setup and recovery. Licensed under MIT or Apache 2.0.

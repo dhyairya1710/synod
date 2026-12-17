@@ -67,7 +67,21 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.native-task { flex: none; max-height: 44%; }
+.native-task { flex: none; max-height: 55%; }
+.boss-composer { border-top: 1px solid var(--synod-border); }
+.boss-heading, .boss-picks { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.boss-heading strong { font-size: 16px; }
+.boss-heading span { color: var(--synod-text-secondary); }
+.boss-heading button { margin-left: auto; }
+.boss-picks { align-items: end; }
+.boss-picks label { display: grid; min-width: 0; flex: 1 1 126px; gap: 3px; }
+.boss-picks select { width: 100%; max-width: 100%; }
+.boss-guide { margin-bottom: 8px; }
+.boss-handoff { padding: 14px; margin-block: 14px; border: 1px solid var(--synod-border); border-radius: 16px; overflow-wrap: anywhere; }
+.boss-handoff h3 { margin-top: 12px; }
+.boss-handoff summary, .boss-guide summary { cursor: pointer; min-height: 32px; padding-block: 6px; }
+.boss-handoff pre, .boss-guide pre, .native-progress .boss-plan { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 8px; color: var(--synod-text); }
+.boss-guide pre { max-height: 120px; overflow: auto; }
 .native-task textarea { width: 100%; resize: vertical; max-height: 120px; }
 .native-task > div { display: flex; gap: 16px; margin-top: 8px; align-items: center; }
 .native-task p, .native-progress p, .native-progress ol { color: var(--synod-text-secondary); }

@@ -1,4 +1,4 @@
-use super::{Create, Result, Workflows, review::Decision};
+use super::{Create, Result, Team, Workflows, review::Decision};
 use crate::{
     conversations::Streaming,
     http::{Context, error, parse_json},
@@ -11,17 +11,29 @@ use axum::{
     http::{Method, StatusCode as Code, header},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc};
 use synod_conversation::Uuid;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 const ROOT: &str = "/api/v1/workflows";
+const ROLES: &str = "/api/v1/workflows/roles";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delegation {
+    plan: String,
+}
 pub(crate) fn matches(path: &str) -> bool {
     path == ROOT || path.starts_with("/api/v1/workflows/")
 }
 pub(crate) fn limit(req: &Request) -> usize {
-    if req.method() == Method::POST && req.uri().path() == ROOT {
+    if req.method() == Method::POST
+        && (req.uri().path() == ROOT
+            || req.uri().path() == ROLES
+            || (matches(req.uri().path()) && req.uri().path().ends_with("/delegate")))
+    {
         20 * 1024
     } else if req.method() == Method::POST
         && matches(req.uri().path())
@@ -63,6 +75,8 @@ enum Action {
     Get,
     Proposal,
     Start,
+    Delegate(Delegation),
+    Roles(Option<Team>, Vec<String>, &'static str),
     Decide(Decision, bool),
     Verify,
     Cancel,
@@ -97,7 +111,9 @@ impl Workflows {
             }
             Action::Decide(decision, apply) => self.decide(&mut state, id, decision, apply)?,
             Action::Verify => self.verify(&state, id)?,
-            Action::Start => self.start(&mut state, id)?,
+            Action::Start => self.start(&mut state, id, None)?,
+            Action::Delegate(input) => self.start(&mut state, id, Some(input.plan))?,
+            Action::Roles(choice, models, status) => self.roles(&state, choice, models, status)?,
             Action::Cancel => {
                 let active = state
                     .active
@@ -131,7 +147,24 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> std::result::Result<R
     let unknown = || error(Code::NOT_FOUND, "unknown_api");
     let mut id = String::new();
     let max = limit(&req);
-    let action = if path == ROOT {
+    let action = if path == ROLES {
+        let choice = match method {
+            Method::GET => None,
+            Method::POST => Some(parse_json(req, max).await?),
+            _ => return Err(wrong()),
+        };
+        // Never hold the project mutex across an HTTP request.
+        if service.chat.workflow_origin().is_some() {
+            let check = service
+                .chat
+                .check_model("")
+                .await
+                .map_err(|_| failure("role_unavailable"))?;
+            Action::Roles(choice, check.models, check.status)
+        } else {
+            Action::Roles(choice, Vec::new(), "configuration")
+        }
+    } else if path == ROOT {
         match method {
             Method::GET | Method::HEAD => Action::List,
             Method::POST => Action::Create(parse_json(req, max).await?),
@@ -156,6 +189,7 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> std::result::Result<R
             (Method::POST, Some("reject")) => Action::Decide(parse_json(req, max).await?, false),
             (Method::POST, Some("verify")) => Action::Verify,
             (Method::POST, Some("start")) => Action::Start,
+            (Method::POST, Some("delegate")) => Action::Delegate(parse_json(req, max).await?),
             (Method::POST, Some("cancel")) => Action::Cancel,
             (Method::GET, Some("events")) => Action::Events(
                 ctx.streams
@@ -166,7 +200,10 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> std::result::Result<R
             (
                 _,
                 None
-                | Some("start" | "cancel" | "events" | "proposal" | "reject" | "approve" | "verify"),
+                | Some(
+                    "start" | "delegate" | "cancel" | "events" | "proposal" | "reject" | "approve"
+                    | "verify",
+                ),
             ) => return Err(wrong()),
             _ => return Err(unknown()),
         }

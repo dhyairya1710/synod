@@ -153,6 +153,16 @@ impl Provider {
         config
     }
 
+    // Project file sharing is limited to a standard, local model API. Do not
+    // expose credentials, custom paths, or query parameters to the renderer.
+    pub(crate) fn workflow_origin(&self) -> Option<String> {
+        let url = &self.endpoint.as_ref()?.url;
+        (matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+            && url.path() == "/v1/chat/completions"
+            && url.query().is_none())
+        .then(|| url.origin().ascii_serialization())
+    }
+
     pub fn status(&self) -> ProviderStatus {
         ProviderStatus {
             configured: self.configured,

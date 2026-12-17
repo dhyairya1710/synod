@@ -11,39 +11,68 @@ async fn fixture(root: &Path, profile: &Path) -> (Live, String, tokio::task::Joi
         listener.local_addr().unwrap()
     );
     let upstream = tokio::spawn(async move {
-        let (conn, _) = listener.accept().await.unwrap();
-        let mut input = BufReader::new(conn);
-        let mut length = 0;
+        let mut planned = false;
         loop {
-            let mut line = String::new();
-            assert_ne!(input.read_line(&mut line).await.unwrap(), 0);
-            if line == "\r\n" {
-                break;
+            let (conn, _) = listener.accept().await.unwrap();
+            let mut input = BufReader::new(conn);
+            let mut length = 0;
+            let mut models = false;
+            loop {
+                let mut line = String::new();
+                assert_ne!(input.read_line(&mut line).await.unwrap(), 0);
+                if line.starts_with("GET /v1/models ") {
+                    models = true;
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
             }
-            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
+            if models {
+                input.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"data\":[{\"id\":\"boss\"},{\"id\":\"fixture\"}]}").await.unwrap();
+                continue;
             }
-        }
-        let mut data = vec![0; length];
-        input.read_exact(&mut data).await.unwrap();
-        let payload: Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
-        let task: Value =
-            serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(task["text"], "old\n");
-        assert_eq!(task["path"], "file.txt");
-        input.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n\n").await.unwrap();
-        if task["task"] == "Stop" {
-            assert!(matches!(input.read(&mut [0]).await, Ok(0) | Err(_)));
-        } else {
-            let reply = json!({"choices":[{"delta":{"content":r#""text":"new\n"}"#}}]});
-            input
-                .get_mut()
-                .write_all(format!("data: {reply}\n\ndata: [DONE]\n\n").as_bytes())
-                .await
-                .unwrap();
+            let mut data = vec![0; length];
+            input.read_exact(&mut data).await.unwrap();
+            let payload: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+            if !planned {
+                assert_eq!(payload["model"], "boss");
+                assert!(
+                    payload["messages"][1]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("file.txt")
+                );
+                let reply = json!({"choices":[{"delta":{"content":"Replace old with new. Preserve the newline."}}]});
+                input.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {reply}\n\ndata: [DONE]\n\n").as_bytes()).await.unwrap();
+                planned = true;
+                continue;
+            }
+            assert_eq!(payload["model"], "fixture");
+            let task: Value =
+                serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(task["text"], "old\n");
+            assert_eq!(task["plan"], "Replace old with new. Preserve the newline.");
+            assert_eq!(task["instructions"], "Use short words.\n");
+            assert_eq!(task["path"], "file.txt");
+            input.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n\n").await.unwrap();
+            if task["task"] == "Stop" {
+                assert!(matches!(input.read(&mut [0]).await, Ok(0) | Err(_)));
+            } else {
+                let reply = json!({"choices":[{"delta":{"content":r#""text":"new\n"}"#}}]});
+                input
+                    .get_mut()
+                    .write_all(format!("data: {reply}\n\ndata: [DONE]\n\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            break;
         }
     });
+    std::fs::write(root.join("AGENTS.md"), "Use short words.\n").unwrap();
     let service = Service::new(
         Some(profile.join("chat")),
         Provider::new(Some(&endpoint), None, true),
@@ -58,7 +87,18 @@ async fn fixture(root: &Path, profile: &Path) -> (Live, String, tokio::task::Joi
 
 async fn start(live: &Live, auth: &str, task: &str) -> String {
     let path = "/api/v1/workflows";
-    let body = json!({"path":"file.txt","task":task,"model":"fixture","revision":crate::workspace::revision(b"old\n")});
+    let roles = "/api/v1/workflows/roles";
+    let detected = fetch(live, auth, roles).await;
+    assert_eq!(detected["saved"], Value::Null);
+    let team = json!({"boss":"boss","implementer":"fixture","provider":detected["provider"]});
+    let mut wrong = team.clone();
+    wrong["boss"] = json!("missing");
+    assert_eq!(live.post(roles, auth, &wrong.to_string()).await.0, 409);
+    assert_eq!(live.post(roles, auth, &team.to_string()).await.0, 200);
+    let mut body = json!({"path":"file.txt","task":task,"model":"fixture","revision":crate::workspace::revision(b"old\n"),
+        "team":team,"guidance":"wrong"});
+    assert_eq!(live.post(path, auth, &body.to_string()).await.0, 409);
+    body["guidance"] = json!(crate::workspace::revision(b"Use short words.\n"));
     assert_eq!(live.post(path, "", &body.to_string()).await.0, 401);
     assert_eq!(
         live.request("POST /api/v1/workflows", &live.authority, auth)
@@ -88,6 +128,19 @@ async fn start(live: &Live, auth: &str, task: &str) -> String {
             .0,
         409
     );
+    assert_eq!(live.get(&format!("{route}/events"), auth).await.0, 200);
+    let planned = fetch(live, auth, &route).await;
+    assert_eq!(planned["status"], "planned");
+    assert_eq!(planned["team"], team);
+    assert_eq!(live.get(&format!("{route}/proposal"), auth).await.0, 409);
+    let delegate = format!("{route}/delegate");
+    assert_eq!(
+        live.post(&delegate, auth, r#"{"plan":"tampered"}"#).await.0,
+        409
+    );
+    let approved = json!({"plan":planned["plan"]}).to_string();
+    assert_eq!(live.post(&delegate, auth, &approved).await.0, 200);
+    assert_eq!(live.post(&delegate, auth, &approved).await.0, 409);
     route
 }
 
@@ -111,7 +164,10 @@ async fn native_dag_streams_and_stops_without_chat_or_file_writes() {
             timeout(Duration::from_secs(10), async {
                 loop {
                     let data = fetch(&live, &auth, &route).await;
-                    if data["events"].to_string().contains("Received") {
+                    if data["events"]
+                        .to_string()
+                        .contains("Implementer · Received")
+                    {
                         break;
                     }
                     assert_eq!(data["status"], "running", "{data}");

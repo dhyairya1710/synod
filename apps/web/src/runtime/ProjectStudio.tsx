@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ChevronUp, FileText, Folder, RefreshCw } from 'lucide-react';
+import { BossComposer, Handoff } from './BossComposer';
 import { NativeReview } from './NativeReview';
 import type { WorkflowSession } from './workflowSession';
 import type { NativeRun, ProjectAPI, ProjectFile, ProjectInfo, ProjectListing } from '@synod/shared/contracts/native';
@@ -12,21 +13,18 @@ type Result<T> = { data: T; error?: never } | { data?: never; error: string };
 interface Props {
   project: ProjectAPI;
   active: boolean;
-  model: string;
-  ready: boolean;
-  settings(): void;
   runs?: WorkflowSession;
 }
 const subscribe = () => () => {};
 const empty = () => undefined;
 const labels: Record<NativeRun['status'], string> = {
-  created: 'Not started', running: 'Generating proposal', cancelled: 'Cancelled',
+  planned: 'Plan ready for approval', created: 'Not started', running: 'Generating proposal', cancelled: 'Cancelled',
   failed: 'Execution failed', interrupted: 'Interrupted', review: 'Ready for your review',
   rejected: 'Proposal rejected', applied: 'Applied · Verify changes', conflict: 'External edit detected',
   verification_failed: 'Verification failed', verified: 'File verification passed', recovery: 'Inspect interrupted write',
 };
 
-export function ProjectStudio({ project, active, runs, ready, model, settings }: Props) {
+export function ProjectStudio({ project, active, runs }: Props) {
   const state = useSyncExternalStore(runs?.subscribe ?? subscribe, runs?.getSnapshot ?? empty, empty);
   const current = state?.current;
   const running = current?.status === 'running';
@@ -97,8 +95,14 @@ export function ProjectStudio({ project, active, runs, ready, model, settings }:
         current && runs ? <section className="native-progress" aria-label="Workflow progress">
         <p>{current.path} · {current.model}</p>
         <h2>{current.task}</h2>
+        <Handoff run={current} />
+        {current.status === 'planned' && <section>
+          <p>Start the Implementer with this plan, your task, the selected file and the instructions shown above. File changes still require your approval.</p>
+          <ActionButton className="synod-button synod-primary" disabled={!!state?.busy}
+            onClick={() => void runs.delegate(current)}>Start Implementer</ActionButton>
+        </section>}
         <ol>{current.events.map((message, i) => <li key={i}>{message}</li>)}</ol>
-        <strong role="status">{labels[current.status]}</strong>
+        <strong role="status">{running && current.team ? current.plan ? 'Implementer working' : 'Boss AI working' : labels[current.status]}</strong>
         {current.error && <p role="alert">{projectMessage({ code: current.error })}</p>}
         {['applied', 'verified', 'verification_failed'].includes(current.status) && <>
           <p>Verification compares the file with the approved bytes and parses JSON files. It does not run project tests.</p>
@@ -135,7 +139,7 @@ export function ProjectStudio({ project, active, runs, ready, model, settings }:
         <section className="project-preview" aria-label="File preview">
           {!path ? <div className="studio-start">
             <FileText size={28} />
-            <h1>Inspect a file</h1>
+            <h1>Choose a file for Boss AI</h1>
             <p>Choose a UTF-8 text file up to 32 KiB. Opening a file keeps its contents local.</p>
           </div> : <>
             <header className="studio-taskbar">
@@ -148,26 +152,9 @@ export function ProjectStudio({ project, active, runs, ready, model, settings }:
           </>}
         </section>
       </div>}
-      {!current && runs && state && <form className="native-task" onSubmit={e => {
-        e.preventDefault();
-        const selected = file?.data;
-        if (ready && selected && state.draft.trim()) void runs.start({
-          path: selected.path, revision: selected.revision, task: state.draft.trim(), model,
-        });
-      }}>
-        <textarea aria-label="Development task" rows={2} maxLength={2000}
-          placeholder="Describe the change you want…" value={state.draft}
-          disabled={state.busy === 'starting'} onChange={e => runs.draft(e.target.value)} />
-        <div>
-          <p>{!ready ? 'Set a model and check the host provider to start a workflow.' :
-            file?.data ? <>Starting sends <b>{file.data.path}</b> and your task to <b>{model}</b>. You review changes before applying.</>
-              : 'Select one text file. This workflow uses your chat model and needs no CLI agent.'}</p>
-          {!ready ? <ActionButton type="button" className="synod-button" onClick={settings}>Model settings</ActionButton> :
-            <ActionButton className="synod-button synod-primary" disabled={!!state.busy || !state.draft.trim() || !file?.data}>
-              Start workflow
-            </ActionButton>}
-        </div>
-      </form>}
+      {active && !current && runs && state && <BossComposer key={path}
+        runs={runs} project={project} file={file?.data} busy={!!state.busy} draft={state.draft} />}
+
     </section>
   );
 }

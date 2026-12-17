@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { reviewSource } from '../adapters/webWorkflows';
 import type { NativeRun } from '@synod/shared/contracts/native';
 import type { ReviewSource } from '@synod/shared/workflows/reviewModel';
+import { Handoff } from './BossComposer';
 import { ChangeReview } from '@synod/ui/review/ChangeReview';
 import { ActionButton } from '@synod/ui/components/Controls';
 import { projectMessage } from '../adapters/webProject';
@@ -31,7 +32,9 @@ export function NativeReview({ run, runs, busy, close }: {
   if (!source) return <p role="status">Checking proposal revisions…</p>;
   return <>
     <div className="native-review">
+      {run.team && <p>Review Centre · Proposed by {run.plan ? 'Implementer' : 'Boss AI'} · {run.model}</p>}
       <ChangeReview s={source} />
+      <Handoff run={run} />
       <details><summary>Execution events · {run.model}</summary>
         <ol>{run.events.map((message, i) => <li key={i}>{message}</li>)}</ol>
       </details>

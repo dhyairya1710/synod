@@ -17,7 +17,7 @@ describe('native review', () => {
     const reply = { ...current, version: 1, before, after, digest: await hash(after) };
     const unused = async () => {};
     const api = webWorkflows({ proposal: async () => reply,
-      approve: unused, reject: unused, verify: unused, list: unused, get: unused, start: unused, create: unused, cancel: unused, events: unused })!;
+      roles: unused, saveRoles: unused, delegate: unused, approve: unused, reject: unused, verify: unused, list: unused, get: unused, start: unused, create: unused, cancel: unused, events: unused })!;
     const source = reviewSource(current, await api.proposal(current));
     const html = renderToStaticMarkup(<ChangeReview s={source} />);
     for (const text of ['Review changes', 'title.ts', 'old_heading', 'new_heading', 'Files reviewed', 'Unified']) {

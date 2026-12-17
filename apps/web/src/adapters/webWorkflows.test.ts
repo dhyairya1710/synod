@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { webWorkflows } from './webWorkflows';
 import { workflowSession } from '../runtime/workflowSession';
 
-const task = { path: 'app.txt', task: 'Change the heading', revision: 'a'.repeat(64), model: 'fixture' };
+const team = { boss: 'lead', implementer: 'fixture', provider: 'http://127.0.0.1:11434' };
+const task = { team, path: 'app.txt', task: 'Change the heading', revision: 'a'.repeat(64), model: 'fixture' };
 const id = '65199e35-ba28-4848-a028-25e9099299b0';
 const run = { ...task, version: 1, id, status: 'running', error: null, events: ['Working'] };
 const transport = () => ({
+  roles: vi.fn(), saveRoles: vi.fn(), delegate: vi.fn(),
   approve: vi.fn(), reject: vi.fn(), verify: vi.fn(),
   proposal: vi.fn(async () => ({})),
   list: vi.fn(async () => ({ version: 1, runs: [] as unknown[] })),

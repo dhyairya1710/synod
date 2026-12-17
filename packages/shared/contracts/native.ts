@@ -22,7 +22,12 @@ export interface ProjectAPI {
   read(path: string): Promise<ProjectFile>;
 }
 
+export interface Team { boss: string; implementer: string; provider: string }
+export interface Roles { provider: string | null; models: string[]; saved: Team | null; status: string }
+
 export interface NativeTask {
+  team?: Team;
+  guidance?: string;
   path: string;
   revision: string;
   model: string;
@@ -31,7 +36,9 @@ export interface NativeTask {
 
 export interface NativeRun extends NativeTask {
   id: string;
-  status: 'created' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'review' |
+  plan?: string;
+  instructions?: string;
+  status: 'planned' | 'created' | 'running' | 'cancelled' | 'failed' | 'interrupted' | 'review' |
     'applied' | 'rejected' | 'conflict' | 'recovery' | 'verified' | 'verification_failed';
   events: string[];
   error: string | null;
@@ -45,6 +52,9 @@ export interface Proposal {
 
 export interface WorkflowsAPI {
   canApply: boolean;
+  roles(): Promise<Roles>;
+  saveRoles(team: Team): Promise<Roles>;
+  delegate(run: NativeRun): Promise<NativeRun>;
   decide(run: NativeRun, digest: string, action: 'approve' | 'reject'): Promise<NativeRun>;
   verify(id: string): Promise<NativeRun>;
   proposal(run: NativeRun): Promise<Proposal>;

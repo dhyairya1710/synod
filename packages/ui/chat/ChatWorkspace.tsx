@@ -389,7 +389,7 @@ export function ChatWorkspace({
           title="Open staged file-editing workflow (requires explicit approval)"
         >
           <GitBranch size={13} />
-          Start workflow
+          {onEditLabel ? 'Boss AI' : 'Start workflow'}
         </ActionButton>}
 
         {isStreaming ? (

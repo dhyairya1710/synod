@@ -113,6 +113,15 @@ impl Workflows {
 
     #[cfg(windows)]
     fn apply(&self, state: &mut State, mut run: Record) -> Result<Value> {
+        if let Some(text) = &run.instructions
+            && self.workspace.project.read("AGENTS.md").as_ref().ok() != Some(text)
+        {
+            run.status = Status::Conflict;
+            run.error = Some("stale_guidance".into());
+            run.event("Project instructions changed. Approval refused.".into());
+            state.save(&run)?;
+            return Ok(run.summary());
+        }
         run.status = Status::Applying;
         state.save(&run)?;
         let result = self.workspace.project.apply(
@@ -211,6 +220,9 @@ mod tests {
                 path: "file.json".into(),
                 original: "old".into(),
                 proposal: Some("new".into()),
+                team: None,
+                instructions: None,
+                plan: None,
                 revision: revision(b"old"),
                 status: Status::Applying,
                 error: None,

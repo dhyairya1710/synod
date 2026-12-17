@@ -4,7 +4,7 @@ Synod runs locally on Windows and opens chat in your browser. The app stores con
 
 ## Download for Windows x64
 
-Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dhyairya1710/synod/releases). If the preview is not listed, the public download is pending. The Windows installer and portable ZIP each include the native application and browser interface. Neither requires Git, Rust, Node.js or Electron. Bring a compatible model.
+Look for **v0.1.0 Developer Preview** on [GitHub Releases](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0). If the preview is not listed, the public download is pending. The Windows installer and portable ZIP each include the native application and browser interface. Neither requires Git, Rust, Node.js or Electron. Bring a compatible model.
 
 ### Install and launch
 
@@ -39,9 +39,20 @@ Keep PowerShell open while using the browser. Press **Ctrl+C** to stop. Use `syn
 
 [Windows guide](docs/release/windows-user-guide.md) · [Preview scope](RELEASE_NOTES.md) · [Build and verification](docs/release/building-and-packaging.md)
 
-## Experimental single-file workflow
+## Experimental Boss AI workflow
 
-To grant folder access, run `synod ui --workspace "C:\Projects\example"` with an existing local folder. Open **IDE**, select one existing UTF-8 text file up to 32 KiB and describe a change. Starting sends the relative path, task and whole file to the configured model. Review the diff. Reject to leave the file alone or choose **Approve and apply** to replace it on Windows. **Verify changes** checks bytes and SHA-256 and parses JSON for .json files. No project tests run.
+Authorize one existing local project explicitly. For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` in the extracted folder.
+
+```powershell
+synod ui --workspace "C:\Projects\example"
+```
+
+1. Open **Boss AI** or **IDE**. Start a trusted local OpenAI-compatible model server with a model listed at `http://127.0.0.1:11434/v1/models`. Select **Boss** and **Implementer**, then **Save roles**. One model can serve both roles in separate requests. Choices are saved for this project. **Ready** confirms the server lists both models. Generation can still fail. Check roles or choose again if either becomes unavailable.
+2. Choose one existing UTF-8 file up to 32 KiB. Ask for a change. **Include AGENTS.md** optionally adds the root instructions shown in the preview. **Ask Boss AI** sends the task, selected file and included guidance to the local server. A local server can forward requests to a hosted provider. Check its configuration before sharing project data.
+3. Read the generated plan. **Start Implementer** sends the same inputs and the plan to the selected model. Neither role has tools or direct file access. Cancel to stop generation. In Review Centre, reject to leave the file alone or **Approve and apply** to save the reviewed revision.
+4. **Verify changes** reopens the file, compares bytes and SHA-256 and parses JSON files. No project tests run. To update the project rules, select the existing AGENTS.md and use **Propose rule**. Boss proposes a single addition for review. Guidance cannot grant permissions.
+
+Ordinary chat stays separate. **Chat label** only labels conversations. The browser workflow has no CLI agents or independent Reviewer. This preview supports one request and one file per task.
 
 External changes block stale approvals. Back up important files. Writes are in place and can be interrupted. Reopen the same folder after a crash, inspect uncertain results and use the saved original for manual repair. Original and proposed revisions are stored locally in plaintext.
 

@@ -50,7 +50,7 @@ export function workflowSession(api: WorkflowsAPI) {
       const history = await api.list();
       if (epoch !== generation) return;
       const selected = history.find(r => r.status === 'running') ?? history.find(r => r.id === id)
-        ?? (!state.draft && history[0] && ['review', 'applied', 'recovery', 'interrupted', 'verification_failed'].includes(history[0].status) ? history[0] : undefined);
+        ?? (!state.draft && history[0] && ['planned', 'review', 'applied', 'recovery', 'interrupted', 'verification_failed'].includes(history[0].status) ? history[0] : undefined);
       const current = selected && await api.get(selected.id);
       if (epoch !== generation) return;
       update({ history, current, busy: '' });
@@ -81,6 +81,11 @@ export function workflowSession(api: WorkflowsAPI) {
 
   return {
     getSnapshot: () => state,
+    roles: api.roles,
+    saveRoles: api.saveRoles,
+    delegate(run: NativeRun) {
+      if (state.current === run && run.status === 'planned') return mutate('starting', () => api.delegate(run));
+    },
     proposal: api.proposal,
     canApply: api.canApply,
     decide(run: NativeRun, digest: string, action: 'approve' | 'reject') {

@@ -70,15 +70,20 @@ class Provider(BaseHTTPRequestHandler):
             answer = reply
             if prompt == 'How should I change my page size?':
                 job = 'Chat'
+            elif 'What steps should the developer take?' in prompt:
+                job = 'Plan'
+                answer = 'Change the page size to 24 and check the preserved settings.'
             else:
                 submitted = json.loads(prompt)
                 assert submitted['path'] == 'src/settings.json'
-                assert submitted['text'] == original and set(submitted) == {'path', 'text', 'task'}
+                assert submitted['text'] == original and set(submitted) == {'path', 'text', 'task', 'plan', 'instructions'}
+                assert submitted['plan'] == 'Change the page size to 24 and check the preserved settings.'
                 job = submitted['task']
                 answer = json.dumps({'text': proposed})
                 if job == 'Malformed':
                     answer = '{"text":"incomplete'
-            calls.append(job)
+            if job != 'Plan':
+                calls.append(job)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
@@ -161,6 +166,7 @@ def launch(link):
     assert '#' not in page.url
     assert not page.evaluate('Boolean(window.electronAPI)')
     assert not page.locator('.demo-indicator').count()
+    assert not page.get_by_role('button', name=re.compile('demo|simulate', re.I)).count()
 
 
 def select_file():
@@ -174,9 +180,74 @@ def select_file():
     page.locator('.project-preview pre').wait_for()
 
 
+def roles():
+    panel = page.locator('.boss-composer')
+    panel.locator('.boss-heading [role=status]').filter(has_text=re.compile('^Detected$|^Ready$')).wait_for()
+    if panel.get_by_text('Detected', exact=True).is_visible():
+        for label in ['Boss', 'Implementer']:
+            panel.get_by_label(label, exact=True).select_option(model)
+        button('Save roles').click()
+    panel.get_by_text('Ready', exact=True).wait_for()
+    for label in ['Boss', 'Implementer']:
+        assert panel.get_by_label(label, exact=True).input_value() == model
+
+
 def start(goal):
+    roles()
+    if live_model:
+        button('Include AGENTS.md').click()
+        page.locator('.boss-guide pre').wait_for()
+        assert page.locator('.boss-guide pre').text_content() == approved_rules
     page.get_by_role('textbox', name='Development task').fill(goal)
-    page.locator('.native-task').get_by_role('button', name='Start workflow').click()
+    button('Ask Boss AI').click()
+    button('Start Implementer').wait_for()
+    plan = page.locator('.boss-plan').inner_text()
+    assert plan and plan != goal and '24' in plan
+    assert content() == original and not button('Approve and apply').count()
+    if live_model:
+        assert page.locator('.boss-handoff pre').text_content() == approved_rules
+        print('Boss plan', repr(plan), 'instructions', repr(approved_rules), flush=True)
+        shot('live-plan')
+    button('Start Implementer').click()
+
+
+base_rules = '# Project rules\n\n- Keep changes small.\n'
+approved_rules = base_rules + '- The Implementer should always preserve the newline on edits.\n'
+
+
+def guidance():
+    global stage
+    for action in ['reject', 'approve']:
+        stage = 'AGENTS.md ' + action
+        if action == 'approve':
+            button('New workflow').click()
+        button('AGENTS.md').click()
+        page.locator('.project-preview pre').wait_for()
+        roles()
+        page.get_by_role('textbox', name='Development task').fill(
+            'We often lose the final newline on edits. What should the Implementer always preserve?')
+        button('Propose rule').click()
+        button('Approve and apply').wait_for()
+        snapshot = page.evaluate("""async () => {
+            const w = window.synodWeb.workflows;
+            return w.proposal((await w.list()).runs[0].id);
+        }""")
+        assert snapshot['before'] == base_rules and snapshot['after'].startswith(base_rules)
+        print('Boss AGENTS.md proposal', repr(snapshot['after']), flush=True)
+        assert rules.read_bytes() == base_rules.encode()
+        shot('live-guidance-' + action)
+        if action == 'reject':
+            button('Reject changes').click()
+            visible('Proposal rejected')
+            assert rules.read_bytes() == base_rules.encode()
+        else:
+            assert snapshot['after'] == approved_rules
+            assert os.environ.get('SYNOD_APPROVED_TEST_DIFFS') == '1'
+            button('Approve and apply').click()
+            button('Verify changes').click()
+            visible('File verification passed')
+            assert rules.read_bytes() == approved_rules.encode()
+            shot('live-guidance-verified')
 
 
 def inspect_review():
@@ -206,8 +277,9 @@ def live_run():
         assert content() == original
         assert not [p for m, p in requests if m == 'POST' and ('workflows' in p or 'workspace' in p)]
         shot('live-chat')
-        stage = 'real cancellation'
         button('IDE').click()
+        guidance()
+        stage = 'real cancellation'
         select_file()
         start(goal)
         button('Cancel workflow').click()
@@ -240,6 +312,12 @@ def live_run():
         inspect_review()
         stage = 'live approval'
         assert content() == original
+        snapshot = page.evaluate("""async () => {
+            const w = window.synodWeb.workflows;
+            return w.proposal((await w.list()).runs[0].id);
+        }""")
+        assert snapshot['before'] == original and snapshot['after'] == proposed
+        assert os.environ.get('SYNOD_APPROVED_TEST_DIFFS') == '1'
         button('Approve and apply').click()
         button('Verify changes').wait_for()
         assert content() == proposed
@@ -248,6 +326,10 @@ def live_run():
         assert 'JSON parsed successfully' in page.locator('.native-progress').inner_text()
         assert json.loads(content()) == {'pageSize': 24}
         shot('live-verified')
+        button('New workflow').click()
+        visible('Ready')
+        roles()
+        shot('live-roles-restored')
         print('PASS real model', model, 'isolated chat, cancellation, rejection, stale approval, restart, approval, exact bytes and JSON')
         assert not errors
 
@@ -284,7 +366,7 @@ def run():
         shot('01-chat')
         stage = 'inspect'
         field.fill(task)
-        button('Start workflow').click()
+        button('Boss AI').click()
         button('src').wait_for()
         assert page.get_by_role('textbox', name='Development task').input_value() == task
         assert calls == ['Chat']
@@ -296,7 +378,7 @@ def run():
         shot('02-project')
         stage = 'cancel'
         start('Cancel me')
-        page.get_by_text('Received 8 bytes from the model', exact=True).wait_for()
+        page.get_by_text('Implementer · Received 8 bytes from the model', exact=True).wait_for()
         shot('03-execution')
         button('Cancel workflow').click()
         visible('Cancelled')
@@ -305,7 +387,7 @@ def run():
         stage = 'offline and resume'
         select_file()
         start('Reconnect')
-        visible('Received 8 bytes from the model')
+        visible('Implementer · Received 8 bytes from the model')
         ctx.set_offline(True)
         page.wait_for_timeout(12500)
         hold.set()
@@ -388,7 +470,7 @@ def run():
         button('New workflow').wait_for()
         select_file()
         start('Interrupt me')
-        visible('Received 8 bytes from the model')
+        visible('Implementer · Received 8 bytes from the model')
     with server() as (_, link):
         launch(link)
         button('IDE').click()
@@ -413,6 +495,9 @@ try:
         target = root / 'src/settings.json'
         target.parent.mkdir(parents=True)
         target.write_bytes(original.encode())
+        rules = root / 'AGENTS.md'
+        if live_model:
+            rules.write_bytes(base_rules.encode())
         (root / 'raw.dat').write_bytes(b'\0')
         outside = base / 'outside'
         outside.mkdir()
