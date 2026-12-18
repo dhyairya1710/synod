@@ -5,7 +5,7 @@ import { validModel } from './webConversation';
 import { check, relative, response } from './webProject';
 
 export interface WorkflowTransport {
-  roles(): Promise<unknown>;
+  roles(provider?: 'codex'): Promise<unknown>;
   saveRoles(team: Team): Promise<unknown>;
   delegate(id: string, plan: string): Promise<unknown>;
   approve(id: string, revision: string, digest: string): Promise<unknown>;
@@ -24,7 +24,7 @@ function parseTeam(value: unknown): Team {
   check(value && typeof value === 'object');
   const { boss, implementer, provider } = value as Partial<Team>;
   check(validModel(boss) && validModel(implementer) && typeof provider === 'string' &&
-    /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(provider));
+    (provider === 'codex' || /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(provider)));
   const { agents } = value as Partial<Team>;
   if (agents != null) {
     check(Array.isArray(agents) && agents.length <= 8);
@@ -83,7 +83,7 @@ export function webWorkflows(wire?: WorkflowTransport, canApply = false): Workfl
   };
   return {
     canApply,
-    async roles() { return parseRoles(await wire.roles()); },
+    async roles(provider) { return parseRoles(await wire.roles(provider)); },
     async saveRoles(team) { return parseRoles(await wire.saveRoles(parseTeam(team))); },
     async delegate(current) {
       check(uuid(current.id) && current.status === 'planned' && current.plan && current.team);

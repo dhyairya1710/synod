@@ -16,7 +16,8 @@ pub(crate) struct Preference {
 }
 
 pub(crate) fn valid(model: &str) -> bool {
-    model.is_empty()
+    synod_conversation::codex_model(model)
+        || model.is_empty()
         || (model.len() <= 120
             && (model.as_bytes()[0].is_ascii_alphanumeric() || model.starts_with('_'))
             && model

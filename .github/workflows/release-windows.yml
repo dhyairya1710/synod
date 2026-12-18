@@ -54,21 +54,21 @@ jobs:
         shell: pwsh
         run: |
           Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256 | Format-List
-          Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256 | Format-List
-          Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\synod-v0.1.1-windows-x64.zip -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\dhyairya1710-synod-0.1.1.tgz -Algorithm SHA256 | Format-List
           Get-Content .\release\SHA256SUMS.txt
           Get-Content .\release\NPM_SHA256SUMS.txt
-          Get-FileHash .\release\synod-v0.1.0-windows-x64.msi -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\synod-v0.1.1-windows-x64.msi -Algorithm SHA256 | Format-List
           Get-Content .\release\MSI_SHA256SUMS.txt
       - name: Upload Windows release archives
         uses: actions/upload-artifact@v4
         with:
-          name: synod-v0.1.0-windows-x64
+          name: synod-v0.1.1-windows-x64
           path: |
-            release/synod-v0.1.0-windows-x64.zip
+            release/synod-v0.1.1-windows-x64.zip
             release/SHA256SUMS.txt
-            release/dhyairya1710-synod-0.1.0.tgz
+            release/dhyairya1710-synod-0.1.1.tgz
             release/NPM_SHA256SUMS.txt
-            release/synod-v0.1.0-windows-x64.msi
+            release/synod-v0.1.1-windows-x64.msi
             release/MSI_SHA256SUMS.txt
           if-no-files-found: error

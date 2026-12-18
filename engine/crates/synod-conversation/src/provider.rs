@@ -63,7 +63,11 @@ impl ModelCheck {
             if !selected.is_empty() && id == selected {
                 found = true;
             }
-            if models.len() < 100 && crate::model::model(id) && !models.iter().any(|m| m == id) {
+            if models.len() < 100
+                && !id.starts_with('@')
+                && crate::model::model(id)
+                && !models.iter().any(|m| m == id)
+            {
                 models.push(id.to_owned());
             }
         }
@@ -175,8 +179,8 @@ impl Provider {
             },
         }
     }
-    pub(crate) fn client(&self) -> Result<Client> {
-        if self.endpoint.is_none() {
+    pub(crate) fn client(&self, model: &str) -> Result<Client> {
+        if self.endpoint.is_none() && !crate::codex::valid(model) {
             return Err(Error::ProviderConfiguration);
         }
         Client::builder()
@@ -191,7 +195,10 @@ impl Provider {
     // Only the server's configured origin is reachable. No browser URL,
     // query parameters, redirects, generation request or raw HTTP errors.
     pub(crate) async fn check(&self, selected: &str) -> ModelCheck {
-        let (Some(endpoint), Ok(client)) = (&self.endpoint, self.client()) else {
+        if selected == "@codex" || crate::codex::valid(selected) {
+            return crate::codex::check(selected).await;
+        }
+        let (Some(endpoint), Ok(client)) = (&self.endpoint, self.client(selected)) else {
             return ModelCheck::only("configuration");
         };
         let mut url = endpoint.url.clone();
@@ -242,6 +249,9 @@ impl Provider {
         messages: Vec<PromptMessage>,
         mut emit: impl FnMut(&str),
     ) -> Result<()> {
+        if crate::codex::valid(&model) {
+            return crate::codex::generate(&model, messages, emit).await;
+        }
         let endpoint = self.endpoint.as_ref().ok_or(Error::ProviderConfiguration)?;
         let mut request = client.post(endpoint.url.clone()).json(&json!({
             "model": model,

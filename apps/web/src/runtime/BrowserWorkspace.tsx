@@ -142,8 +142,9 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     </aside>
   );
   const thread = active ? data.threads[active] : null;
-  const ready = chat.provider.valid && validModel(model);
-  const reason = !chat.provider.valid ? 'Sending is disabled. Fix your provider in Advanced setup.'
+  const configured = model.startsWith('@codex/') || chat.provider.valid;
+  const ready = configured && validModel(model);
+  const reason = !configured ? 'Sending is disabled. Fix your provider in Advanced setup.'
     : 'Sending is disabled until you set up a chat model.';
   const streaming = isConversationStreaming(data, active);
 
@@ -156,7 +157,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
           : <div className="rail-slot" data-open={sidebar} inert={!sidebar}>{rail}</div>}
         </>}
         status={<ConnectionStatus model={model} open={openSettings}
-          status={chat.provider.valid ? state.modelStatus : 'configuration'} />}
+          status={configured ? state.modelStatus : 'configuration'} />}
         files={project ? () => view.change('ide') : undefined}
         search={() => showSidebar(true)} settings={openSettings} newChat={() => choose(null)}
         streaming={streaming} stop={() => void session.stop()}

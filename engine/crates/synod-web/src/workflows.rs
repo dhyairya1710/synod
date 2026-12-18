@@ -280,7 +280,7 @@ impl Workflows {
         };
         if &model != assignee
             || state.team()?.as_ref() != Some(&team)
-            || self.chat.workflow_origin().as_ref() != Some(&team.provider)
+            || team.origin(&self.chat).as_ref() != Some(&team.provider)
         {
             return Err("role_unavailable");
         }
@@ -350,7 +350,9 @@ impl Workflows {
         if state.active.is_some() {
             return Err("workspace_busy");
         }
-        if !self.chat.provider_status().valid {
+        if !self.chat.provider_status().valid
+            && !run.team.as_ref().is_some_and(|t| t.provider == "codex")
+        {
             return Err("provider_configuration");
         }
         if self.workspace.project.read(&run.path)? != run.original {

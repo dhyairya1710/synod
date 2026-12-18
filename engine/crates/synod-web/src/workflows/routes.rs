@@ -76,7 +76,7 @@ enum Action {
     Proposal,
     Start,
     Delegate(Delegation),
-    Roles(Option<Team>, Vec<String>, &'static str),
+    Roles(Option<Team>, Vec<String>, &'static str, bool),
     Decide(Decision, bool),
     Verify,
     Cancel,
@@ -113,7 +113,9 @@ impl Workflows {
             Action::Verify => self.verify(&state, id)?,
             Action::Start => self.start(&mut state, id, None)?,
             Action::Delegate(input) => self.start(&mut state, id, Some(input.plan))?,
-            Action::Roles(choice, models, status) => self.roles(&state, choice, models, status)?,
+            Action::Roles(choice, models, status, hosted) => {
+                self.roles(&state, choice, models, status, hosted)?
+            }
             Action::Cancel => {
                 let active = state
                     .active
@@ -147,22 +149,28 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> std::result::Result<R
     let unknown = || error(Code::NOT_FOUND, "unknown_api");
     let mut id = String::new();
     let max = limit(&req);
-    let action = if path == ROLES {
+    let hosted_path = path == "/api/v1/workflows/roles/codex";
+    let action = if path == ROLES || hosted_path {
         let choice = match method {
             Method::GET => None,
-            Method::POST => Some(parse_json(req, max).await?),
+            Method::POST if !hosted_path => Some(parse_json::<Team>(req, max).await?),
             _ => return Err(wrong()),
         };
         // Never hold the project mutex across an HTTP request.
-        if service.chat.workflow_origin().is_some() {
+        let hosted = hosted_path || choice.as_ref().is_some_and(|t| t.provider == "codex");
+        if hosted || service.chat.workflow_origin().is_some() {
+            let _permit = ctx
+                .streams
+                .try_acquire()
+                .map_err(|_| failure("workspace_busy"))?;
             let check = service
                 .chat
-                .check_model("")
+                .check_model(if hosted { "@codex" } else { "" })
                 .await
                 .map_err(|_| failure("role_unavailable"))?;
-            Action::Roles(choice, check.models, check.status)
+            Action::Roles(choice, check.models, check.status, hosted)
         } else {
-            Action::Roles(choice, Vec::new(), "configuration")
+            Action::Roles(choice, Vec::new(), "configuration", false)
         }
     } else if path == ROOT {
         match method {

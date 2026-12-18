@@ -35,9 +35,13 @@ export function BossComposer({ runs, project, file, busy, draft }: {
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
 
+  const [source, setSource] = useState<'codex' | 'local'>();
   useEffect(() => {
     let live = true;
-    void runs.roles().then(result => {
+    void runs.roles(source === 'codex' ? 'codex' : undefined).then(async result => {
+      if (live && !source && result.saved?.provider === 'codex') return runs.roles('codex');
+      return result;
+    }).then(result => {
       if (!live) return;
       setRoles(result);
       const saved = result.saved;
@@ -47,8 +51,9 @@ export function BossComposer({ runs, project, file, busy, draft }: {
     }, error => { if (live) setNotice(projectMessage(error)); })
       .finally(() => { if (live) setPending(false); });
     return () => { live = false; };
-  }, [runs, refresh]);
+  }, [runs, refresh, source]);
 
+  const hosted = roles?.provider === 'codex' || (!roles && source === 'codex');
   const saved = roles?.saved;
   const ready = saved && roles.provider === saved.provider && boss && implementer &&
     saved.boss === boss && saved.implementer === implementer && roles.models.includes(boss) &&
@@ -65,7 +70,7 @@ export function BossComposer({ runs, project, file, busy, draft }: {
   const pick = (role: string, value: string, change: (id: string) => void) =>
     <label>{role}<select aria-label={role} disabled={locked} value={value} onChange={e => change(e.target.value)}>
       <option value="">Choose model</option>
-      {roles?.models.map(id => <option key={id} value={id}>{id}</option>)}
+      {roles?.models.map(id => <option key={id} value={id}>{hosted ? id.slice(7) : id}</option>)}
     </select></label>;
   return <form className="native-task boss-composer" onSubmit={event => {
     event.preventDefault();
@@ -77,13 +82,23 @@ export function BossComposer({ runs, project, file, busy, draft }: {
     <section className="boss-heading">
       <strong>Boss AI</strong>
       <span role="status">{pending ? 'Checking…' : ready ? 'Ready' : roles?.models.length ? 'Detected' : 'Setup needed'}</span>
-      <span>{roles?.provider ?? 'Local model server'}</span>
+      <label>Team provider <select aria-label="Team provider" value={hosted ? 'codex' : 'local'}
+        disabled={locked} onChange={e => {
+          setPending(true); setRoles(undefined); setNotice(''); setBoss(''); setImplementer('');
+          setSource(e.target.value === 'codex' ? 'codex' : 'local');
+        }}>
+        <option value="local">Local server</option>
+        <option value="codex">OpenAI Codex</option>
+      </select></label>
+      {!hosted && <span>{roles?.provider}</span>}
       <ActionButton type="button" className="synod-button" disabled={locked} onClick={() => {
         setPending(true); setNotice(''); setRoles(undefined); setRefresh(n => n + 1);
       }}>Check roles</ActionButton>
     </section>
-    {!pending && !roles?.models.length && <p>Start a local model server with a model listed at /v1/models, then check roles. Chat setup is separate.</p>}
-    {saved && !ready && <p>Saved roles · {saved.boss} and {saved.implementer} on {saved.provider}. Select available models and save to continue.</p>}
+    {hosted && <p>Hosted by OpenAI through Codex CLI. Starting work sends your request, file, selected guidance and enabled skills to OpenAI. Account limits apply.</p>}
+    {!pending && !roles?.models.length && <p>{hosted ? 'Install Codex CLI and run codex login, then check roles.' :
+      'Start a local model server with a model listed at /v1/models, then check roles. Chat setup is separate.'}</p>}
+    {saved && !ready && <p>Saved roles · {saved.boss} and {saved.implementer} on {saved.provider}. Choose available models and save. In Manage agents, replace or disable unavailable specialists.</p>}
     <section className="boss-picks">
       {pick('Boss', boss, setBoss)}
       {pick('Implementer', implementer, setImplementer)}
@@ -107,7 +122,7 @@ export function BossComposer({ runs, project, file, busy, draft }: {
     <div>
       <p>{file ? <>Send <b>{file.path}</b>{guide && !rule ? ', AGENTS.md' : ''} and your request to Boss{!rule && selected.length > 0 ? ' and ' + selected.map(a => a.name).join(', ') : ''}.
         {rule ? ' Review one new rule before saving.' : ' Review the plan before delegation.'}</> :
-        'Select a file. Ready means both models are listed by the server. A local server can forward requests to a hosted provider.'}</p>
+        'Select a file. Ready means the provider lists the selected models. A local server can forward requests.'}</p>
       <ActionButton type="submit" className="synod-button synod-primary" disabled={locked || !ready || !file || !draft.trim()}>
         {rule ? 'Propose rule' : 'Ask Boss AI'}
       </ActionButton>

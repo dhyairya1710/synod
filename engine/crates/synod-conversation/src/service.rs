@@ -145,7 +145,7 @@ impl Service {
         }
     }
     pub async fn check_model(&self, selected: &str) -> Result<ModelCheck> {
-        if !selected.is_empty() && !model::model(selected) {
+        if !selected.is_empty() && selected != "@codex" && !model::model(selected) {
             return Err(Error::UnsupportedModel);
         }
         Ok(self.provider.check(selected).await)
@@ -185,7 +185,12 @@ impl Service {
             },
         ];
         self.provider
-            .generate(self.provider.client()?, model.to_owned(), messages, emit)
+            .generate(
+                self.provider.client(model)?,
+                model.to_owned(),
+                messages,
+                emit,
+            )
             .await
     }
 
@@ -301,7 +306,7 @@ impl Service {
             if s.jobs.len() >= MAX_JOBS {
                 return Err(Error::Capacity);
             }
-            let client = service.provider.client()?;
+            let client = service.provider.client(&input.model)?;
             let model = input.model.clone();
             let index = record.requests.len();
             record.admit(input)?;

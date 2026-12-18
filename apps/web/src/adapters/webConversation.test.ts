@@ -149,9 +149,22 @@ describe('browser chat discovery', () => {
     const prefs = modelPreferences({ get: async () => ({ model: '' }), set, check })!;
     await expect(prefs.check!('')).resolves.toEqual({ status: 'reachable', models: ['local/model'] });
     await expect(prefs.check!('other/model:8b')).resolves.toEqual({ status: 'available', models: ['local/model'] });
-    await expect(prefs.check!('@codex')).rejects.toMatchObject({ code: 'unsupported_model' });
+    await expect(prefs.save('@codex')).rejects.toMatchObject({ code: 'unsupported_model' });
     expect(check.mock.calls).toEqual([[''], ['other/model:8b']]);
     expect(set).not.toHaveBeenCalled();
+  });
+
+  it('routes Codex discovery without admitting a provider alias or unsafe model names for generation', async () => {
+    const check = vi.fn(async () => ({ version: 1, status: 'reachable', models: ['@codex/one'] }));
+    const set = vi.fn(async (model: string) => ({ model }));
+    const prefs = modelPreferences({ get: async () => ({ model: '' }), set, check })!;
+    await expect(prefs.check!('@codex')).resolves.toMatchObject({ models: ['@codex/one'] });
+    expect(check).toHaveBeenCalledWith('@codex');
+    await prefs.save('@codex/one');
+    for (const id of ['@codex', '@codex/', '@codex/--arg', '@codex/../../file']) {
+      await expect(prefs.save(id)).rejects.toMatchObject({ code: 'unsupported_model' });
+    }
+    expect(set.mock.calls).toEqual([['@codex/one']]);
   });
 
   it.each([{ version: 2 }, { status: 'connected' }, { models: ['manual'] },

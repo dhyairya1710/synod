@@ -37,6 +37,8 @@ describe('browser setup', () => {
       save={vi.fn()} close={vi.fn()} />);
     const [main, advanced] = html.split('<details>');
     expect(main).toContain('Model ID');
+    expect(main).toContain('OpenAI Codex');
+    expect(main).toContain('Local server');
     expect(main).toContain('Test connection');
     expect(main).not.toMatch(/SYNOD_CHAT|11434|demo|sample project|password/i);
     expect(advanced).toContain('Advanced setup');

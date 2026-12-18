@@ -117,7 +117,7 @@ export function supportsChat(value: unknown): value is ConversationTransport {
 }
 
 export function validModel(model: unknown): model is string {
-  return typeof model === 'string' && model === model.trim() && getProviderCapability(model).supported;
+  return typeof model === 'string' && model === model.trim() && (getProviderCapability(model).supported || /^@codex\/[a-zA-Z0-9][\w.-]{0,111}$/.test(model));
 }
 
 interface ModelPreferences {
@@ -145,7 +145,7 @@ export function modelPreferences(transport?: ModelTransport): ModelPreferences |
   return {
     load: async () => parse(await call(() => transport.get())),
     check: typeof transport.check !== 'function' ? undefined : async (model: string) => {
-      if (model && !validModel(model)) throw new ChatError('unsupported_model');
+      if (model && model !== '@codex' && !validModel(model)) throw new ChatError('unsupported_model');
       return parseModelCheck(await call(() => transport.check!(model)));
     },
     save: async (model: string) => {

@@ -13,7 +13,8 @@
       method, headers, body: JSON.stringify(body), cache: 'no-store',
       // A no-referrer policy can turn the same-origin POST's Origin into "null".
       credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
-      signal: AbortSignal.timeout(listener ? 150_000 : 8_000),
+      signal: AbortSignal.timeout(listener ? 150_000 :
+        path.startsWith('workflows/roles') || path === 'preferences/chat-model/check' ? 24_000 : 8_000),
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
     if (!response.ok) {
@@ -83,7 +84,7 @@
   const thread = id => 'conversations/' + checkedId(id);
   const run = id => 'workflows/' + checkedId(id);
   const workflows = Object.freeze({
-    roles: async () => (await ready)('workflows/roles', 'GET'),
+    roles: async provider => (await ready)(provider === 'codex' ? 'workflows/roles/codex' : 'workflows/roles', 'GET'),
     saveRoles: async team => (await ready)('workflows/roles', 'POST', team),
     delegate: async (id, plan) => (await ready)(run(id) + '/delegate', 'POST', { plan }),
     list: async () => (await ready)('workflows', 'GET'),

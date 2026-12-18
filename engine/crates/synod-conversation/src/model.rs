@@ -165,6 +165,9 @@ fn request_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 pub(crate) fn model(s: &str) -> bool {
+    if crate::codex::valid(s) {
+        return true;
+    }
     (1..=120).contains(&s.len())
         && (s.as_bytes()[0].is_ascii_alphanumeric() || s.starts_with('_'))
         && s.bytes()
