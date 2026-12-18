@@ -86,9 +86,36 @@ pub(crate) fn failure(code: &str) -> Response {
 }
 
 pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Response> {
+    if req.uri().path() == "/api/v1/workspace/open" && req.method() == Method::POST {
+        let _busy = ctx
+            .picking
+            .try_lock()
+            .map_err(|_| failure("workspace_busy"))?;
+        if ctx.workflows.get().is_some() {
+            return Err(failure("workspace_busy"));
+        }
+        let profile = ctx.profile.clone();
+        let chat = ctx.chat.clone();
+        let service = tokio::task::spawn_blocking(move || {
+            let selected = pick_folder()?;
+            let workspace = std::sync::Arc::new(
+                Workspace::open(&selected).map_err(|_| "workspace_unavailable")?,
+            );
+            crate::workflows::Workflows::open(workspace, profile.as_deref(), chat)
+                .map_err(|_| "workspace_busy")
+        })
+        .await
+        .map_err(|_| failure("workspace_unavailable"))?
+        .map_err(failure)?;
+        ctx.workflows
+            .set(service)
+            .map_err(|_| failure("workspace_busy"))?;
+        return Ok(reply(serde_json::json!({"opened":true})));
+    }
     let workspace = ctx
-        .workspace
-        .clone()
+        .workflows
+        .get()
+        .map(|api| api.workspace.clone())
         .ok_or_else(|| failure("workspace_required"))?;
     let list = match (req.method(), req.uri().path()) {
         (&Method::GET | &Method::HEAD, ROOT) => {
@@ -123,4 +150,38 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
     .await
     .map_err(|_| failure("storage"))?
     .map_err(failure)
+}
+
+#[cfg(windows)]
+fn pick_folder() -> Result<std::path::PathBuf, &'static str> {
+    use std::os::windows::process::CommandExt;
+    let system = std::env::var_os("SystemRoot").ok_or("workspace_unavailable")?;
+    let program = Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(0x08000000).args(["-NoProfile","-STA","-NonInteractive","-Command",r#"
+        Add-Type -AssemblyName System.Windows.Forms
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = 'Allow Synod to read this trusted project and propose edits for review.'
+        $dialog.ShowNewFolderButton = $false
+        if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.SelectedPath) }
+    "#]);
+    let out = synod_runtime::supervised_output(
+        &Default::default(),
+        &mut command,
+        &[],
+        std::time::Duration::from_secs(110),
+    )
+    .map_err(|_| "workspace_unavailable")?;
+    let path = std::path::PathBuf::from(
+        String::from_utf8(out.stdout).map_err(|_| "workspace_unavailable")?,
+    );
+    if !out.status.success() || !path.is_absolute() {
+        return Err("selection_cancelled");
+    }
+    Ok(path)
+}
+#[cfg(not(windows))]
+fn pick_folder() -> Result<std::path::PathBuf, &'static str> {
+    Err("workspace_unavailable")
 }

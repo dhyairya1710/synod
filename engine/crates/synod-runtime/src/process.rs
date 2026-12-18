@@ -205,6 +205,53 @@ impl Drop for ManagedChild {
     }
 }
 
+/// Execute a host-selected program with bounded pipes, cancellation and a wall-clock deadline.
+pub fn supervised_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    use std::io::Write;
+    fn capture(mut reader: impl Read) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        reader
+            .by_ref()
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        io::copy(&mut reader, &mut io::sink())?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err(io::Error::other("Command output limit reached"));
+        }
+        Ok(bytes)
+    }
+    let mut child = spawn(
+        cancel,
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let mut stdin = child.stdin().expect("piped");
+    let stdout = child.stdout().expect("piped");
+    let stderr = child.stderr().expect("piped");
+    std::thread::scope(|scope| {
+        let write = scope.spawn(move || stdin.write_all(input));
+        let out = scope.spawn(|| capture(stdout));
+        let err = scope.spawn(|| capture(stderr));
+        let status = child.wait(cancel, Some(timeout))?;
+        let written = write.join().expect("stdin");
+        if status.success() {
+            written?;
+        }
+        Ok(Output {
+            status,
+            stdout: out.join().expect("stdout")?,
+            stderr: err.join().expect("stderr")?,
+        })
+    })
+}
+
 pub(crate) fn output(cancel: &CancellationToken, command: &mut Command) -> io::Result<Output> {
     fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();

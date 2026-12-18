@@ -47,7 +47,7 @@ fn unavailable(error: io::Error) -> &'static str {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 255
         || name.ends_with(['.', ' '])

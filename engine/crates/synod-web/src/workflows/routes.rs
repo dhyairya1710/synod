@@ -31,6 +31,7 @@ pub(crate) fn matches(path: &str) -> bool {
 pub(crate) fn limit(req: &Request) -> usize {
     if req.method() == Method::POST
         && (req.uri().path() == ROOT
+            || req.uri().path() == "/api/v1/workflows/tasks"
             || req.uri().path() == ROLES
             || (matches(req.uri().path()) && req.uri().path().ends_with("/delegate")))
     {
@@ -141,8 +142,12 @@ impl Workflows {
 pub(crate) async fn handle(ctx: &Context, req: Request) -> std::result::Result<Response, Response> {
     let service = ctx
         .workflows
-        .clone()
+        .get()
+        .cloned()
         .ok_or_else(|| failure("workspace_required"))?;
+    if req.uri().path() == "/api/v1/workflows/tasks" {
+        return super::repository::handle(service, req).await;
+    }
     let path = req.uri().path();
     let method = req.method().clone();
     let wrong = || error(Code::METHOD_NOT_ALLOWED, "method_not_allowed");

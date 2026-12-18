@@ -112,7 +112,7 @@ export function webWorkflows(wire?: WorkflowTransport, canApply = false): Workfl
     },
     async list() {
       const { runs } = response(await wire.list());
-      check(Array.isArray(runs) && runs.length <= 50);
+      check(Array.isArray(runs));
       const items = runs.map(item => run(item));
       check(new Set(items.map(item => item.id)).size === items.length);
       return items;

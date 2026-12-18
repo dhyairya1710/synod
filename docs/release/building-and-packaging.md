@@ -1,6 +1,6 @@
 # Windows preview build
 
-The Windows release job runs on a fresh GitHub-hosted Windows runner for pushes to `release/**`. It can also be dispatched when the workflow exists on the default branch. It creates private build artifacts only. It does not tag, publish or install globally.
+The Windows release job runs on a fresh GitHub-hosted Windows runner for pushes to `release/**`. It can also be dispatched when the workflow exists on the default branch. It creates Actions artifacts only. It does not tag, publish or install globally.
 
 ## Build from source
 
@@ -11,6 +11,11 @@ npm.cmd ci --ignore-scripts
 npm.cmd run verify
 npm.cmd run build:embedded -- --release
 node tests/e2e/embedded-web-smoke.mjs
+# Windows with Microsoft Edge and Python 3.12
+python -m pip install playwright==1.66.0
+$env:SYNOD_BIN = (Resolve-Path .\engine\target\release\synod.exe).Path
+$env:SYNOD_SCREENSHOTS = Join-Path $env:TEMP 'synod-workflow-captures'
+python tests/e2e/repository-workflows.py
 node scripts/package-release.mjs
 node scripts/pack-launcher.mjs --release-dir release
 node scripts/pack-installer.mjs --release-dir release --wix-bin C:\Tools\wix314
@@ -25,8 +30,8 @@ The ZIP script rejects stale inputs and checks archive entries and the SHA-256 o
 ```powershell
 Get-FileHash .\release\*.zip, .\release\*.msi, .\release\*.tgz, .\engine\target\release\synod.exe
 Get-Content .\release\SHA256SUMS.txt, .\release\NPM_SHA256SUMS.txt, .\release\MSI_SHA256SUMS.txt
-tar -tf .\release\synod-v0.1.0-windows-x64.zip
-tar -tf .\release\dhyairya1710-synod-0.1.0.tgz
+tar -tf .\release\synod-v0.1.1-windows-x64.zip
+tar -tf .\release\dhyairya1710-synod-0.1.1.tgz
 ```
 
 Test the actual artifacts on Windows before making release claims. Follow [clean verification](clean-checkout-verification.md). Preserve the source commit, Actions run URL, exact checksums and fresh-profile results together. Never publish a candidate that was changed after testing.

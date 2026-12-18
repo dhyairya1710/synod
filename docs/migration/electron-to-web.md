@@ -1,5 +1,7 @@
 # Electron-to-Web Migration Status & Dependency Inventory
 
+> Historical migration snapshot. For current behavior see the [architecture overview](../architecture/overview.md) and [repository tasks](../contracts/repository-tasks.md). For the public preview use the [tagged Windows guide](https://github.com/dhyairya1710/synod/blob/v0.1.0/docs/release/windows-user-guide.md).
+
 ## Direct Architectural Answers
 
 ### 1. Can Synod run entirely without Electron today?

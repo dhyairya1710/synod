@@ -20,6 +20,39 @@ const UNKNOWN: u8 = 0;
 const REACHABLE: u8 = 1;
 const UNREACHABLE: u8 = 2;
 
+/// Counts returned by the provider for one completed request. Input includes
+/// any cached tokens. Missing usage is distinct from zero usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub cached_input_tokens: usize,
+}
+
+impl Usage {
+    fn parse(raw: &Value) -> Option<Self> {
+        // Ignore malformed or implausible optional metadata. It must never
+        // invalidate the response or overflow downstream aggregate counters.
+        let count = |value: &Value| {
+            value
+                .as_u64()
+                .filter(|n| *n <= 1_000_000_000)
+                .map(|n| n as usize)
+        };
+        let input_tokens = count(&raw["prompt_tokens"])?;
+        let output_tokens = count(&raw["completion_tokens"])?;
+        let cached_input_tokens = count(&raw["prompt_tokens_details"]["cached_tokens"])
+            .filter(|cached| *cached <= input_tokens)
+            .unwrap_or_default();
+        Some(Self {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
@@ -121,6 +154,7 @@ pub struct Provider {
     stream: bool,
     reach: AtomicU8,
     max_tokens: u32,
+    input_budget: Option<usize>,
 }
 
 impl Provider {
@@ -132,8 +166,24 @@ impl Provider {
             stream,
             reach: AtomicU8::new(UNKNOWN),
             max_tokens: 4096,
+            input_budget: None,
         }
     }
+
+    /// Match the host's SYNOD_CONTEXT_TOKENS hint. Smaller or absent values
+    /// preserve the existing default output bound and UTF-16 history limit.
+    pub fn with_context_tokens(mut self, tokens: u32) -> Self {
+        if tokens >= 8192 {
+            self.max_tokens = tokens.saturating_mul(15).div_ceil(100).min(4096);
+            self.input_budget = Some((tokens - self.max_tokens) as usize);
+        }
+        self
+    }
+
+    pub(crate) fn input_budget(&self) -> Option<usize> {
+        self.input_budget
+    }
+
     pub fn from_env() -> Self {
         let url = env::var("SYNOD_CHAT_URL");
         let key = env::var("SYNOD_CHAT_KEY");
@@ -150,9 +200,8 @@ impl Provider {
         if let Some(tokens) = env::var("SYNOD_CONTEXT_TOKENS")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .filter(|t| *t >= 8192)
         {
-            config.max_tokens = (tokens.saturating_mul(15)).div_ceil(100).min(4096);
+            config = config.with_context_tokens(tokens);
         }
         config
     }
@@ -248,9 +297,11 @@ impl Provider {
         model: String,
         messages: Vec<PromptMessage>,
         mut emit: impl FnMut(&str),
-    ) -> Result<()> {
+    ) -> Result<Option<Usage>> {
         if crate::codex::valid(&model) {
-            return crate::codex::generate(&model, messages, emit).await;
+            return crate::codex::generate(&model, messages, emit)
+                .await
+                .map(|()| None);
         }
         let endpoint = self.endpoint.as_ref().ok_or(Error::ProviderConfiguration)?;
         let mut request = client.post(endpoint.url.clone()).json(&json!({
@@ -405,16 +456,17 @@ struct Decoder {
     units: usize,
     nonblank: bool,
     finished: bool,
+    usage: Option<Usage>,
 }
 impl Decoder {
-    fn finish(&self) -> Result<()> {
+    fn finish(&self) -> Result<Option<Usage>> {
         if !self.finished {
             return Err(Error::Interrupted);
         }
         if !self.nonblank {
             return Err(Error::InvalidResponse);
         }
-        Ok(())
+        Ok(self.usage)
     }
 
     fn line(&mut self, bytes: &[u8], emit: &mut impl FnMut(&str)) -> Result<bool> {
@@ -443,6 +495,9 @@ impl Decoder {
             return Err(Error::ProviderRejected);
         }
         let choices = root["choices"].as_array().ok_or(Error::InvalidResponse)?;
+        if let Some(usage) = Usage::parse(&root["usage"]) {
+            self.usage = Some(usage);
+        }
         if stream && choices.is_empty() && root["usage"].is_object() {
             return Ok(());
         }

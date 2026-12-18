@@ -1,5 +1,7 @@
 # SYNOD Architecture & Capability Audit (AGY-006)
 
+> Historical migration snapshot. For current behavior see the [architecture overview](../architecture/overview.md) and [repository tasks](../contracts/repository-tasks.md). For the public preview use the [tagged Windows guide](https://github.com/dhyairya1710/synod/blob/v0.1.0/docs/release/windows-user-guide.md).
+
 **Repository:** `https://github.com/dhyairya1710/synod` (`master`)
 **Audit Baseline:** Post-restructuring commit `4ec0cb3` (`fix(engine): update prompt contract fixture path after restructuring`)
 **Production Target:** Native Rust executable (`synod-cli` + `synod-web` + embedded pure-browser `dist/`)

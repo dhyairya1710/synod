@@ -68,8 +68,9 @@ impl Server {
             origin: format!("http://{authority}"),
             authority,
             session: Session::new()?,
-            workspace,
-            workflows,
+            workflows: workflows.map(std::sync::OnceLock::from).unwrap_or_default(),
+            profile: profile.map(|p| p.to_owned()),
+            picking: tokio::sync::Mutex::new(()),
             chat,
             streams: Arc::new(tokio::sync::Semaphore::new(12)),
         });
@@ -89,7 +90,7 @@ impl Server {
         shutdown: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
         let chat = self.context.chat.clone();
-        let workflows = self.context.workflows.clone();
+        let context = self.context.clone();
         let service = TowerToHyperService::new(http::router(self.context));
         let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
@@ -118,8 +119,10 @@ impl Server {
                         let stream = tokio::sync::Notify::new();
                         let signal = &stream;
                         let handler = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                            let picker = req.uri().path() == "/api/v1/workspace/open" && req.method() == hyper::Method::POST;
                             let response = service.call(req);
                             async move {
+                                if picker { signal.notify_one(); }
                                 let result = response.await?;
                                 if result.extensions().get::<crate::conversations::Streaming>().is_some() {
                                     signal.notify_one();
@@ -146,7 +149,7 @@ impl Server {
             }
         };
         drop(self.listener);
-        if let Some(service) = workflows {
+        if let Some(service) = context.workflows.get().cloned() {
             let _ = timeout(Duration::from_secs(5), service.shutdown()).await;
         }
         let _ = timeout(Duration::from_secs(5), chat.shutdown()).await;

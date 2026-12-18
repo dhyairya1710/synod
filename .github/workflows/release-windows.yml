@@ -5,6 +5,9 @@ on:
   push:
     branches: ['release/**']
 
+permissions:
+  contents: read
+
 jobs:
   package-windows:
     name: Build & Package Windows x64 (MSVC)
@@ -12,21 +15,14 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Prepare workspace-drive TEMP for Windows Cargo tests
-        shell: pwsh
-        run: |
-          $tmp = Join-Path "${{ runner.temp }}" "cargo-tmp"
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-          "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install npm dependencies
         run: npm ci --ignore-scripts
       - name: Run full verification suite (MSVC)
@@ -35,6 +31,17 @@ jobs:
         run: npm run build:embedded -- --release
       - name: Run embedded web smoke test
         run: node tests/e2e/embedded-web-smoke.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run repository workflow in Edge with a loopback provider
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.66.0
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          $env:SYNOD_BIN = (Resolve-Path .\engine\target\release\synod.exe).Path
+          $env:SYNOD_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'workflow-captures'
+          python tests/e2e/repository-workflows.py
       - name: Package Windows ZIP, npm tarball, and checksums
         run: node scripts/package-release.mjs
       - name: Pack the launcher using the verified ZIP

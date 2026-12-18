@@ -116,6 +116,85 @@ async fn partial(rx: &mut Client, feed: &mut Feed) -> Uuid {
 }
 
 #[tokio::test]
+async fn bounded_chat_rejects_oversize_before_admission_and_keeps_newest_whole() {
+    let (url, mut rx) = fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Provider::new(Some(&url), Some("fixture-only"), false).with_context_tokens(8192);
+    let svc = Service::new(Some(dir.path().into()), provider);
+    let id = svc.create(None).await.unwrap().summary.id;
+    // Fits the 65,536 UTF-16 message limit but exceeds this model's input budget.
+    assert!(matches!(
+        svc.submit(id, input("one", &"🐣".repeat(6000))).await,
+        Err(Error::InvalidInput)
+    ));
+    let untouched = svc.get(id).await.unwrap();
+    assert!(untouched.messages.is_empty());
+    assert_eq!(untouched.summary.title, "New conversation");
+    let mut first = String::new();
+    for (key, c) in [("one", "x"), ("two", "y")] {
+        let text = c.repeat(11_000);
+        let feed = svc.submit(id, input(key, &text)).await.unwrap();
+        let (payload, tx) = next(&mut rx).await;
+        assert_eq!(payload["max_tokens"], 1229);
+        assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert_eq!(payload["messages"][1]["content"], text);
+        let response = json!({"choices":[{"message":{"role":"assistant","content":"done"}}]});
+        tx.send(format!("{JSON}{response}").into_bytes())
+            .await
+            .unwrap();
+        drop(tx);
+        let events = drain(feed).await;
+        assert_eq!(events.last().unwrap()["message"]["status"], "complete");
+        if key == "one" {
+            first = text;
+        }
+    }
+    let saved = svc.get(id).await.unwrap();
+    assert_eq!(saved.messages.len(), 4);
+    assert_eq!(saved.messages[0].content, first);
+    // A duplicate key served from history must not consume another completion.
+    drain(svc.submit(id, input("one", &first)).await.unwrap()).await;
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn isolated_requests_report_optional_usage_from_json_and_stream_trailers() {
+    let usage = json!({"prompt_tokens":80,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":25}});
+    for streaming in [false, true] {
+        let (url, mut rx) = fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir, &url, streaming);
+        let mut text = String::new();
+        let request =
+            svc.generate_isolated_with_usage("model", "system", "prompt".into(), |chunk| {
+                text.push_str(chunk)
+            });
+        let respond = async {
+            let (_, tx) = next(&mut rx).await;
+            let body = if streaming {
+                let trailer = json!({"choices":[],"usage":usage});
+                format!("{SSE}{DELTA}data: {trailer}\n\n{DONE}")
+            } else {
+                let body = json!({"choices":[{"message":{"role":"assistant","content":"Hi 👋"}}],"usage":usage});
+                format!("{JSON}{body}")
+            };
+            tx.send(body.into_bytes()).await.unwrap();
+        };
+        let (reported, ()) = tokio::join!(request, respond);
+        assert_eq!(text, "Hi 👋");
+        assert_eq!(
+            reported.unwrap(),
+            Some(Usage {
+                input_tokens: 80,
+                output_tokens: 9,
+                cached_input_tokens: 25
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn electron_greeting_advice_history_and_no_project_mutation() {
     let fixture_data: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/conversation-v1/turns.json"

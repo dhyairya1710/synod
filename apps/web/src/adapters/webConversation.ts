@@ -74,7 +74,7 @@ const errors = {
   generation_busy: 'A reply is already in progress in this chat.',
   generation_mismatch: 'This response has already changed. Check the latest message.',
   capacity: 'Synod is handling too many requests. Wait for a response to finish.',
-  invalid_input: 'Check the message, model ID and length limits.',
+  invalid_input: 'Check the model ID or shorten your message to fit the context window.',
   request_failed: 'Synod could not confirm this operation. Check the saved conversation.',
 };
 

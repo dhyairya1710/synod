@@ -28,7 +28,7 @@ export function workflowSession(api: WorkflowsAPI) {
   function publish(run: NativeRun) {
     const history = state.history.some(r => r.id === run.id)
       ? state.history.map(r => r.id === run.id ? run : r)
-      : [run, ...state.history].slice(0, 50);
+      : [run, ...state.history];
     update({ current: run, history });
   }
   function watch(run: NativeRun, epoch: number) {

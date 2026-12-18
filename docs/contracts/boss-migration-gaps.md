@@ -1,5 +1,7 @@
 # Boss migration gaps
 
+> Historical migration snapshot. For current behavior see the [architecture overview](../architecture/overview.md) and [repository tasks](../contracts/repository-tasks.md). For the public preview use the [tagged Windows guide](https://github.com/dhyairya1710/synod/blob/v0.1.0/docs/release/windows-user-guide.md).
+
 These entries track remaining acceptance requirements. Phase 01A characterizes the [desktop contract](boss-v1.md). The proposed phases below follow the Phase 00 sequence. P0-07 records the startup work completed in Phase 01B separately from future reconnection tests. The [shared Rust runtime](rust-runtime-v1.md) isolates cancellation and supervises managed command trees as of Phase 02B.2. P0-04 remains partially resolved pending native Unix validation and startup owner-death coverage. Phase 02C partially addresses P0-05 for the Rust runtime.
 
 | Gap | Current behaviour | Target behaviour | Severity | Source evidence | Required future test | Proposed phase |

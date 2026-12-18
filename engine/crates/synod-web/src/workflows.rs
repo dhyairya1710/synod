@@ -1,7 +1,7 @@
-//! Browser policy around a single read-only DAG turn. SQLite holds the
-//! review decision separately from the core engine's step state.
+//! Shared project lease and journal for one-file proposals and repository tasks.
 mod agent;
 mod council;
+mod repository;
 mod review;
 mod routes;
 mod team;
@@ -107,9 +107,10 @@ struct State {
     db: Connection,
     active: Option<Active>,
     closing: bool,
+    repository: Option<(String, CancellationToken)>,
 }
 pub(crate) struct Workflows {
-    workspace: Arc<Workspace>,
+    pub(crate) workspace: Arc<Workspace>,
     engine: PathBuf,
     chat: Service,
     state: Mutex<State>,
@@ -154,7 +155,7 @@ impl State {
     }
     fn ids(&self, pending: bool) -> Result<Vec<String>> {
         let mut statement = self.db.prepare(
-            "SELECT id FROM reviews WHERE pending>=?1 ORDER BY pending DESC,rowid DESC LIMIT 50"
+            "SELECT id FROM reviews WHERE pending>=?1 AND (pending=1 OR json_extract(data, '$.status') IN ('recovery','conflict','interrupted') OR rowid IN (SELECT rowid FROM reviews ORDER BY rowid DESC LIMIT 50)) ORDER BY pending DESC,rowid DESC"
         ).map_err(|_| STORAGE)?;
         statement
             .query_map([pending], |row| row.get(0))
@@ -225,6 +226,8 @@ impl Workflows {
                  PRAGMA locking_mode=EXCLUSIVE;
                  PRAGMA synchronous=FULL;
                  BEGIN EXCLUSIVE;
+                 CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                 UPDATE tasks SET data=json_set(data, '$.status', 'interrupted', '$.error', 'interrupted') WHERE json_extract(data, '$.status')='running';
                  CREATE TABLE IF NOT EXISTS roles(
                     id INTEGER PRIMARY KEY CHECK(id=1), selection TEXT NOT NULL
                  );
@@ -243,7 +246,10 @@ impl Workflows {
             db,
             active: None,
             closing: false,
+            repository: None,
         };
+        repository::recover_publications(&state, workspace.project.root())
+            .map_err(|_| io::Error::other("Cannot reconcile repository tasks"))?;
         let engine = dir.join("runs.sqlite3");
         if engine.try_exists()? {
             let mut core = synod_core::SqliteStore::open(&engine)
@@ -347,7 +353,7 @@ impl Workflows {
         {
             return Err("stale_guidance");
         }
-        if state.active.is_some() {
+        if state.active.is_some() || state.repository.is_some() {
             return Err("workspace_busy");
         }
         if !self.chat.provider_status().valid
@@ -463,6 +469,9 @@ impl Workflows {
         let receiver = tokio::task::spawn_blocking(move || {
             let mut state = self.state.lock().ok()?;
             state.closing = true;
+            if let Some((_, cancel)) = &state.repository {
+                cancel.cancel();
+            }
             let active = state.active.as_ref()?;
             active.cancel.cancel();
             Some(active.updates.subscribe())

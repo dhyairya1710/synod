@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Compass,
   Copy,
+  FilePenLine,
   Folder,
   GitBranch,
   Pencil,
@@ -46,6 +47,7 @@ interface ChatWorkspaceProps {
   workflowDisabled?: boolean;
   results?: { id: string; title: string; stage: Stage; open(): void }[];
   onStartWorkflow?: (seedGoal?: string) => void;
+  projectAction?: React.ReactNode;
   isStreaming: boolean;
   isCreating?: boolean;
   isDeleting?: boolean;
@@ -98,6 +100,7 @@ export function ChatWorkspace({
   workflowDisabled,
   results,
   onStartWorkflow,
+  projectAction,
   isStreaming,
   isCreating = false,
   isDeleting = false,
@@ -338,7 +341,7 @@ export function ChatWorkspace({
         placeholder={
           providerStatus.available
             ? 'Ask anything, explore an idea, or describe a change…'
-            : needsSetup ? 'Write a draft…' : 'Configure a model above to start chatting…'
+            : needsSetup ? projectAction ? 'Ask a question or describe a change…' : 'Write a draft…' : 'Configure a model above to start chatting…'
         }
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
@@ -349,13 +352,13 @@ export function ChatWorkspace({
           }
         }}
       />
-      {needsSetup && <p className="chat-disabled">{providerStatus.reason}</p>}
+      {needsSetup && !projectAction && <p className="chat-disabled">{providerStatus.reason}</p>}
       <div className="composer-line">
-        {onEditLabel && !conversation && <ActionButton
+        {onEditLabel && repoPath && !conversation && <ActionButton
           type="button" className="composer-chip label-choice" aria-label="Chat label"
-          title={repoPath || 'Chat label'} onClick={onEditLabel}>
+          title={repoPath} onClick={onEditLabel}>
           <Tag size={14} />
-          <span className="truncated">{repoPath || 'Chat label'}</span>
+          <span className="truncated">{repoPath}</span>
         </ActionButton>}
         {onChooseFolder && <ActionButton
           type="button"
@@ -381,15 +384,16 @@ export function ChatWorkspace({
           <ChevronDown size={13}/>
         </ActionButton>}
 
+        {projectAction}
         {onStartWorkflow && <ActionButton
           type="button"
           className="chat-workflow-btn"
+          aria-label={onEditLabel ? 'Boss AI' : undefined}
           disabled={workflowDisabled || isStreaming || isCreating}
           onClick={() => onStartWorkflow(draft.trim() || undefined)}
-          title="Open staged file-editing workflow (requires explicit approval)"
+          title={onEditLabel ? 'Edit a single file with Boss AI' : 'Open staged file-editing workflow (requires explicit approval)'}
         >
-          <GitBranch size={13} />
-          {onEditLabel ? 'Boss AI' : 'Start workflow'}
+          {onEditLabel ? <><FilePenLine size={15} />Single file</> : <><GitBranch size={13} />Start workflow</>}
         </ActionButton>}
 
         {isStreaming ? (
@@ -560,8 +564,8 @@ export function ChatWorkspace({
         <div className="chat-empty-wrap">
           <section className="chat-empty-center">
             <SynodMark />
-            <h1>{needsSetup ? 'Connect a chat model' : 'What are we building?'}</h1>
-            {needsSetup && <>
+            <h1>{needsSetup && !projectAction ? 'Connect a chat model' : 'What are we building?'}</h1>
+            {needsSetup && !projectAction && <>
               <p className="chat-empty-subtitle">Choose a local model or connect an OpenAI-compatible provider.</p>
               <ActionButton className="synod-button synod-primary" onClick={onOpenSettings}
                 aria-haspopup="dialog">Set up model</ActionButton>
@@ -574,6 +578,10 @@ export function ChatWorkspace({
             {providerSetupCard}
             {errorBanner}
             {composer}
+            {needsSetup && projectAction && <div className="chat-setup-hint">
+              Connect a chat model to send messages.
+              <ActionButton type="button" onClick={onOpenSettings} aria-haspopup="dialog">Set up model</ActionButton>
+            </div>}
             {!needsSetup && <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>}
             {preview && onExploreSample && (
               <div className="chat-sample-entry">

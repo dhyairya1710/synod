@@ -66,3 +66,6 @@ Thumbs.db
 *.sln
 *.sw?
 scratch/
+obsidian/**/.obsidian/
+__pycache__/
+*.pyc

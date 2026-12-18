@@ -40,6 +40,8 @@ flowchart TB
   Cli --> WebSrv
   Cli --> Runtime
   WebSrv --> Conv
+  WebSrv --> Runtime
+  WebSrv --> Core
   Runtime --> Core
 ```
 
@@ -47,7 +49,7 @@ flowchart TB
 
 | Mode | Entry point | Backend | Live capabilities |
 | --- | --- | --- | --- |
-| **Native Web (`synod ui`)** | `apps/web/index.html`, `apps/web/src/main.tsx` | `engine/crates/synod-web` + `synod-conversation` | Authenticated loopback HTTP/SSE chat, persistent SQLite conversation history, persistent non-secret model preference. |
+| **Native Web (`synod ui`)** | `apps/web/index.html`, `apps/web/src/main.tsx` | `engine/crates/synod-web` + `synod-conversation` | Authenticated loopback HTTP/SSE chat, persistent SQLite conversation history, persistent non-secret model preference, approved single-file edits and [project tasks](../contracts/repository-tasks.md) with checks and explicit local branch creation. |
 | **Vite Browser Dev (`npm run dev:web`)** | `apps/web/index.html` via Vite | None (standalone browser) | Renders the unavailable status page with an explicit **Open demo** entry; never probes local ports. |
 | **Simulated Demo (`npm run dev:demo`)** | `apps/web/index.html` (`--mode demo`) | `packages/demo` in-memory adapters | Simulated multi-turn chat, Orbit 6-file Review Centre walkthrough, simulated Boss stages, zero disk/network side effects. |
 | **Legacy Electron (`npm run dev:electron`)** | `apps/electron/main/main.ts` + `apps/electron/renderer/main.tsx` | Electron main process (`BossHost`, `ConversationHost`, `node-pty`) + `synod` CLI subprocess | Full desktop Boss interview/apply/recovery, `synod-cli` DAG runs, integrated terminal, native folder picker, encrypted keyring defaults. |
@@ -68,4 +70,4 @@ Automated boundary checks in [`tests/integration/architectureBoundaries.test.ts`
 - [Legacy Electron Architecture](electron-legacy.md)
 - [Shared Frontend & Packages](shared-frontend.md)
 - [Electron-to-Web Migration Plan](../migration/electron-to-web.md)
-- [Complete Architecture & Capability Audit](SYNOD_ARCHITECTURE_AUDIT.md)
+- [Historical architecture audit](SYNOD_ARCHITECTURE_AUDIT.md)
