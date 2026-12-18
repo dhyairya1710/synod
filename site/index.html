@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101112">
+  <title>Synod · Review AI edits on Windows</title>
+  <meta name="description" content="Choose a file and a model, inspect the plan, then approve or reject the diff. Try the open-source Synod developer preview for Windows x64.">
+  <meta property="og:title" content="Synod · Review AI edits on Windows">
+  <meta property="og:description" content="See the plan and diff before Synod writes a file. Bring your own model.">
+  <meta property="og:image" content="https://dhyairya1710.github.io/synod/assets/review.png">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script src="tour.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header>
+    <a class="brand" href="./"><img src="assets/mark.svg" width="35" height="35" alt="">Synod</a>
+    <nav aria-label="Main">
+      <a href="#tour">Walkthrough</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/dhyairya1710/synod">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main id="content">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <a class="version" href="https://github.com/dhyairya1710/synod/releases/tag/v0.1.0">v0.1.0 · Developer preview</a>
+        <h1 id="title">Review AI edits<br>before they <em>land.</em></h1>
+        <p>Choose a file, ask for a change and inspect the diff. Synod runs on your Windows PC and waits for your approval before writing.</p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.msi">
+            <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/>
+            </svg>
+            Download for Windows
+          </a>
+          <a class="secondary" href="#tour">See it in action <span aria-hidden="true">↓</span></a>
+        </div>
+        <p class="meta">x64 · Unsigned MSI · <a href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/MSI_SHA256SUMS.txt">SHA-256</a> · <a href="#install">Portable ZIP &amp; npm</a></p>
+      </div>
+      <img class="orbits" src="assets/orbits.svg" width="500" height="500" alt="">
+    </section>
+    <section id="tour" aria-labelledby="tour-title">
+      <div class="overline">Walkthrough</div>
+      <h2 id="tour-title">One setting, from request to review.</h2>
+      <p>Our notes app shows 10 entries per page. We want 24, with every other setting left alone.</p>
+      <div class="steps" role="group" aria-label="Walkthrough steps">
+        <a href="assets/project.png" data-caption="Select settings.json and assign the Boss and Implementer roles. One local model can do both jobs."><span>01</span> Choose a file</a>
+        <a href="assets/plan.png" data-caption="Read the proposed plan. Start Implementer asks the model for a replacement without changing the original file."><span>02</span> Read the plan</a>
+        <a href="assets/review.png" data-caption="Only pageSize changes from 10 to 24. Reject to keep the original, or approve to replace it with the proposed file." aria-current="step"><span>03</span> Review the diff</a>
+        <a href="assets/saved.png" data-caption="Verify changes compares the saved bytes and parses JSON. Run your own project tests to check the behavior."><span>04</span> Check the file</a>
+      </div>
+      <figure>
+        <a id="full" href="assets/review.png" aria-label="Open full-size screenshot">
+          <img id="screen" src="assets/review.png" alt="Split diff showing the single change to pageSize from 10 to 24" width="1500" height="940">
+        </a>
+        <figcaption>
+          <p id="description" aria-live="polite">Only pageSize changes from 10 to 24. Reject to keep the original, or approve to replace it with the proposed file.</p>
+          <a id="expand" href="assets/review.png">Full size <span aria-hidden="true">↗</span></a>
+        </figcaption>
+      </figure>
+      <p class="meta">Captured in Synod v0.1.0 on Windows using a <a href="https://github.com/dhyairya1710/synod/blob/v0.1.0/tests/e2e/native-workflows.py">controlled test provider</a>. Your model’s replies will vary.</p>
+    </section>
+    <section id="install" aria-labelledby="install-title">
+      <div>
+        <div class="overline">Get started</div>
+        <h2 id="install-title">Run it locally.</h2>
+        <p>Bring a compatible model server such as Ollama. The installer includes Synod and the browser interface. You supply the model.</p>
+        <a class="guide" href="https://github.com/dhyairya1710/synod/blob/v0.1.0/docs/release/windows-user-guide.md">Windows setup guide <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="options">
+        <details open>
+          <summary>Windows installer <span>MSI</span></summary>
+          <p>Download the <a href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.msi">installer</a> and compare the result below with the <a href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/MSI_SHA256SUMS.txt">published checksum</a> before opening it.</p>
+          <pre><code>Get-FileHash .\synod-v0.1.0-windows-x64.msi</code></pre>
+          <p>Run the installer, then open a fresh PowerShell window and type <code>synod</code> for chat.</p>
+        </details>
+        <details>
+          <summary>Portable download <span>ZIP</span></summary>
+          <p>Download the <a href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.zip">Windows archive</a>. Verify it against <a href="https://github.com/dhyairya1710/synod/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a>, extract all files and run <code>.\synod.exe</code> in that folder.</p>
+          <pre><code>Get-FileHash .\synod-v0.1.0-windows-x64.zip</code></pre>
+        </details>
+        <details>
+          <summary>Node.js launcher <span>npm</span></summary>
+          <p>Use x64 Node.js 20 or newer on Windows. Install the <a href="https://www.npmjs.com/package/@dhyairya1710/synod">launcher</a>, then open a new PowerShell window and type <code>synod</code>.</p>
+          <pre><code>npm install -g @dhyairya1710/synod@0.1.0</code></pre>
+        </details>
+        <details>
+          <summary>Open a project <span>PowerShell</span></summary>
+          <p>Stop chat with Ctrl+C. Substitute the path to a trusted disposable folder. For the ZIP, use <code>.\synod.exe</code> in place of <code>synod</code>.</p>
+          <pre><code>synod ui --workspace "C:\Projects\example"</code></pre>
+          <p>With a local model server running, select <strong>Boss AI</strong>, assign both roles and choose <strong>Save roles</strong>. Select an existing UTF-8 file up to 32 KiB and ask for an edit.</p>
+        </details>
+      </div>
+    </section>
+    <section class="limits" aria-labelledby="limits-title">
+      <h2 id="limits-title">Before you share a file</h2>
+      <p>Synod sends your request, the selected file and any included guidance to your model server. That server may forward data to a hosted provider. Synod stores conversations and revisions locally in plaintext. The preview writes one file in place, so keep a backup.</p>
+      <a class="guide" href="https://github.com/dhyairya1710/synod/releases/tag/v0.1.0">Read the preview limits <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="./"><img src="assets/mark.svg" width="29" height="29" alt="">Synod</a>
+    <a href="https://github.com/dhyairya1710/synod#license">MIT or Apache 2.0</a>
+    <a href="https://github.com/dhyairya1710/synod/issues">Issues ↗</a>
+  </footer>
+</body>
+</html>
