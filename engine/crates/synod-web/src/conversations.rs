@@ -4,7 +4,7 @@ use crate::{
 };
 use axum::{
     Json,
-    body::{Body, to_bytes},
+    body::Body,
     extract::Request,
     http::{Method, StatusCode as Code, header},
     response::{IntoResponse, Response},
@@ -14,9 +14,13 @@ use std::convert::Infallible;
 use synod_conversation::{Error, Feed, Submission, Uuid};
 use tokio::sync::OwnedSemaphorePermit;
 
+const MODEL_CHECK: &str = "/api/v1/preferences/chat-model/check";
 const ROOT: &str = "/api/v1/conversations";
 pub(crate) fn matches(path: &str) -> bool {
-    path == ROOT || path.starts_with("/api/v1/conversations/") || path == model_preference::PATH
+    path == MODEL_CHECK
+        || path == ROOT
+        || path.starts_with("/api/v1/conversations/")
+        || path == model_preference::PATH
 }
 
 pub(crate) fn limit(req: &Request) -> usize {
@@ -25,6 +29,7 @@ pub(crate) fn limit(req: &Request) -> usize {
         return 0;
     }
     match *req.method() {
+        Method::POST if path == MODEL_CHECK => 256,
         Method::PUT if path == model_preference::PATH => 256,
         Method::POST if path == ROOT => 32 * 1024,
         Method::POST if path.ends_with("/messages") => 400 * 1024,
@@ -65,22 +70,8 @@ fn failure(reason: Error) -> Response {
 }
 
 async fn json<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
-    let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
-    if !types
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-        || types.next().is_some()
-        || req.headers().contains_key(header::CONTENT_ENCODING)
-    {
-        return Err(error(Code::UNSUPPORTED_MEDIA_TYPE, "expected_json"));
-    }
     let max = limit(&req);
-    let bytes = to_bytes(req.into_body(), max)
-        .await
-        .map_err(|_| error(Code::PAYLOAD_TOO_LARGE, "body_too_large"))?;
-    serde_json::from_slice(&bytes).map_err(|_| error(Code::BAD_REQUEST, "invalid_json"))
+    crate::http::parse_json(req, max).await
 }
 
 #[derive(Clone)]
@@ -114,6 +105,22 @@ async fn route(ctx: &Context, req: Request) -> Result<Response, Response> {
     let method = req.method().clone();
     let wrong = || error(Code::METHOD_NOT_ALLOWED, "method_not_allowed");
     let unknown = || error(Code::NOT_FOUND, "unknown_api");
+    if path == MODEL_CHECK {
+        if method != Method::POST {
+            return Err(wrong());
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Check {
+            model: String,
+        }
+        let body: Check = json(req).await?;
+        let _permit = ctx
+            .streams
+            .try_acquire()
+            .map_err(|_| failure(Error::Capacity))?;
+        return Ok(Json(chat.check_model(&body.model).await.map_err(failure)?).into_response());
+    }
     if path == model_preference::PATH {
         let update = match method {
             Method::GET | Method::HEAD => None,

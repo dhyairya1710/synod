@@ -144,8 +144,49 @@ impl Service {
             provider: Arc::new(provider),
         }
     }
+    pub async fn check_model(&self, selected: &str) -> Result<ModelCheck> {
+        if !selected.is_empty() && !model::model(selected) {
+            return Err(Error::UnsupportedModel);
+        }
+        Ok(self.provider.check(selected).await)
+    }
+
+    pub fn workflow_origin(&self) -> Option<String> {
+        self.provider.workflow_origin()
+    }
+
     pub fn provider_status(&self) -> ProviderStatus {
         self.provider.status()
+    }
+
+    /// One tool-free provider request. Workflow callers own the deadline,
+    /// cancellation and persistence. No chat history is read or appended.
+    pub async fn generate_isolated(
+        &self,
+        model: &str,
+        system: &str,
+        input: String,
+        emit: impl FnMut(&str),
+    ) -> Result<()> {
+        if !model::model(model) {
+            return Err(Error::UnsupportedModel);
+        }
+        if system.len() > 8192 || input.len() > 256 * 1024 {
+            return Err(Error::InvalidInput);
+        }
+        let messages = vec![
+            PromptMessage {
+                role: "system",
+                content: system.to_owned(),
+            },
+            PromptMessage {
+                role: "user",
+                content: input,
+            },
+        ];
+        self.provider
+            .generate(self.provider.client()?, model.to_owned(), messages, emit)
+            .await
     }
 
     // One blocking operation at a time, including read/modify/write. Moving the

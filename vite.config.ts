@@ -10,7 +10,11 @@ const rootDir = __dirname
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const isWebOrDemo = mode === 'browser' || mode === 'demo'
-  const entry = isWebOrDemo ? 'apps/web/src/main.tsx' : 'apps/electron/renderer/main.tsx'
+  const entry = mode === 'demo'
+    ? 'apps/web/src/demo.tsx'
+    : isWebOrDemo
+      ? 'apps/web/src/main.tsx'
+      : 'apps/electron/renderer/main.tsx'
   const htmlFile = isWebOrDemo ? 'apps/web/index.html' : 'apps/electron/renderer/index.html'
   const outDir = isWebOrDemo ? 'dist' : 'dist-electron/renderer'
 

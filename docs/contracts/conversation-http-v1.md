@@ -86,6 +86,12 @@ interface ConversationTransport {
 
 Feature-detect the helper and check `read('capabilities')`. Check the server version and each received shape. Route events to subscribers by conversation and message ID. Provide a stable request ID, keep user drafts until admission, and reconcile via GET on completion or interruption. Adapt the terminal message to the existing send result by returning the retrieved conversation. The helper rejects on error events and exposes only a public code. Keep pending, failed, stopped and disconnected states distinct. Never substitute demo services, expose authorization headers or infer a project permission from a capability.
 
+## Model connection check
+
+Authenticated same-origin POST `/api/v1/preferences/chat-model/check` takes only `{"model":"<id>"}` or an empty ID to list suggestions. The body limit is 256 bytes. It never saves, generates text or accepts a URL, headers or credentials from the browser. The host replaces the configured `/chat/completions` suffix with `/models` and performs a GET. For custom paths it only sends HEAD. Queries are removed and redirects are disabled. The default checks the Ollama-compatible listener at 127.0.0.1 on port 11434. The deadline is three seconds and the metadata limit is 256 KiB.
+
+Version 1 returns `{version,status,models}`. The first 100 distinct supported IDs are offered for selection. `available` means the exact ID was listed, `missing` means absent from a complete listing, and `reachable` means a response arrived without confirming an ID. Other statuses are `authentication`, `configuration` and `unreachable`. Only a completed chat proves generation. No provider body or credentials are forwarded.
+
 ## Model preference
 
 Phase 04D adds a separate optional helper. `window.synodWeb.chatModel.get()` uses GET `/api/v1/preferences/chat-model`. `window.synodWeb.chatModel.set(model: string)` uses PUT on that path with a JSON body such as `{"model":"org/model:tag"}` limited to 256 bytes. Both return HTTP 200 with `{"model":"org/model:tag"}`. An empty string clears the selection and is also the default. The same bearer and Host checks apply. PUT requires exact Origin. This endpoint accepts no other fields.

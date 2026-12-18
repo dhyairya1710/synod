@@ -1,0 +1,142 @@
+.project-studio, .project-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  font-size: var(--synod-small);
+}
+.project-browser {
+  display: grid;
+  grid-template-columns: min(32%, 256px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.project-browser nav {
+  overflow: auto;
+  border-right: 1px solid var(--synod-border);
+  padding: 8px;
+  color: var(--synod-text-secondary);
+}
+.project-browser nav .rail-item {
+  display: flex;
+  align-items: center;
+}
+.project-browser nav svg { flex: none; }
+.project-preview .studio-taskbar { color: var(--synod-text-secondary); }
+.project-preview .studio-taskbar span { color: var(--synod-text); }
+.project-preview pre {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  line-height: 1.7;
+  tab-size: 4;
+  font-size: 13px;
+  white-space: pre;
+}
+.project-browser :is(nav, .project-preview) > p {
+  padding: 12px;
+  line-height: 1.5;
+  color: var(--synod-text-secondary);
+}
+.project-studio [role=alert] { color: var(--synod-err); }
+.project-studio :focus-visible { outline-offset: -2px; }
+@container layout (max-width: 620px) {
+  .project-browser {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 35% minmax(0, 1fr);
+  }
+  .project-browser nav { border-right: 0; border-bottom: 1px solid var(--synod-border); }
+}
+
+.project-studio select, .native-task textarea {
+  background: var(--synod-surface, #111);
+  color: var(--synod-text);
+  border: 1px solid var(--synod-border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font: inherit;
+  min-width: 0;
+}
+.project-studio select { max-width: min(300px, 100%); min-height: 34px; }
+.native-task, .native-progress {
+  width: min(100%, 760px);
+  margin-inline: auto;
+  padding: 16px;
+  line-height: 1.55;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.native-task { flex: none; max-height: 55%; }
+.boss-composer { border-top: 1px solid var(--synod-border); }
+.boss-heading, .boss-picks { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.boss-heading strong { font-size: 16px; }
+.boss-heading span { color: var(--synod-text-secondary); }
+.boss-heading button { margin-left: auto; }
+.boss-picks { align-items: end; }
+.boss-picks label { display: grid; min-width: 0; flex: 1 1 126px; gap: 3px; }
+.boss-picks select { width: 100%; max-width: 100%; }
+.boss-guide { margin-bottom: 8px; }
+.boss-handoff { padding: 14px; margin-block: 14px; border: 1px solid var(--synod-border); border-radius: 16px; overflow-wrap: anywhere; }
+.boss-handoff h3 { margin-top: 12px; }
+.boss-handoff summary, .boss-guide summary { cursor: pointer; min-height: 32px; padding-block: 6px; }
+.boss-handoff pre, .boss-guide pre, .native-progress .boss-plan { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 8px; color: var(--synod-text); }
+.boss-guide pre { max-height: 120px; overflow: auto; }
+.native-task textarea { width: 100%; resize: vertical; max-height: 120px; }
+.native-task > div { display: flex; gap: 16px; margin-top: 8px; align-items: center; }
+.native-task p, .native-progress p, .native-progress ol { color: var(--synod-text-secondary); }
+.native-task p { flex: 1; }
+.native-progress { padding-block: 36px; }
+.native-progress h2 { font-size: 19px; margin-top: 8px; }
+.native-progress ol { margin-block: 24px; list-style: decimal inside; }
+.native-progress li { padding-block: 6px; }
+.native-progress strong { display: block; margin-bottom: 12px; }
+.native-progress button { margin: 12px 8px 0 0; }
+@container layout (max-width: 500px) {
+  .native-task > div { flex-direction: column; gap: 6px; align-items: stretch; }
+  .native-task { padding: 8px; }
+}
+
+.native-review { flex: 1; overflow: auto; min-height: 0; padding: 12px 16px; }
+.native-review > details { margin-block: 14px; color: var(--synod-text-secondary); line-height: 1.7; }
+.native-review > details summary { cursor: pointer; min-height: 32px; }
+
+.native-decision { border-block: 1px solid var(--synod-border); padding-block: 12px; }
+.native-decision > span { overflow-wrap: anywhere; }
+.native-decision button { min-height: 34px; }
+@container layout (max-width: 620px) {
+  .native-review { padding: 8px; }
+  .native-decision > span { flex-basis: 100%; }
+}
+
+.project-jump { display: flex; gap: 4px; margin-block: 4px 10px; }
+.project-jump input { min-width: 0; width: 100%; border: 1px solid var(--synod-border); background: #111; border-radius: 10px; color: inherit; padding-inline: 8px; }
+.project-jump button { min-height: 34px; }
+.agent-bar, .agent-editor header, .agent-editor footer, .agent-skills {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.agent-bar { margin-bottom: 8px; }
+.agent-bar > span { color: var(--synod-text-secondary); flex: 1; min-width: 120px; }
+.agent-editor {
+  width: min(700px, 94vw); max-height: 90dvh; overflow: auto; margin: auto;
+  padding: 0 20px; color: var(--synod-text); background: #111;
+  border: 1px solid var(--synod-border); border-radius: 18px; font-size: 14px;
+}
+.agent-editor::backdrop { background: rgb(0 0 0 / 70%); }
+.agent-editor :is(header,footer) {
+  position: sticky; z-index: 1; background: #111; justify-content: space-between; padding-block: 14px;
+}
+.agent-editor header { top: 0; }
+.agent-editor footer { bottom: 0; border-top: 1px solid var(--synod-border); }
+.agent-editor h2 { font-size: 19px; }
+.agent-editor p { margin-block: 6px; }
+.agent-editor fieldset { border: 0; padding: 0; min-width: 0; }
+.agent-editor article { padding: 14px; margin-block: 12px; background: #000; border-radius: 16px; }
+.agent-editor .agent-bar { justify-content: space-between; }
+.agent-editor input:not([type=checkbox]) { min-width: 0; max-width: 100%; color: inherit; padding: 8px; background: #111; border: 1px solid #444; border-radius: 10px; font: inherit; }
+.agent-editor input[type=file] { display: block; }
+.agent-editor label { min-height: 32px; }
+.agent-skills label, .agent-editor .agent-bar label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.agent-skills { margin-block: 10px; }
+.agent-editor input { accent-color: white; }
+.agent-editor button { min-height: 34px; }

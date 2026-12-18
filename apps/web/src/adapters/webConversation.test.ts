@@ -48,6 +48,27 @@ function browser(conversations?: ConversationTransport, metadata: unknown = prov
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('browser chat discovery', () => {
+  it('requires a workspace grant and never inspects files during chat', async () => {
+    vi.useFakeTimers();
+    const workspace = { info: vi.fn(), list: vi.fn(), read: vi.fn() };
+    for (const enabled of [true, false]) {
+      const base = browser(transport());
+      const session = webRuntime({
+        ...base, workspace,
+        read: async name => ({ ...await base.read(name) as object, workspaceInspection: enabled }),
+      });
+      const off = session.subscribe(vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+      const status = session.getSnapshot();
+      if (status.state !== 'connected' || !status.chat) throw Error('Expected chat');
+      expect(Boolean(status.project)).toBe(enabled);
+      expect(await status.chat.api.list()).toEqual([summary]);
+      expect(await status.chat.api.send(input)).toEqual(record);
+      off();
+    }
+    for (const method of Object.values(workspace)) expect(method).not.toHaveBeenCalled();
+  });
+
   it('accepts authenticated v1 with an unconfigured local fallback and ignores private fields', async () => {
     vi.useFakeTimers();
     const net = vi.fn();
@@ -119,6 +140,30 @@ describe('browser chat discovery', () => {
     await prefs.save('team/model:8b');
     expect(set).toHaveBeenCalledWith('team/model:8b');
   });
+
+  it('discovers models and checks a manual ID without sending chat, saving or returning host details', async () => {
+    const set = vi.fn(async (model: string) => ({ model }));
+    const check = vi.fn(async (model: string) => ({
+      version: 1, status: model ? 'available' : 'reachable', models: ['local/model'], diagnostic: 'private',
+    }));
+    const prefs = modelPreferences({ get: async () => ({ model: '' }), set, check })!;
+    await expect(prefs.check!('')).resolves.toEqual({ status: 'reachable', models: ['local/model'] });
+    await expect(prefs.check!('other/model:8b')).resolves.toEqual({ status: 'available', models: ['local/model'] });
+    await expect(prefs.check!('@codex')).rejects.toMatchObject({ code: 'unsupported_model' });
+    expect(check.mock.calls).toEqual([[''], ['other/model:8b']]);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it.each([{ version: 2 }, { status: 'connected' }, { models: ['manual'] },
+    { models: ['a'.repeat(121)] }, { models: Array(101).fill('one') }, { models: null }])(
+    'rejects malformed or unbounded model metadata %#', async fields => {
+      const prefs = modelPreferences({
+        get: async () => ({ model: '' }), set: async model => ({ model }),
+        check: async () => ({ version: 1, status: 'reachable', models: [], ...fields }),
+      })!;
+      await expect(prefs.check!('')).rejects.toMatchObject({ code: 'malformed' });
+    },
+  );
 });
 
 describe('authenticated conversation adapter', () => {

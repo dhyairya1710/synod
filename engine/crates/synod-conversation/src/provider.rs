@@ -29,6 +29,59 @@ pub struct ProviderStatus {
     pub reachability: &'static str,
 }
 
+/// A metadata check never generates tokens or proves a model can answer.
+#[derive(Serialize)]
+pub struct ModelCheck {
+    pub version: u8,
+    pub status: &'static str,
+    pub models: Vec<String>,
+}
+
+impl ModelCheck {
+    fn only(status: &'static str) -> Self {
+        Self {
+            version: 1,
+            status,
+            models: Vec::new(),
+        }
+    }
+
+    fn from_metadata(bytes: &[u8], selected: &str) -> Self {
+        let fallback = Self::only("reachable");
+        let Ok(metadata) = serde_json::from_slice::<Value>(bytes) else {
+            return fallback;
+        };
+        let Some(entries) = metadata.get("data").and_then(Value::as_array) else {
+            return fallback;
+        };
+        let mut models = Vec::new();
+        let mut found = false;
+        for entry in entries {
+            let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                return fallback;
+            };
+            if !selected.is_empty() && id == selected {
+                found = true;
+            }
+            if models.len() < 100 && crate::model::model(id) && !models.iter().any(|m| m == id) {
+                models.push(id.to_owned());
+            }
+        }
+        let status = if found {
+            "available"
+        } else if selected.is_empty() || metadata.get("has_more") == Some(&Value::Bool(true)) {
+            "reachable"
+        } else {
+            "missing"
+        };
+        Self {
+            version: 1,
+            models,
+            status,
+        }
+    }
+}
+
 struct Endpoint {
     url: Url,
     auth: Option<HeaderValue>,
@@ -100,6 +153,16 @@ impl Provider {
         config
     }
 
+    // Project file sharing is limited to a standard, local model API. Do not
+    // expose credentials, custom paths, or query parameters to the renderer.
+    pub(crate) fn workflow_origin(&self) -> Option<String> {
+        let url = &self.endpoint.as_ref()?.url;
+        (matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+            && url.path() == "/v1/chat/completions"
+            && url.query().is_none())
+        .then(|| url.origin().ascii_serialization())
+    }
+
     pub fn status(&self) -> ProviderStatus {
         ProviderStatus {
             configured: self.configured,
@@ -123,6 +186,53 @@ impl Provider {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| Error::ProviderConfiguration)
+    }
+
+    // Only the server's configured origin is reachable. No browser URL,
+    // query parameters, redirects, generation request or raw HTTP errors.
+    pub(crate) async fn check(&self, selected: &str) -> ModelCheck {
+        let (Some(endpoint), Ok(client)) = (&self.endpoint, self.client()) else {
+            return ModelCheck::only("configuration");
+        };
+        let mut url = endpoint.url.clone();
+        url.set_query(None);
+        let mut request = if let Some(prefix) = url
+            .path()
+            .trim_end_matches('/')
+            .strip_suffix("/chat/completions")
+        {
+            url.set_path(&format!("{prefix}/models"));
+            client.get(url)
+        } else {
+            // A custom completion URL has no defined model-list route.
+            client.head(url)
+        };
+        if let Some(header) = &endpoint.auth {
+            request = request.header(AUTHORIZATION, header);
+        }
+        let Ok(mut response) = request.timeout(Duration::from_secs(3)).send().await else {
+            self.reach.store(UNREACHABLE, Ordering::Relaxed);
+            return ModelCheck::only("unreachable");
+        };
+        self.reach.store(REACHABLE, Ordering::Relaxed);
+        match response.status().as_u16() {
+            200 => (),
+            401 | 403 => return ModelCheck::only("authentication"),
+            _ => return ModelCheck::only("reachable"),
+        }
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => return ModelCheck::only("reachable"),
+            };
+            if chunk.len() > 256 * 1024 - bytes.len() {
+                return ModelCheck::only("reachable");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        ModelCheck::from_metadata(&bytes, selected)
     }
 
     pub(crate) async fn generate(
@@ -200,6 +310,82 @@ impl Provider {
             decoder.payload(&bytes, false, &mut emit)?;
         }
         decoder.finish()
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_is_bounded_and_never_proves_generation() {
+        let catalog = br#"{"data":[{"id":"model:1"},{"id":"model:1"},{"id":"bad id"}]}"#;
+        let result = ModelCheck::from_metadata(catalog, "model:1");
+        assert_eq!(result.status, "available");
+        assert_eq!(result.models, ["model:1"]);
+        assert_eq!(
+            ModelCheck::from_metadata(catalog, "Model:1").status,
+            "missing"
+        );
+        for body in [
+            b"garbage".as_slice(),
+            br#"{"data":[{}]}"#,
+            br#"{"data":[],"has_more":true}"#,
+        ] {
+            assert_eq!(ModelCheck::from_metadata(body, "x").status, "reachable");
+        }
+        let many = (0..125)
+            .map(|i| json!({"id": format!("m{i}")}))
+            .collect::<Vec<_>>();
+        let result =
+            ModelCheck::from_metadata(&serde_json::to_vec(&json!({"data":many})).unwrap(), "m124");
+        assert_eq!(result.models.len(), 100);
+        assert_eq!(result.status, "available");
+    }
+
+    #[tokio::test]
+    async fn check_only_requests_metadata_on_configured_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (code, expected) in [
+            (200, "available"),
+            (302, "reachable"),
+            (404, "reachable"),
+            (401, "authentication"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!(
+                "http://{}/openai/v1/chat/completions?private=omit",
+                listener.local_addr().unwrap()
+            );
+            let provider = Provider::new(Some(&url), Some("sentinel"), true);
+            let task = tokio::spawn(async move {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") && req.len() < 4096 {
+                    req.push(conn.read_u8().await.unwrap());
+                }
+                let req = String::from_utf8(req).unwrap().to_ascii_lowercase();
+                assert!(req.starts_with("get /openai/v1/models http/1.1\r\n"));
+                assert!(req.contains("authorization: bearer sentinel\r\n"));
+                let body = r#"{"data":[{"id":"m"}]}"#;
+                let response = format!(
+                    "HTTP/1.1 {code} Test\r\nLocation: /other\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                conn.write_all(response.as_bytes()).await.unwrap();
+            });
+            let reply = provider.check("m").await;
+            task.await.unwrap();
+            assert_eq!(reply.status, expected);
+            assert!(!serde_json::to_string(&reply).unwrap().contains("sentinel"));
+        }
+        assert_eq!(
+            Provider::new(Some("invalid"), None, true)
+                .check("x")
+                .await
+                .status,
+            "configuration"
+        );
     }
 }
 

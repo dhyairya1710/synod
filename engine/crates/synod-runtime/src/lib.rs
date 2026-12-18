@@ -18,6 +18,13 @@ use runner::{GitSnapshot, rollback_git_snapshot};
 use workspace::WorkspaceGuard;
 pub use workspace::WorkspaceLockError;
 
+/// Coordinate host-side file operations with DAG execution and rollback.
+/// This advisory lease does not authorize paths or exclude external editors.
+pub fn with_workspace_lock<T>(root: &Path, work: impl FnOnce() -> T) -> Result<T, WorkspaceLockError> {
+    let _guard = WorkspaceGuard::acquire(root)?;
+    Ok(work())
+}
+
 /// Called synchronously from the coordinator and scoped workers, outside SQLite transactions.
 /// Implementations must tolerate concurrent calls and should neither panic nor re-enter execution.
 pub trait EventSink: Send + Sync {

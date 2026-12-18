@@ -1,54 +1,32 @@
-# Building and Packaging
+# Windows preview build
 
-## Web Application (`dist/`)
+The Windows release job runs on a fresh GitHub-hosted Windows runner for pushes to `release/**`. It can also be dispatched when the workflow exists on the default branch. It creates private build artifacts only. It does not tag, publish or install globally.
 
-The browser bundle is compiled as a classic IIFE (`dist/synod.js`, `dist/synod.css`, `dist/index.html`, `dist/favicon.svg`) because local `file://` opens and strict CSP environments forbid cross-module script assumptions.
+## Build from source
 
-```sh
-npm ci --ignore-scripts
-npm run build:web
+Use Windows x64, Node.js 24, Git, stable Rust with Clippy, the MSVC C++ build tools and Windows SDK. Run from the project root in PowerShell. For the MSI, extract [WiX 3.14.1 binaries](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) into a build directory after comparing the ZIP hash against the pinned value in the [workflow](../../.github/workflows/release-windows.yml). The root npm project is private. The lockfiles pin the sources used for the dependency notices.
+
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run verify
+npm.cmd run build:embedded -- --release
+node tests/e2e/embedded-web-smoke.mjs
+node scripts/package-release.mjs
+node scripts/pack-launcher.mjs --release-dir release
+node scripts/pack-installer.mjs --release-dir release --wix-bin C:\Tools\wix314
 ```
 
-`npm run build:web` runs `vite build --mode browser`, targeting [`apps/web/src/main.tsx`](../../apps/web/src/main.tsx) and [`apps/web/index.html`](../../apps/web/index.html) with zero Electron or Node.js modules.
+Stop on a nonzero exit. Verification includes TypeScript, lint, frontend tests and builds, Rust workspace tests, Clippy with warnings denied and embedded web tests. The Electron build checks compatibility only. Windows hosts lacking the MSVC tools may opt into a locally prepared GNU/Zig setup with `--use-temp-zig` on the build and verification scripts. That result must be distinguished from the MSVC CI artifact.
 
-## Standalone Embedded Rust Executable
+## Inspect and test
 
-[`engine/crates/synod-web/build.rs`](../../engine/crates/synod-web/build.rs) embeds the four browser artifacts from `SYNOD_WEB_DIST` (defaulting to `../../../dist`) when built with `--features embed-ui`, rewriting only `connect-src 'none'` -> `connect-src 'self'` and injecting `<script src="/bootstrap.js"></script>` into `index.html`.
+The ZIP script rejects stale inputs and checks archive entries and the SHA-256 of the embedded executable. Both packers read the verified ZIP and stage the x64 executable and license files outside the checkout. The MSI is per-user only. ICE91 describes that scope. Use the tarball in `release`. The template alone lacks the executable.
 
-```sh
-npm run build:embedded -- --release
+```powershell
+Get-FileHash .\release\*.zip, .\release\*.msi, .\release\*.tgz, .\engine\target\release\synod.exe
+Get-Content .\release\SHA256SUMS.txt, .\release\NPM_SHA256SUMS.txt, .\release\MSI_SHA256SUMS.txt
+tar -tf .\release\synod-v0.1.0-windows-x64.zip
+tar -tf .\release\dhyairya1710-synod-0.1.0.tgz
 ```
 
-Or manually:
-
-```sh
-npm run build:web
-cargo build --release --manifest-path engine/Cargo.toml -p synod-cli --features embed-ui
-```
-
-- **Windows output:** `engine/target/release/synod.exe` (verified release build: `12,275,200` bytes on `x86_64-pc-windows-gnu`).
-- **Unix output:** `engine/target/release/synod` (self-contained; requires no `node_modules/`, `dist/`, or Electron at runtime).
-
-## Legacy Electron Build (`dist-electron/`)
-
-```sh
-npm run build:electron
-```
-
-Emits:
-- `dist-electron/main.js` (main process from [`apps/electron/main/main.ts`](../../apps/electron/main/main.ts))
-- `dist-electron/preload.cjs` (sandboxed preload from [`apps/electron/preload/preload.ts`](../../apps/electron/preload/preload.ts))
-- `dist-electron/renderer/` (`index.html`, `synod.js`, `synod.css`, `favicon.svg` from [`apps/electron/renderer/`](../../apps/electron/renderer))
-
-## Platform Compatibility Summary
-
-| Target | Web server (`synod ui`) | Rust runtime (`synod-runtime`) | Legacy Electron |
-| --- | --- | --- | --- |
-| **Windows x64** | Built & verified (`ShellExecuteW`, `Ctrl+C`/`Ctrl+Break`, exclusive SQLite). | Built & verified (`CreateProcess` suspended + Job Object kill-on-close, `Global\Synod.Workspace.v1.*` kernel event lock). | Built & unit-tested; native PTY tested via mocked/ConPTY hooks. |
-| **Linux** | Code implemented (`/usr/bin/gio open`, `SIGTERM`, `0700` data dir); **unverified natively on this Windows host**. | Code implemented (`setsid`/process group, `waitid(WNOWAIT)` + `SIGKILL`, `O_DIRECTORY | O_NOFOLLOW` `try_lock`); **unverified natively here**. | `node-pty` & Linux keyring prerequisites documented; **unverified natively here**. |
-| **macOS** | Code implemented (`/usr/bin/open`, `~/Library/Application Support`); **unverified natively here**. | Shares Unix process-group & `try_lock` paths; **unverified natively here**. | Code paths present; **unverified natively here**. |
-
-## Release Automation
-
-- CI workflow: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) validates frontend typecheck, lint, Vitest, web/Electron builds, Cargo workspace tests, Clippy, `embed-ui` tests, and release builds on `ubuntu-latest` and `windows-latest`.
-- Automated installer/release packaging (MSI, DMG, AppImage, `cargo-dist`, or signed GitHub Releases) and `npm` CLI wrapper publishing are **not yet configured**.
+Test the actual artifacts on Windows before making release claims. Follow [clean verification](clean-checkout-verification.md). Preserve the source commit, Actions run URL, exact checksums and fresh-profile results together. Never publish a candidate that was changed after testing.

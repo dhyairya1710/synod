@@ -1,0 +1,74 @@
+name: Windows Release Build (MSVC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+
+jobs:
+  package-windows:
+    name: Build & Package Windows x64 (MSVC)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Prepare workspace-drive TEMP for Windows Cargo tests
+        shell: pwsh
+        run: |
+          $tmp = Join-Path "${{ runner.temp }}" "cargo-tmp"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install npm dependencies
+        run: npm ci --ignore-scripts
+      - name: Run full verification suite (MSVC)
+        run: npm run verify
+      - name: Build release embedded binary (MSVC)
+        run: npm run build:embedded -- --release
+      - name: Run embedded web smoke test
+        run: node tests/e2e/embedded-web-smoke.mjs
+      - name: Package Windows ZIP, npm tarball, and checksums
+        run: node scripts/package-release.mjs
+      - name: Pack the launcher using the verified ZIP
+        run: node scripts/pack-launcher.mjs --release-dir release
+      - name: Build the per-user MSI from the same verified ZIP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          $tools = Join-Path $env:RUNNER_TEMP 'wix314'
+          Invoke-WebRequest 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31') {
+            throw 'Unexpected WiX toolset checksum'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools
+          node scripts/pack-installer.mjs --release-dir release --wix-bin $tools
+      - name: Verify ZIP, MSI, tarball, and synod.exe SHA-256 hashes
+        shell: pwsh
+        run: |
+          Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256 | Format-List
+          Get-Content .\release\SHA256SUMS.txt
+          Get-Content .\release\NPM_SHA256SUMS.txt
+          Get-FileHash .\release\synod-v0.1.0-windows-x64.msi -Algorithm SHA256 | Format-List
+          Get-Content .\release\MSI_SHA256SUMS.txt
+      - name: Upload Windows release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: synod-v0.1.0-windows-x64
+          path: |
+            release/synod-v0.1.0-windows-x64.zip
+            release/SHA256SUMS.txt
+            release/dhyairya1710-synod-0.1.0.tgz
+            release/NPM_SHA256SUMS.txt
+            release/synod-v0.1.0-windows-x64.msi
+            release/MSI_SHA256SUMS.txt
+          if-no-files-found: error

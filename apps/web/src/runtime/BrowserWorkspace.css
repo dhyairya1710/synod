@@ -1,9 +1,24 @@
-/* ChatWorkspace is shared with desktop. The browser owns no project actions
-   and exposes host configuration in the model dialog. */
-.browser-chat .chat-shell .chat-provider-advanced {
-  display: none;
+/* The browser uses a single setup dialog, including for new conversations. */
+.browser-chat .web-server, .browser-chat .web-model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+.browser-chat .web-model-status {
+  color: var(--synod-text);
+  padding-inline: 8px;
+  border-radius: var(--synod-radius-control);
+}
+.browser-chat .chat-empty-center > .synod-primary { margin: 2px 0 10px; }
+.browser-chat .chat-disabled {
+  margin: 8px 6px 0;
+  font-size: var(--synod-small);
+  line-height: 1.5;
+  color: var(--synod-text-secondary);
 }
 .browser-chat .chat-shell .composer-chip:not(.folder-choice) { max-width: 48%; }
+.browser-chat .chat-shell .composer-chip.label-choice { order: 0; color: var(--synod-text-secondary); }
 .browser-chat .chat-shell .chat-composer-wrap { max-height: 65dvh; overflow-y: auto; }
 .browser-chat .task-rail :is(.rail-item,.run-row) small {
   margin-left: auto;
@@ -13,24 +28,45 @@
 .browser-chat .run-row i { display: none; }
 .browser-chat .rail-slot[data-open=true], .browser-chat .task-rail { width: 256px; }
 .browser-chat .rail-overlay { padding: 0; border: 0; }
-.web-workspace p { color: var(--synod-text-secondary); margin-block: 16px; }
-.web-workspace input { width: 100%; }
+.web-label p { color: var(--synod-text-secondary); margin-block: 16px; }
 .web-model { font-size: var(--synod-body); }
 .web-model label { display: block; font-weight: 600; margin-bottom: 8px; }
 .web-model p { margin-top: 10px; color: var(--synod-text-secondary); line-height: 1.6; }
-.web-model dd { text-align: right; }
+.web-model :is(p, summary) { font-size: var(--synod-small); }
+.web-model .dialog-heading p { margin-top: 6px; }
+.web-model select { margin-bottom: 12px; text-overflow: ellipsis; }
+.web-model details { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--synod-border-strong); }
+.web-model summary { cursor: pointer; line-height: 32px; }
+.web-model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.web-model [role=status] { color: var(--synod-text); }
 .web-model code { color: var(--synod-text); font-size: var(--synod-small); overflow-wrap: anywhere; }
-.web-model dl { margin: 16px 0; }
-.web-model dl > div { display: flex; justify-content: space-between; padding: 10px 0; gap: 12px; border-bottom: 1px solid var(--synod-border); }
-.web-model dt { color: var(--synod-text-secondary); }
 .web-model p[role=alert], .web-delete button:last-child { color: var(--synod-err); }
 .web-delete button + button { margin-left: 8px; }
-.web-sample { display: flex; flex-direction: column; height: 100dvh; }
-.web-sample > .synod-button { flex: none; border-radius: 0; }
-.web-sample > .app-root { flex: 1; min-height: 0; }
+@container studio (max-width: 959px) {
+  .browser-chat .studio .window-bar {
+    flex-wrap: wrap;
+    min-height: 82px;
+    height: auto;
+    padding: 8px 10px 4px;
+    gap: 4px;
+  }
+  .browser-chat .studio-status {
+    display: flex;
+    order: 1;
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0;
+    padding: 0;
+  }
+}
+@container chat (max-width: 540px) {
+  .browser-chat .chat-shell .composer-chip.label-choice { max-width: 32px; padding-inline: 8px; }
+  .browser-chat .chat-shell .composer-chip.label-choice span { display: none; }
+}
 @media (max-width: 500px) {
-  .browser-chat .window-bar { gap: 8px; padding: 0 12px; }
   .browser-chat .chat-header-title-wrap { flex: 1 1 130px; }
-  .browser-chat .chat-provider-form input { flex-basis: 100%; }
-  .browser-chat .chat-provider-form .synod-button { padding-inline: 10px; }
+  .browser-chat .web-server svg { display: none; }
+  .browser-chat .web-model-status { padding-inline: 2px; }
+  .web-model-actions .synod-button { padding-inline: 8px; }
 }

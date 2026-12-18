@@ -5,7 +5,10 @@ mod browser;
 mod conversations;
 mod http;
 mod model_preference;
+mod project;
 mod server;
+mod workflows;
+mod workspace;
 
 use std::{io, time::Duration};
 
@@ -13,6 +16,7 @@ use std::{io, time::Duration};
 pub struct Config {
     pub port: u16,
     pub no_open: bool,
+    pub workspace: Option<std::path::PathBuf>,
 }
 
 pub fn run(config: Config) -> io::Result<()> {
@@ -20,7 +24,13 @@ pub fn run(config: Config) -> io::Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(async {
-        let server = server::Server::bind(config.port).await?;
+        let server = server::Server::configured(
+            config.port,
+            synod_conversation::Service::from_env(),
+            config.workspace.as_deref(),
+            model_preference::directory().ok().as_deref(),
+        )
+        .await?;
         let link = server.launch_link();
         use std::io::Write;
         writeln!(

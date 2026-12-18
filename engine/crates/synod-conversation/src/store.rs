@@ -11,6 +11,13 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_THREADS: i64 = 512;
 
 pub(crate) fn data_dir() -> Option<PathBuf> {
+    profile_root().map(|base| base.join("chat-v1"))
+}
+
+/// Launching from the user's home (the PowerShell default) does not
+/// authorize that directory as a project. Keep rejecting project-local
+/// data overrides when launched from other directories.
+pub fn profile_root() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
@@ -20,10 +27,11 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")));
-    let dir = base?.join("synod").join("chat-v1");
+    let dir = base?.join("synod");
     let cwd = env::current_dir().ok()?;
+    let from_home = env::home_dir().is_some_and(|home| home == cwd);
     (dir.is_absolute()
-        && !dir.starts_with(cwd)
+        && (from_home || !dir.starts_with(cwd))
         && !dir
             .components()
             .any(|c| c == std::path::Component::ParentDir))

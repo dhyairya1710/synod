@@ -45,6 +45,20 @@ fn directory_identity_covers_equivalent_paths_and_repeated_release() {
     assert_eq!(root.read_dir().unwrap().count(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn dropping_owner_unlocks_even_with_an_inherited_descriptor() {
+    let temp = tempfile::tempdir().unwrap();
+    let lease = try_acquire(temp.path()).unwrap();
+    // dup shares the open file description like a fork before exec.
+    let inherited = lease.0.try_clone().unwrap();
+    busy(temp.path());
+    drop(lease);
+    let _next = WorkspaceGuard::acquire(temp.path()).unwrap();
+    drop(inherited);
+    busy(temp.path());
+}
+
 #[test]
 fn git_discovery_uses_nearest_root_and_shared_admin_directory() {
     let temp = tempfile::tempdir().unwrap();

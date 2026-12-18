@@ -36,6 +36,7 @@ type Props = {
   search(): void;
   settings(): void;
   settingsDisabled?: boolean;
+  browserShortcuts?: boolean;
   commands: Command[];
   repo?: string;
   chooseFolder?: () => void;
@@ -49,15 +50,16 @@ type Props = {
   streaming: boolean;
   stop(): void;
   chat: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 };
 
 export function WorkspaceShell({
   view: { mode, change }, active = true, compact, toggleRail, navigation, newChat,
-  search, settings, settingsDisabled, commands, repo, chooseFolder, review, files, workflows,
+  search, settings, settingsDisabled, browserShortcuts, commands, repo, chooseFolder, review, files, workflows,
   status, tools, controls, notice, streaming, stop, chat, children,
 }: Props) {
-  const ide = mode === 'ide';
+  const hasIde = children != null;
+  const ide = hasIde && mode === 'ide';
   const [panel, setPanel] = useState(false);
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -73,11 +75,11 @@ export function WorkspaceShell({
   const toggle = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLElement>(null);
-  const shortcut = navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K';
+  const shortcut = browserShortcuts ? 'Alt Shift K' : navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K';
   const actions: Command[] = [
     { label: 'New chat', run: newChat },
     { label: 'Search history', run: search },
-    { label: ide ? 'Switch to Chat' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode },
+    { label: ide ? 'Switch to Chat' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode, disabled: !hasIde },
     ...(review ? [{ label: 'Review Centre', run: review }] : []),
     ...(files ? [{ label: 'Files', run: files }] : []),
     { label: 'Settings', run: settings, disabled: settingsDisabled },
@@ -110,10 +112,12 @@ export function WorkspaceShell({
   const shortcutHandler = useEffectEvent((e: KeyboardEvent) => {
     if (!active || e.defaultPrevented || e.isComposing || e.repeat || shortcutScope(e.target) === 'terminal' ||
         document.querySelector('dialog[open]')) return;
-    if (e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyM') {
+    const altShift = e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey;
+    if (hasIde && altShift && e.code === 'KeyM') {
       e.preventDefault();
       switchMode();
-    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+    } else if (browserShortcuts ? altShift && e.code === 'KeyK'
+      : (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCommands();
     } else if (e.key === 'Escape' && ide && panel && !document.querySelector('.workspace-body[data-sheet=true]')) {
@@ -127,7 +131,7 @@ export function WorkspaceShell({
   }, []);
 
   return (
-    <div className="studio" data-mode={mode} data-panel={ide && panel}>
+    <div className="studio" data-mode={ide ? 'ide' : 'chat'} data-panel={ide && panel}>
       <header className="window-bar">
         <ActionButton className="synod-icon-button open-sidebar" aria-label={compact ? 'Show sidebar' : 'Hide sidebar'}
           aria-expanded={!compact} onClick={toggleRail}><PanelLeft size={17} /></ActionButton>
@@ -141,16 +145,17 @@ export function WorkspaceShell({
         {ide && streaming && !panel && <ActionButton className="studio-stop" aria-label="Stop response" onClick={stop}>Stop</ActionButton>}
         {tools}
         <ActionButton className="studio-command" onClick={openCommands} aria-label="Command palette"
+          aria-keyshortcuts={browserShortcuts ? 'Alt+Shift+K' : undefined}
           title={'Command palette (' + shortcut + ')'}><Search size={15}/><kbd>{shortcut}</kbd></ActionButton>
         {ide && <ActionButton className="synod-icon-button" ref={toggle} aria-expanded={panel}
           aria-label={panel ? 'Hide conversation panel' : 'Show conversation panel'}
           onClick={() => showPanel(!panel)}><PanelRight size={16}/></ActionButton>}
-        <nav className="mode-switch" aria-label="Workspace mode" aria-keyshortcuts="Alt+Shift+M" ref={bar}>
+        {hasIde && <nav className="mode-switch" aria-label="Workspace mode" aria-keyshortcuts="Alt+Shift+M" ref={bar}>
           <ActionButton aria-pressed={!ide} onClick={() => change('chat')} title="Chat (Alt Shift M)">
             <MessageSquare size={14}/>Chat</ActionButton>
           <ActionButton aria-pressed={ide} onClick={() => change('ide')} title="IDE (Alt Shift M)">
             <CodeXml size={16}/>IDE</ActionButton>
-        </nav>
+        </nav>}
         {controls}
       </header>
       <div className="workbench">

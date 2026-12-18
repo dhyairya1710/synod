@@ -2,6 +2,8 @@ import {
   modelPreferences, readProviderInfo, supportsChat, webConversation,
   type ConversationTransport, type ModelTransport, type ProviderInfo,
 } from '../adapters/webConversation';
+import { webProject, type ProjectTransport } from '../adapters/webProject';
+import { webWorkflows, type WorkflowTransport } from '../adapters/webWorkflows';
 
 type Endpoint = 'health' | 'session' | 'capabilities';
 
@@ -9,6 +11,8 @@ export interface WebTransport {
   read(name: Endpoint): Promise<unknown>;
   readonly conversations?: ConversationTransport;
   readonly chatModel?: ModelTransport;
+  readonly workspace?: ProjectTransport;
+  readonly workflows?: WorkflowTransport;
 }
 
 declare global {
@@ -31,7 +35,8 @@ export interface WebChat {
 }
 export type WebStatus =
   | { state: 'initializing'; chat?: WebChat }
-  | { state: 'connected'; capabilities: WebCapabilities; chat?: WebChat }
+  | { state: 'connected'; capabilities: WebCapabilities; chat?: WebChat;
+      project?: ReturnType<typeof webProject>; workflows?: ReturnType<typeof webWorkflows> }
   | { state: 'disconnected'; chat?: WebChat }
   | { state: 'error'; reason: 'authentication' | 'bootstrap' | 'version' | 'malformed' | 'transport' };
 
@@ -101,7 +106,9 @@ async function check(transport: WebTransport, previous: WebStatus, current: () =
     }
     const provider = readProviderInfo(reply.provider);
     const prior = previous.state === 'initializing' ? previous.chat : undefined;
-    return { ...connected, chat: {
+    const project = capabilities.workspaceInspection ? webProject(transport.workspace) : undefined;
+    const workflows = project && capabilities.workflows ? webWorkflows(transport.workflows, capabilities.fileModification) : undefined;
+    return { ...connected, project, workflows, chat: {
       api: prior?.api ?? webConversation(transport.conversations),
       preferences: prior?.preferences ?? modelPreferences(transport.chatModel),
       provider,

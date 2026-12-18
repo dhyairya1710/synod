@@ -146,7 +146,18 @@ impl WorkspaceIdentity {
 }
 
 #[cfg(unix)]
-type Lease = fs::File;
+struct Lease(fs::File);
+
+#[cfg(unix)]
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A simultaneous fork can hold another copy of the open file
+        // description until exec. Close-on-exec alone leaves a brief false
+        // Busy after the owner releases its guard. Unlock the shared
+        // description explicitly, including on partial acquisition failure.
+        let _ = self.0.unlock();
+    }
+}
 
 #[cfg(unix)]
 fn try_acquire(path: &Path) -> Result<Lease, WorkspaceLockError> {
@@ -158,7 +169,7 @@ fn try_acquire(path: &Path) -> Result<Lease, WorkspaceLockError> {
         .open(path)
         .map_err(Initialize)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Lease(file)),
         Err(fs::TryLockError::WouldBlock) => Err(Busy),
         Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
             Err(Unsupported("filesystem does not support directory locking"))

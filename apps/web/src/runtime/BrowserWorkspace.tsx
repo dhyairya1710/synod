@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Compass, PanelLeft, Search, Settings, ShieldCheck, SquarePen, X } from 'lucide-react';
+import { PanelLeft, Search, Settings, SquarePen, X } from 'lucide-react';
 import { ChatWorkspace } from '@synod/ui/chat/ChatWorkspace';
 import { ActionButton, InputField } from '@synod/ui/components/Controls';
 import { CONVERSATION_LIMITS } from '@synod/shared/conversation/validation';
@@ -8,87 +8,23 @@ import { WorkspaceShell, Wordmark } from '@synod/ui/workspace/WorkspaceShell';
 import {
   groupConversationsByRecency, isConversationFailed, isConversationStreaming,
 } from '@synod/shared/conversation/state';
+import { workflowSession } from './workflowSession';
+import type { ProjectAPI, WorkflowsAPI } from '@synod/shared/contracts/native';
+import { ProjectStudio } from './ProjectStudio';
 import { chatSession } from './chatSession';
-import { chatError, validModel } from '../adapters/webConversation';
+import { validModel } from '../adapters/webConversation';
+import { ConnectionStatus, ModelDialog } from './ModelSetup';
 import type { WebChat } from './webRuntime';
 import './BrowserWorkspace.css';
 
-function ModelDialog({ chat, selected, save, close }: {
-  chat: WebChat;
-  selected: string;
-  save(model: string): Promise<void>;
-  close(): void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [value, setValue] = useState(selected);
-  const [provider, setProvider] = useState(chat.provider);
-  const [problem, setProblem] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const dialog = ref.current!;
-    let live = true;
-    dialog.showModal();
-    queueMicrotask(() => {
-      if (live) void chat.inspect().then(info => { if (live) setProvider(info); },
-        () => { if (live) setProblem('Could not refresh provider status.'); });
-    });
-    return () => { live = false; dialog.close(); };
-  }, [chat]);
-
-  async function submit() {
-    if (saving) return;
-    if (value.trim() && !validModel(value.trim())) {
-      setProblem('Enter a named model ID, such as qwen2.5-coder:14b.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await save(value.trim());
-      close();
-    } catch (error) {
-      setProblem(chatError(error).message);
-      setSaving(false);
-    }
-  }
-  return (
-    <dialog className="synod-dialog web-model" aria-labelledby="model-heading" closedby="any"
-      ref={ref} onCancel={close} onClose={event => { if (!event.currentTarget.open) close(); }}>
-      <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <header className="dialog-heading">
-          <h2 id="model-heading">Conversation settings</h2>
-          <ActionButton type="button" className="synod-icon-button" aria-label="Close settings" onClick={close}>
-            <X size={17} />
-          </ActionButton>
-        </header>
-        <label htmlFor="browser-model">Model ID</label>
-        <InputField id="browser-model" value={value} autoComplete="off" spellCheck={false}
-          placeholder="qwen2.5-coder:14b" maxLength={120} onChange={event => setValue(event.target.value)} />
-        <p>{chat.preferences ? 'Saved on this computer across Synod launches.' : 'Used in this tab only.'} Leave blank to clear.</p>
-        <dl>
-          <div><dt>Provider</dt><dd>{!provider.valid ? 'Invalid configuration' :
-            provider.configured ? 'Configured on host' : 'Default local server'}</dd></div>
-          <div><dt>Connection</dt><dd>{{ unknown: 'Unverified', reachable: 'Server responded',
-            unreachable: 'Unreachable' }[provider.reachability]}</dd></div>
-          <div><dt>Provider response</dt><dd>{provider.streamRequested ? 'Streaming requested' : 'Single response'}</dd></div>
-        </dl>
-        <p>Run a compatible model locally on port 11434 or set <code>SYNOD_CHAT_URL</code> to a
-          chat completions endpoint. Use HTTPS or loopback HTTP.</p>
-        <p>If your provider needs a key, set <code>SYNOD_CHAT_KEY</code> on the host.
-          Restart Synod after changing the environment.</p>
-        {problem && <p role="alert" className="dialog-error">{problem}</p>}
-        <ActionButton className="synod-button synod-primary dialog-done" disabled={saving}>Save model</ActionButton>
-      </form>
-    </dialog>
-  );
-}
-
-export function BrowserWorkspace({ chat, online, children, openDemo }: {
+export function BrowserWorkspace({ chat, online, children, project, workflows }: {
+  project?: ProjectAPI;
+  workflows?: WorkflowsAPI;
   chat: WebChat;
   online: boolean;
   children?: ReactNode;
-  openDemo(): void;
 }) {
+  const [runs] = useState(() => workflows && workflowSession(workflows));
   const [session] = useState(() => chatSession(chat));
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const { active, data, model } = state;
@@ -101,12 +37,13 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
     try { localStorage.setItem('synod.web.sidebar', sidebar ? 'open' : 'closed'); } catch { /* Session only. */ }
   }, [sidebar]);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 960);
-  const workspaceDialog = useRef<HTMLDialogElement>(null);
-  const [workspace, setWorkspace] = useState('');
-  const [workspaceDraft, setWorkspaceDraft] = useState('');
-  function chooseWorkspace() {
-    setWorkspaceDraft(workspace);
-    workspaceDialog.current?.showModal();
+  const labelDialog = useRef<HTMLDialogElement>(null);
+  const [label, setLabel] = useState('');
+  const [labelDraft, setLabelDraft] = useState('');
+  function editLabel() {
+    setLabelDraft(label);
+    labelDialog.current?.showModal();
+    labelDialog.current?.querySelector('input')?.focus();
   }
   const [settings, setSettings] = useState(false);
   const [removing, setRemoving] = useState('');
@@ -115,7 +52,7 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
   const mobile = useRef<HTMLDialogElement>(null);
   const confirm = useRef<HTMLDialogElement>(null);
   const wasOnline = useRef(online);
-  const modifier = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl';
+  const openSettings = () => { mobile.current?.close(); setSettings(true); };
 
   useEffect(() => {
     if (online && !wasOnline.current) session.reconnect();
@@ -139,10 +76,8 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
     if (focusSearch) requestAnimationFrame(() => search.current?.focus());
   }
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.isComposing || event.altKey ||
-        event.shiftKey || document.querySelector('dialog[open]')) return;
-    const key = event.key.toLowerCase();
-    if (key !== 'n') return;
+    if (event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented || !event.altKey ||
+        !event.shiftKey || event.code !== 'KeyN' || document.querySelector('dialog[open]')) return;
     event.preventDefault();
     if (event.repeat) return;
     choose(null);
@@ -164,8 +99,8 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
         <ActionButton className="synod-icon-button" aria-label="Hide sidebar"
           onClick={() => narrow ? mobile.current?.close() : setSidebar(false)}><PanelLeft size={18} /></ActionButton>
       </header>
-      <ActionButton className="rail-item new-task" onClick={() => choose(null)}>
-        <SquarePen size={17} />New chat<kbd>{modifier} N</kbd>
+      <ActionButton className="rail-item new-task" aria-keyshortcuts="Alt+Shift+N" onClick={() => choose(null)}>
+        <SquarePen size={17} />New chat<kbd>Alt Shift N</kbd>
       </ActionButton>
       <label className="rail-item search-tasks">
         <Search size={17} />
@@ -196,13 +131,11 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
           </div>
         ))}
         {!groups.length && !state.historyError && <p>{state.initializing ? 'Loading history…'
-          : query ? 'No matching conversations' : 'No conversations yet'}</p>}
+          : query ? 'No matching conversations' : model ? 'Send your first message to save a chat here.'
+          : 'Connect a model, then send a message to start your history.'}</p>}
       </nav>
       <footer>
-        <ActionButton className="rail-item" onClick={() => { mobile.current?.close(); openDemo(); }}>
-          <Compass size={17} />Open demo<small>Simulated</small>
-        </ActionButton>
-        <ActionButton className="rail-item" onClick={() => { mobile.current?.close(); setSettings(true); }}>
+        <ActionButton className="rail-item" onClick={openSettings}>
           <Settings size={17} />Conversation settings
         </ActionButton>
       </footer>
@@ -210,26 +143,25 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
   );
   const thread = active ? data.threads[active] : null;
   const ready = chat.provider.valid && validModel(model);
-  const reason = !chat.provider.valid ? 'Fix SYNOD_CHAT_URL or SYNOD_CHAT_KEY on the host and restart Synod.'
-    : chat.provider.configured ? 'Enter a model ID supported by your configured provider.'
-    : 'No custom endpoint is set. Use a model served locally on port 11434 or configure SYNOD_CHAT_URL.';
+  const reason = !chat.provider.valid ? 'Sending is disabled. Fix your provider in Advanced setup.'
+    : 'Sending is disabled until you set up a chat model.';
   const streaming = isConversationStreaming(data, active);
 
   return (
     <div className="app-root browser-chat">
-      <WorkspaceShell view={view} compact={narrow || !sidebar}
+      <WorkspaceShell view={view} compact={narrow || !sidebar} browserShortcuts
         toggleRail={() => narrow ? showSidebar() : setSidebar(!sidebar)}
         navigation={<>
         {narrow ? <dialog className="rail-overlay" aria-label="Conversations" ref={mobile} closedby="any">{rail}</dialog>
           : <div className="rail-slot" data-open={sidebar} inert={!sidebar}>{rail}</div>}
         </>}
-        repo={workspace} chooseFolder={chooseWorkspace}
-        status={<><ShieldCheck size={15}/>Connected · Chat only</>}
-        search={() => showSidebar(true)} settings={() => setSettings(true)} newChat={() => choose(null)}
+        status={<ConnectionStatus model={model} open={openSettings}
+          status={chat.provider.valid ? state.modelStatus : 'configuration'} />}
+        files={project ? () => view.change('ide') : undefined}
+        search={() => showSidebar(true)} settings={openSettings} newChat={() => choose(null)}
         streaming={streaming} stop={() => void session.stop()}
         commands={[
-          { label: 'Choose workspace', run: chooseWorkspace },
-          { label: 'Open demo', detail: 'Simulated', run: openDemo },
+          { label: 'Chat label', run: editLabel },
           ...data.summaries.map(item => ({ label: item.title, detail: 'Chat', run: () => choose(item.id) })),
         ]}
         notice={<>
@@ -243,44 +175,42 @@ export function BrowserWorkspace({ chat, online, children, openDemo }: {
             <ChatWorkspace
               conversation={thread} preview={false}
               draft={state.drafts[active ?? ''] ?? ''} onDraftChange={session.draft} inputRef={input}
-              repoPath={workspace} onChooseFolder={chooseWorkspace}
+              repoPath={label} onEditLabel={editLabel}
               providerStatus={{ available: ready, model, reason }}
-              onSaveChatModel={session.saveModel} onOpenSettings={() => setSettings(true)}
+              onStartWorkflow={runs && (seed => { runs.compose(seed); view.change('ide'); })}
+              onOpenSettings={openSettings}
               isStreaming={streaming} isCreating={!active && state.creating}
               isDeleting={!!active && !!data.deletingIds[active]}
               pendingSubmission={active ? data.pendingByConversation[active] : undefined}
               conversationError={active ? data.errorsByConversation[active] : undefined}
-              onSend={text => void session.send(text, false, workspace || undefined)}
+              onSend={text => void session.send(text, false, label || undefined)}
               onRetry={() => void session.retry(false)} onRetryNewRequest={() => void session.retry(true)}
               onRegenerate={text => void session.send(text, true)} onStop={() => void session.stop()}
               onRename={session.rename}
               onDelete={async id => { setRemoving(id); confirm.current?.showModal(); }}
               onDismissError={session.dismiss}
             />}>
-        <section className="studio-start">
-          <ShieldCheck size={28} />
-          <h1>Chat-only session</h1>
-          <p>This server supports conversations. Open Synod desktop for workspace files, workflows and review.</p>
-          <div>
-            <ActionButton className="synod-button synod-primary" onClick={() => view.change('chat')}>Back to chat</ActionButton>
-            <ActionButton className="synod-button" onClick={openDemo}>Open simulated demo</ActionButton>
-          </div>
-        </section>
+        {project ? <ProjectStudio project={project} active={view.mode === 'ide'} runs={runs}
+          /> : null}
       </WorkspaceShell>
-      <dialog className="synod-dialog web-workspace" closedby="any" ref={workspaceDialog} aria-label="Workspace label">
-        <form method="dialog" onSubmit={() => setWorkspace(workspaceDraft.trim())}>
+      <dialog className="synod-dialog web-label" closedby="any" ref={labelDialog} aria-label="Chat label">
+        <form method="dialog" onSubmit={() => setLabel(labelDraft.trim())}>
           <div className="dialog-heading">
-            <h2>Workspace label</h2>
-            <ActionButton type="button" className="synod-icon-button" aria-label="Close workspace"
-              onClick={() => workspaceDialog.current?.close()}><X size={16}/></ActionButton>
+            <h2>Chat label</h2>
+            <ActionButton type="button" className="synod-icon-button" aria-label="Close label editor"
+              onClick={() => labelDialog.current?.close()}><X size={16}/></ActionButton>
           </div>
-          <p>Label new chats on this server. This leaves existing conversations unchanged and grants no file access.</p>
-          <InputField aria-label="New chat workspace" maxLength={CONVERSATION_LIMITS.maxWorkspaceChars}
-            value={workspaceDraft} onChange={event => setWorkspaceDraft(event.target.value)} placeholder="No workspace" />
+          <p>Label new chats in this tab. A label grants no project access. For Boss AI, start Synod with <code>synod ui --workspace "C:\Projects\example"</code> using your project folder.</p>
+          <InputField aria-label="Chat label" maxLength={CONVERSATION_LIMITS.maxWorkspaceChars}
+            value={labelDraft} onChange={event => setLabelDraft(event.target.value)} placeholder="Optional label" />
           <ActionButton className="synod-button synod-primary dialog-done">Save label</ActionButton>
         </form>
       </dialog>
-      {settings && <ModelDialog selected={model} chat={chat} save={session.saveModel} close={() => setSettings(false)} />}
+      {settings && <ModelDialog selected={model} chat={chat} checked={session.checked} save={session.saveModel}
+        close={saved => {
+          setSettings(false);
+          if (saved) requestAnimationFrame(() => input.current?.focus());
+        }} />}
       <dialog ref={confirm} className="synod-dialog web-delete" closedby="any" aria-labelledby="delete-heading">
         <form method="dialog">
           <div className="dialog-heading"><div>

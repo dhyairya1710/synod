@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Synod" Manufacturer="Synod" Language="1033"
+           Version="$(var.Version)" UpgradeCode="5696F94C-D8E8-428C-9002-BE7A0B068F83">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             InstallPrivileges="limited" Platform="x64" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Synod is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="SynodHome" Name="synod">
+          <Directory Id="SynodDir" Name="bin">
+            <Component Id="Native" Guid="A76834F3-5D46-4E4F-8EA2-DF091C8B98F4" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\Synod" Name="InstallDir"
+                             Type="string" Value="[SynodDir]" KeyPath="yes" />
+              <File Id="SynodExe" Source="synod.exe" />
+              <File Id="Apache" Source="LICENSE-APACHE" />
+              <File Id="MIT" Source="LICENSE-MIT" />
+              <File Id="Notices" Source="THIRD_PARTY_NOTICES.txt" />
+              <!-- Precede any npm shim while preserving unrelated user PATH entries. -->
+              <Environment Id="SynodPath" Name="Path" Action="set" Part="first"
+                           Value="[SynodDir]" System="no" Permanent="no" />
+              <RemoveFolder Id="SynodDir" On="uninstall" />
+              <!-- RemoveFolder only removes empty folders. Preserve chat and preferences. -->
+              <RemoveFolder Id="SynodHome" Directory="SynodHome" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Synod" Level="1">
+      <ComponentRef Id="Native" />
+    </Feature>
+  </Product>
+</Wix>

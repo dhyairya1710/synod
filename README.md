@@ -1,116 +1,74 @@
-# SYNOD
+# Synod
 
-SYNOD is a local-first AI conversation and multi-agent workflow platform built around a **Rust-powered local web application** (`synod ui`) with SQLite persistence, strict loopback security, and a Matte Obsidian Chat/IDE interface.
+Synod is a local-first Windows workspace for **Boss AI**. Give Boss a task, choose the models for your project, and review the proposed change before applying it. The app opens in your browser and keeps conversation history on your computer.
 
-> **Current Status:** Standalone authenticated browser chat (`synod ui` + `apps/web`) is implemented and verified end-to-end. Multi-agent workflows, live workspace Review Centre, and integrated terminal tabs currently remain in the **legacy Electron desktop shell** (`apps/electron`) and the Rust CLI (`synod-cli`) while migrating to `synod-web`. See the [Architecture & Capability Audit](docs/architecture/SYNOD_ARCHITECTURE_AUDIT.md).
+## Download and run on Windows x64
 
-## Architecture
+Open [GitHub Releases](https://github.com/dhyairya1710/synod/releases) and choose a **Boss AI** preview that lists the Windows assets below. If the Boss preview is still pending, use the [Windows CI build for `ad886f4`](https://github.com/dhyairya1710/synod/actions/runs/49968073818) and download **synod-v0.1.0-windows-x64** under **Artifacts** while signed in to GitHub. Extract the artifact to get the MSI, portable ZIP, and checksums.
 
-```mermaid
-flowchart LR
-  Browser["Browser (apps/web)"] -- "Bootstrap + Bearer + SSE (/api/v1/*)" --> WebSrv["synod-web (127.0.0.1)"]
-  WebSrv --> Conv["synod-conversation (SQLite)"]
-  Conv --> Provider["OpenAI-compatible LLM Endpoint"]
+**Install once, then type `synod`.** Download `synod-v0.1.0-windows-x64.msi` and `MSI_SHA256SUMS.txt`. Run the command below from the download folder and confirm the hashes match. Run the MSI, close PowerShell, then open a fresh PowerShell window and type `synod` from any folder.
 
-  UI["packages/ui + packages/shared"] --> Browser
-  UI --> Electron["Legacy Electron (apps/electron)"]
-  Demo["packages/demo (Orbit Walkthrough)"] -. "Explicit demo only" .-> Browser
-
-  Electron -- "IPC + CLI" --> CLI["synod-cli -> synod-runtime -> synod-core"]
+```powershell
+Get-FileHash .\synod-v0.1.0-windows-x64.msi -Algorithm SHA256
+Get-Content .\MSI_SHA256SUMS.txt
 ```
 
-- **Primary Web UI ([`apps/web`](apps/web)):** Pure browser React application communicating with `synod-web` over single-use bootstrap exchange + memory-only bearer authentication (`Host`/`Origin`/CSP locked). Contains zero Electron or Node.js dependencies.
-- **Native Rust Engine ([`engine/`](engine/Cargo.toml)):**
-  - `synod-web`: Loopback HTTP/1 server, auth tickets, SSE streaming, embedded browser UI (`embed-ui`).
-  - `synod-conversation`: SQLite-backed conversation store (`conversations.sqlite3`), duplicate-safe request IDs, checkpoints, OpenAI-compatible SSE client.
-  - `synod-core` & `synod-runtime`: Workflow DAG state machine, parallel execution, Job Object / Unix process-group supervision, workspace locking, Git snapshots & rollback.
-  - `synod-cli`: CLI runner (`init`, `runs`, `status`, `run`, `approve`, `fix`, `steer`, `rollback`, `recover`, `ui`).
-- **Shared Frontend ([`packages/ui`](packages/ui), [`packages/shared`](packages/shared)):** Runtime-agnostic workspace shell (Chat & IDE modes, Command Palette, Markdown/code viewer, Review Centre split diffs), contracts, and pure workflow/conversation reducers.
-- **Isolated Demo ([`packages/demo`](packages/demo)):** In-memory Orbit 6-file Review Centre walkthrough and simulated preview adapters, never activated silently in production.
-- **Legacy Electron ([`apps/electron`](apps/electron)):** Temporary desktop wrapper for Boss file-editing sessions, `synod-cli` workflow UI, `node-pty` terminals, and `safeStorage` defaults.
+**Portable option.** Download `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt`. Compare the ZIP’s SHA-256 with the checksum, extract all files, open PowerShell in the extracted folder, and run `.\synod.exe`.
 
-## Repository Structure
+Both downloads include the native app and browser UI. They require no Git, Node.js, Rust, or Electron. GitHub’s **Code → Download ZIP** contains the source tree. Keep PowerShell open while using Synod and press **Ctrl+C** to stop it.
 
-```text
-synod/
-├── apps/
-│   ├── web/                # Primary browser application (HTML, runtime, HTTP/SSE adapters)
-│   └── electron/           # Legacy desktop application (main, preload, adapters, renderer)
-├── packages/
-│   ├── ui/                 # Shared React UI (chat, review, workspace, components, styles, assets)
-│   ├── shared/             # Shared types, runtime contracts, conversation & workflow logic, utils
-│   └── demo/               # Isolated in-memory demo fixtures & Orbit walkthrough
-├── engine/
-│   ├── Cargo.toml          # Rust workspace
-│   └── crates/             # synod-cli, synod-core, synod-runtime, synod-web, synod-conversation
-├── docs/                   # Architecture, contracts, migration, development, release, UI screenshots
-├── tests/                  # Fixtures, architectural boundary tests, E2E smoke tests
-├── scripts/                # Embedded build & verification runners
-└── boss/                   # Boss system prompt, plugin policy, AGENTS boundary template
+## Connect a model
+
+1. Start a trusted local model server such as Ollama with a chat model installed. Synod ships without model weights.
+2. In Synod, open **Set up model**, select an available model or enter its exact ID, then choose **Test connection** and **Save model**. The connection check reads provider metadata. Send a chat message to verify generation.
+3. For a custom chat provider, see **Advanced setup** and the [Windows guide](docs/release/windows-user-guide.md). Boss AI uses the local OpenAI-compatible server at `http://127.0.0.1:11434/v1/models` for role selection in this preview.
+
+## Run your first Boss AI task
+
+Start Synod with an existing folder you want to authorize. Replace the example with your project path. If Synod is already running, stop it with **Ctrl+C** first.
+
+```powershell
+synod ui --workspace "C:\Projects\example"
 ```
 
-## Quick Start
+For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` from the extracted folder.
 
-### Prerequisites
-- **Node.js 24+** and **npm**
-- **Rust stable** + `clippy` + C linker (`gcc`/`clang` on Linux, Xcode CLT on macOS, MSVC or `stable-gnu` + `zig` on Windows)
+1. Open **Boss AI** or **IDE**. Choose a **Boss** and an **Implementer**, then **Save roles**. You can use the same model for both roles. Synod saves your choices for that project.
+2. Select one existing UTF-8 file up to 32 KiB. Describe the change. Use **Include AGENTS.md** if you want to share the project instructions shown in the preview. Choose **Ask Boss AI** to generate a plan.
+3. Read the plan and select **Start Implementer**. Open **Review Centre** to inspect the diff. Reject to leave the file alone or select **Approve and apply** to save the reviewed change. External edits block stale approvals.
+4. Use **Verify changes** to check saved bytes, SHA-256, and JSON syntax for `.json` files. Run any project tests separately.
 
-### Run the Native Rust Web App (`synod ui`)
+**Project rules.** Select an existing `AGENTS.md` and choose **Propose rule**. Boss proposes a single addition that you can inspect in Review Centre before applying it. Project instructions cannot grant file permissions.
 
-```sh
-npm ci --ignore-scripts
-npm run build:embedded -- --release
-./engine/target/release/synod ui      # Windows: .\engine\target\release\synod.exe ui
+**Specialists and LLM Council.** Under **Manage agents**, add up to eight specialists with individual models and instructions. You can import a trusted UTF-8 `SKILL.md` as text. To enable peer review, enable at least two specialists and assign **LLM Council** to one or more. The Council compares the first answers before Boss writes its plan. Its advice is separate from post-edit verification. Skills are stored locally in plaintext (16 KiB per agent, 32 KiB total).
+
+## Preview limits
+
+The Windows browser preview supports one request and one file per task. Boss, Implementer, and specialists make model requests through the configured local server. Installed Codex, Claude Code, Antigravity, and Freebuff CLIs are outside this build. Check whether your local server forwards requests to a hosted provider before sharing project data. Original and proposed revisions are stored locally in plaintext. Writes can be interrupted, so keep backups of important files.
+
+[Windows setup and troubleshooting](docs/release/windows-user-guide.md) · [Release notes](RELEASE_NOTES.md) · [Build and verification](docs/release/building-and-packaging.md)
+
+## Build from source
+
+Use Node.js 24, npm and stable Rust with Clippy. On Windows install the MSVC Desktop development with C++ build tools and Windows SDK. A source build also needs Git.
+
+```powershell
+git clone https://github.com/dhyairya1710/synod.git
+cd synod
+git switch release/v0.1.0-boss
+npm.cmd ci --ignore-scripts
+npm.cmd run verify
+npm.cmd run build:embedded -- --release
+.\engine\target\release\synod.exe
 ```
 
-Configure a local or remote OpenAI-compatible provider in the host environment before running `synod ui`:
+These commands build the checked-out revision. For a published preview, check out its release tag before installing dependencies. The [release build guide](docs/release/building-and-packaging.md) covers checksums, browser testing and packaging.
 
-```sh
-# Defaults to http://127.0.0.1:11434/v1/chat/completions (Ollama)
-export SYNOD_CHAT_URL="https://api.example.com/v1/chat/completions"
-export SYNOD_CHAT_KEY="your-secret-key"
-```
+## Source guide
 
-### Development Modes
+- [Browser app](apps/web) and [shared components](packages/ui) use [typed adapters](packages/shared) to communicate with the [Rust loopback server](engine/crates/synod-web).
+- The [conversation service](engine/crates/synod-conversation) handles streaming, local SQLite history and provider requests. The [CLI](engine/crates/synod-cli) also exposes the [runtime](engine/crates/synod-runtime) and [core](engine/crates/synod-core).
+- [API contracts](docs/contracts) describe capabilities and authentication. Earlier architecture audits are historical.
+- [Electron](apps/electron) and [development fixtures](packages/demo) remain in the source tree. The Windows preview uses the embedded browser build.
 
-| Command | Purpose |
-| --- | --- |
-| `npm run dev:web` | Vite dev server for `apps/web` (no Rust backend; displays unavailable view with **Open demo**). |
-| `npm run dev:demo` | Direct simulated browser preview with the guided 6-file **Orbit** walkthrough. |
-| `npm run build:web` | Build pure browser bundle into `dist/` (used by `synod-web --features embed-ui`). |
-| `npm run build:embedded` | Build `dist/` + debug `synod` binary with embedded web UI. |
-| `npm run dev:electron` | Run legacy Electron desktop app in dev mode (requires `npm ci` without `--ignore-scripts`). |
-| `npm run build:electron` | Build legacy Electron into `dist-electron/`. Double-click `Start Synod.cmd` on Windows. |
-| `npm run verify` | Run TypeScript check, `oxlint`, Vitest, Web & Electron builds, Cargo tests & Clippy. |
-
-## Web vs. Legacy Electron Capabilities
-
-| Capability | Native Web (`synod ui`) | Legacy Electron (`apps/electron`) | Rust CLI (`synod`) |
-| --- | --- | --- | --- |
-| Multi-turn OpenAI-compatible streaming chat | Yes (SQLite) | Yes (JSON files) | No |
-| Persistent named chat model preference | Yes (`web-v1/chat-model`) | Yes (`synod-config.json`) | `--model` flag |
-| Multi-agent Boss interview & `AGENTS.md` lock | No (`workflows: false`) | Yes | No (DAG JSON / built-in) |
-| Parallel DAG workflow execution & supervision | No | Yes (via `synod` subprocess) | Yes |
-| Live Review Centre diffs, apply & restore | No (`fileModification: false`) | Yes (`BossHost` / CLI diffs) | CLI `rollback` / `recover` |
-| Integrated terminal (`node-pty`) | No (`terminal: false`) | Yes | Host shell |
-
-## Security & Known Limitations
-
-- **Loopback-only auth boundary:** `synod ui` binds only to `127.0.0.1`, exchanges a single-use 256-bit `#bootstrap=` ticket for an in-memory 256-bit bearer token, and enforces literal `Host`, exact `Origin`, `Cache-Control: no-store`, and strict CSP headers.
-- **Session refresh limitation:** Reloading a browser tab discards the in-memory bearer token and requires restarting `synod ui` for a fresh launch link.
-- **No browser workspace permissions yet:** `apps/web` cannot inspect, read, or edit repository files; `/api/v1/conversations` treats workspace strings strictly as labels.
-- **Migration gaps:** See [`docs/contracts/boss-migration-gaps.md`](docs/contracts/boss-migration-gaps.md) (`P0-01` through `P0-08`) and [`docs/migration/electron-to-web.md`](docs/migration/electron-to-web.md).
-
-## Documentation
-
-- [Architecture Overview](docs/architecture/overview.md)
-- [Web Runtime Architecture](docs/architecture/web-runtime.md)
-- [Legacy Electron Architecture](docs/architecture/electron-legacy.md)
-- [Shared Frontend (`packages/`)](docs/architecture/shared-frontend.md)
-- [Architecture & Capability Audit](docs/architecture/SYNOD_ARCHITECTURE_AUDIT.md)
-- [Electron-to-Web Migration](docs/migration/electron-to-web.md)
-- [Getting Started](docs/development/getting-started.md)
-- [Building & Packaging](docs/release/building-and-packaging.md)
-- [Interactive Demo Guide](docs/demo-preview.md) & [Contracts](docs/contracts/web-runtime-v1.md)
-
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

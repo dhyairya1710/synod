@@ -1,6 +1,6 @@
 # Frontend runtime v1
 
-Phase 04D connects the shared conversation workspace to the authenticated Rust browser transport. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. Browser workflow execution and recovery of in-flight work remain open under [P0-07](boss-migration-gaps.md).
+Phase 04D connects the shared conversation workspace to the authenticated Rust browser transport. The [Boss contract](boss-v1.md), CLI, engine events, IPC validation and host persistence still define desktop behaviour. ASTRA-013 adds [single-file native workflows](workflow-http-v1.md). Full Boss parity remains open under [P0-07](boss-migration-gaps.md).
 
 ## Launch policy
 
@@ -23,7 +23,7 @@ Only Vite mode `demo` or a click on **Open demo** from the standalone page or au
 
 ## Interface and capabilities
 
-`apps/web/src/runtime/connection.ts` defines the `Connection` union and `packages/shared/contracts/runtime.ts` defines `Runtime`. Only Electron and explicit demo mounts supply the full services to `useRuntime()`. The `web` branch owns a separate [session](../../apps/web/src/runtime/webRuntime.ts). Its [status view](../../apps/web/src/runtime/WebStatus.tsx) displays connectivity and recovery instructions. When the authenticated server supports conversation streaming and exposes all seven helper methods, [BrowserWorkspace](../../apps/web/src/runtime/BrowserWorkspace.tsx) mounts the shared ChatWorkspace, Markdown renderer and conversation history. The browser supplies no Boss, file, project, shell, workflow or window services. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
+`apps/web/src/runtime/connection.ts` defines the `Connection` union and `packages/shared/contracts/runtime.ts` defines `Runtime`. Only Electron and explicit demo mounts supply the full services to `useRuntime()`. The `web` branch owns a separate [session](../../apps/web/src/runtime/webRuntime.ts). Its [status view](../../apps/web/src/runtime/WebStatus.tsx) displays connectivity and recovery instructions. When the authenticated server supports conversation streaming and exposes all seven helper methods, [BrowserWorkspace](../../apps/web/src/runtime/BrowserWorkspace.tsx) mounts the shared ChatWorkspace, Markdown renderer and conversation history. With an authorized root, the web session additionally supplies validated [project](../../apps/web/src/adapters/webProject.ts) and [workflow](../../apps/web/src/adapters/webWorkflows.ts) adapters. They share the existing IDE shell and Review Centre. The browser has no Boss, shell, folder picker or window service. The presence of the bootstrap script alone selects refresh guidance and grants no authority.
 
 | Member | Electron | Demo |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Install with `npm ci`. Use a disposable checkout for `npm run build` if the gene
 5. Run `npm run dev` or launch the built Electron app with a local CLI available. Use a saved manual CLI run to check history, Flow and Graph. Change a default folder, save and reload. Verify the saved path. Open the terminal, wait for the shell prompt and close it.
 6. Select manual Boss routes in the disposable workspace. Answer the interview, review the brief, confirm the scratch AGENTS file, approve the plan and submit controlled plan, build and verification replies. Accept the result. Do not select a paid provider.
 7. Run `npx --no-install vitest run apps/web/src/runtime apps/electron/adapters` for selection, delegation, metadata validation, cleanup, recovery and isolation checks. Run `npx --no-install vitest run apps/electron/main/bossConformance.test.ts` for the existing Boss contract.
-8. Follow the [embedded build procedure](web-runtime-v1.md#development-and-release-builds). Open a fresh launch link. Verify that the fragment disappears and the session connects. Reuse the link in a second tab, then refresh that tab. Expect authorization failure followed by fresh-link guidance. Take the first tab offline, wait for connection loss, restore the network and use **Retry connection**. The browser should issue only metadata reads during retry. Stop the server and check that a fresh launch connects.
+8. Follow the [embedded build procedure](web-runtime-v1.md#development-and-release-builds). Open a fresh launch link. Verify that the fragment disappears and the session connects. Reuse the link in a second tab, then refresh that tab. Expect authorization failure followed by fresh-link guidance. Take the first tab offline, wait for connection loss, restore the network and use **Retry connection**. Connection recovery may refresh metadata, chat, workspace and workflow state. It must never replay a mutation. Stop the server and check that a fresh launch connects.
 
 ## Browser session lifecycle
 
@@ -85,7 +85,7 @@ The first subscriber schedules initialization in a microtask. React StrictMode c
 
 Each check has a 20-second deadline. A lost connection stops polling. **Retry connection** repeats discovery on the same helper, with no new exchange. Authentication errors, failed bootstrap, malformed replies and unsupported versions require a fresh launch or a compatible installation. Errors use fixed text. The adapter stores no credentials, raw errors or unrecognized server fields. See [reauthorization](web-runtime-v1.md#future-reauthorization) for refresh limitations.
 
-Future execution needs authoritative run status, replay or reconciliation and operation-specific permissions. A lost connection cannot establish that a remote task stopped. Reconnection must never duplicate a submission.
+[Workflow sessions](../../apps/web/src/runtime/workflowSession.ts) reconcile subscriptions by reading history and run status. A disconnected observer never restarts a workflow. The chat action transfers a draft to the IDE. Only the IDE start action submits the selected file and task. A reviewed marker is distinct from permission to apply.
 
 ## Browser conversations
 

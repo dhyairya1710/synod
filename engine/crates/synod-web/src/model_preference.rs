@@ -1,7 +1,7 @@
 //! A single non-secret preference shared across ephemeral loopback ports.
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
+    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -15,7 +15,7 @@ pub(crate) struct Preference {
     model: String,
 }
 
-fn valid(model: &str) -> bool {
+pub(crate) fn valid(model: &str) -> bool {
     model.is_empty()
         || (model.len() <= 120
             && (model.as_bytes()[0].is_ascii_alphanumeric() || model.starts_with('_'))
@@ -35,26 +35,13 @@ fn valid(model: &str) -> bool {
 }
 
 pub(crate) fn access(update: Option<Preference>) -> Result<Preference> {
-    #[cfg(windows)]
-    let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = env::home_dir().map(|p| p.join("Library/Application Support"));
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::home_dir().map(|p| p.join(".local/share")));
+    store(&directory()?, update)
+}
 
-    let dir = base.ok_or(Error::Storage)?.join("synod").join("web-v1");
-    if !dir.is_absolute()
-        || dir.starts_with(env::current_dir().map_err(|_| Error::Storage)?)
-        || dir
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return Err(Error::Storage);
-    }
-    store(&dir, update)
+pub(crate) fn directory() -> Result<PathBuf> {
+    Ok(synod_conversation::profile_root()
+        .ok_or(Error::Storage)?
+        .join("web-v1"))
 }
 
 fn store(dir: &Path, update: Option<Preference>) -> Result<Preference> {

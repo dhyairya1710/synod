@@ -456,6 +456,35 @@ async fn authenticated_stream_stops_after_first_delta_and_matches_storage() {
 }
 
 #[tokio::test]
+async fn model_check_requires_login_origin_and_bounded_model_only() {
+    use synod_conversation::{Provider, Service};
+    let chat = Service::new(None, Provider::new(Some("invalid"), None, true));
+    let live = Live::started(Server::with_chat(0, chat).await.unwrap());
+    let auth = live.login().await;
+    let route = "POST /api/v1/preferences/chat-model/check";
+    let origin = format!("Origin: http://{}\r\n", live.authority);
+    assert_eq!(live.request(route, &live.authority, &origin).await.0, 401);
+    assert_eq!(live.request(route, &live.authority, &auth).await.0, 403);
+    for (body, status) in [
+        (r#"{"model":"x","url":"invalid"}"#.to_owned(), 400),
+        (r#"{"model":"bad id"}"#.into(), 400),
+        ("x".repeat(257), 413),
+        (r#"{"model":"x"}"#.into(), 200),
+    ] {
+        let data = format!(
+            "{origin}{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len() + 2
+        );
+        let (code, _, response) = live.request(route, &live.authority, &data).await;
+        assert_eq!(code, status);
+        if code == 200 {
+            assert!(response.contains("configuration"));
+        }
+    }
+    live.finish().await;
+}
+
+#[tokio::test]
 async fn model_preference_requires_auth_and_exact_origin_and_rejects_unknown_fields() {
     let live = Live::start(0).await;
     let auth = live.login().await;
@@ -594,3 +623,82 @@ async fn authenticated_chat_enforces_origin_framing_and_crud() {
     assert_eq!(live.get(root, &auth).await.2, "[]");
     live.finish().await;
 }
+
+impl Live {
+    async fn post(&self, path: &str, auth: &str, body: &str) -> (u16, String, String) {
+        let headers = format!(
+            "{auth}Origin: http://{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.authority,
+            body.len() + 2
+        );
+        self.request(&format!("POST {path}"), &self.authority, &headers)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn only_the_explicit_project_is_readable() {
+    let route = "/api/v1/workspace/read";
+    let live = Live::start(0).await;
+    let auth = live.login().await;
+    assert_eq!(
+        live.post(route, &auth, r#"{"path":"main.rs"}"#).await.0,
+        409
+    );
+    live.finish().await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("main.rs"), "fn main() {}\n").unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    let server = Server::configured(
+        0,
+        synod_conversation::Service::from_env(),
+        Some(project.path()),
+        Some(data_dir.path()),
+    )
+    .await
+    .unwrap();
+    let live = Live::started(server);
+    let auth = live.login().await;
+    assert_eq!(live.get("/api/v1/workspace", "").await.0, 401);
+    assert_eq!(live.post(route, "", "{}").await.0, 401);
+    assert_eq!(
+        live.request(&format!("POST {route}"), &live.authority, &auth)
+            .await
+            .0,
+        403
+    );
+    let info = live.get("/api/v1/workspace", &auth).await;
+    assert_eq!(info.0, 200);
+    assert!(
+        !info
+            .2
+            .contains(&*project.path().parent().unwrap().to_string_lossy())
+    );
+    assert!(
+        live.get("/api/v1/capabilities", &auth)
+            .await
+            .2
+            .contains(r#""workspaceInspection":true"#)
+    );
+    assert!(
+        live.post("/api/v1/workspace/list", &auth, r#"{"path":""}"#)
+            .await
+            .2
+            .contains("main.rs")
+    );
+    let data = live.post(route, &auth, r#"{"path":"main.rs"}"#).await;
+    assert_eq!(data.0, 200);
+    let value: Value = serde_json::from_str(&data.2).unwrap();
+    assert_eq!(value["text"], "fn main() {}\n");
+    assert_eq!(value["revision"].as_str().unwrap().len(), 64);
+    for path in [
+        r#"{"path":"../main.rs"}"#,
+        r#"{"path":"main.rs","root":"C:"}"#,
+    ] {
+        assert_eq!(live.post(route, &auth, path).await.0, 400);
+    }
+    assert_eq!(live.post(route, &auth, &"x".repeat(8200)).await.0, 413);
+    live.finish().await;
+}
+
+mod workflows;

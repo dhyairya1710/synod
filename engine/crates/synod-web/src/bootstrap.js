@@ -17,7 +17,7 @@
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
     if (!response.ok) {
-      if (path.startsWith('conversations') || path === 'preferences/chat-model') {
+      if (path.startsWith('conversations') || path.startsWith('workspace') || path.startsWith('workflows') || path.startsWith('preferences/chat-model')) {
         const reason = await response.json().catch(() => null);
         const code = reason?.error?.code;
         throw failure(typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? code : 'request_failed');
@@ -25,7 +25,7 @@
       throw failure(offline);
     }
     if (response.status === 204) return;
-    if (listener) return consume(response, listener);
+    if (listener) return consume(response, listener, path.startsWith('workflows/'));
     return response.json().catch(error => {
       throw failure(error instanceof SyntaxError ? 'malformed' : offline);
     });
@@ -33,7 +33,7 @@
 
   // The server emits one JSON data line per SSE event. Only a persisted
   // assistant message is authoritative. EOF alone cannot confirm success.
-  async function consume(response, listener) {
+  async function consume(response, listener, workflow) {
     if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream'))
       throw failure('malformed');
     const reader = response.body.pipeThrough(new TextDecoderStream('utf-8', { fatal: true })).getReader();
@@ -49,6 +49,7 @@
           buffer = buffer.slice(end + 1);
           if (!line.startsWith('data:')) continue;
           const event = JSON.parse(line.slice(5));
+          if (workflow && event.status !== 'running') terminal = event;
           if (event.type === 'message' && event.message.role === 'assistant' &&
               ['complete', 'stopped', 'error'].includes(event.message.status)) terminal = event.message;
           if (event.type === 'error') error = event.code;
@@ -74,11 +75,31 @@
     if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw failure('malformed');
     return (path, method, body, listener) => request(path, method, 'Bearer ' + token, body, listener);
   });
-  const thread = id => {
+  const checkedId = id => {
     if (typeof id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))
       throw failure('invalid_input');
-    return 'conversations/' + id;
+    return id;
   };
+  const thread = id => 'conversations/' + checkedId(id);
+  const run = id => 'workflows/' + checkedId(id);
+  const workflows = Object.freeze({
+    roles: async () => (await ready)('workflows/roles', 'GET'),
+    saveRoles: async team => (await ready)('workflows/roles', 'POST', team),
+    delegate: async (id, plan) => (await ready)(run(id) + '/delegate', 'POST', { plan }),
+    list: async () => (await ready)('workflows', 'GET'),
+    create: async input => (await ready)('workflows', 'POST', input),
+    get: async id => (await ready)(run(id), 'GET'),
+    proposal: async id => (await ready)(run(id) + '/proposal', 'GET'),
+    start: async id => (await ready)(run(id) + '/start', 'POST'),
+    cancel: async id => (await ready)(run(id) + '/cancel', 'POST'),
+    approve: async (id, revision, digest) => (await ready)(run(id) + '/approve', 'POST', { revision, digest }),
+    reject: async (id, revision, digest) => (await ready)(run(id) + '/reject', 'POST', { revision, digest }),
+    verify: async id => (await ready)(run(id) + '/verify', 'POST'),
+    events: async (id, listener) => {
+      if (typeof listener !== 'function') throw failure('invalid_input');
+      await (await ready)(run(id) + '/events', 'GET', undefined, listener);
+    },
+  });
   const conversations = Object.freeze({
     list: async () => (await ready)('conversations', 'GET'),
     create: async workspace => (await ready)('conversations', 'POST', { workspace }),
@@ -97,10 +118,16 @@
   };
   const chatModel = Object.freeze({
     get: async () => (await ready)('preferences/chat-model', 'GET'),
+    check: async model => (await ready)('preferences/chat-model/check', 'POST', { model }),
     set: async model => (await ready)('preferences/chat-model', 'PUT', { model }),
   });
+  const workspace = Object.freeze({
+    info: async () => (await ready)('workspace', 'GET'),
+    list: async path => (await ready)('workspace/list', 'POST', { path }),
+    read: async path => (await ready)('workspace/read', 'POST', { path }),
+  });
   Object.defineProperty(window, 'synodWeb', {
-    value: Object.freeze({ read, conversations, chatModel }),
+    value: Object.freeze({ read, conversations, chatModel, workspace, workflows }),
   });
   const status = text => {
     const show = () => {

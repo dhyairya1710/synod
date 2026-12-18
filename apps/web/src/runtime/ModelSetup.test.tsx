@@ -1,0 +1,48 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { ConnectionStatus, ModelDialog } from './ModelSetup';
+import { modelFeedback } from '../adapters/webConversation';
+import type { WebChat } from './webRuntime';
+
+describe('browser setup', () => {
+  it('separates Synod from provider reachability, metadata and completed generation', () => {
+    const status = (model: string, state?: Parameters<typeof ConnectionStatus>[0]['status']) =>
+      renderToStaticMarkup(<ConnectionStatus model={model} status={state} open={vi.fn()} />);
+    expect(status('')).toContain('Synod server · Connected');
+    expect(status('')).toContain('Chat model · Not set');
+    expect(status('model')).toContain('Chat model · Not checked');
+    expect(status('model', 'reachable')).toContain('Provider reachable');
+    expect(status('model', 'missing')).toContain('Model not listed');
+    expect(status('model', 'available')).toContain('Model found');
+    expect(status('model', 'responded')).toContain('Reply received');
+    expect(status('model', 'unreachable')).toContain('Chat model · Unreachable');
+  });
+
+  it('reports only the evidence obtained without generation', () => {
+    expect(modelFeedback({ status: 'reachable', models: [] }, 'model')).toMatch(/did not confirm/i);
+    expect(modelFeedback({ status: 'available', models: ['model'] }, 'model')).toMatch(/lists this model/i);
+    expect(modelFeedback({ status: 'missing', models: [] }, 'model')).toMatch(/does not list/i);
+  });
+
+  it('keeps manual entry and advanced settings separate without requesting credentials', () => {
+    const provider = { configured: false, valid: true, streamRequested: true, reachability: 'unknown' } as const;
+    const check = vi.fn();
+    const chat: WebChat = {
+      provider, inspect: async () => provider,
+      preferences: { load: vi.fn(), save: vi.fn(), check },
+      api: { get: vi.fn(), list: vi.fn(), create: vi.fn(), subscribe: vi.fn(), remove: vi.fn(),
+        rename: vi.fn(), stop: vi.fn(), send: vi.fn() },
+    };
+    const html = renderToStaticMarkup(<ModelDialog selected="" chat={chat} checked={vi.fn()}
+      save={vi.fn()} close={vi.fn()} />);
+    const [main, advanced] = html.split('<details>');
+    expect(main).toContain('Model ID');
+    expect(main).toContain('Test connection');
+    expect(main).not.toMatch(/SYNOD_CHAT|11434|demo|sample project|password/i);
+    expect(advanced).toContain('Advanced setup');
+    expect(advanced).toContain('SYNOD_CHAT_URL');
+    expect(advanced).toContain('SYNOD_CHAT_KEY');
+    expect(check).not.toHaveBeenCalled();
+    expect(chat.api.send).not.toHaveBeenCalled();
+  });
+});

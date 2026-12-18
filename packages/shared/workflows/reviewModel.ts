@@ -1,6 +1,14 @@
 import type { Session, Stage } from './boss';
 import { reviewDiff, type ReviewDiffResult } from './reviewDiff';
 
+/** The Review Centre needs file revisions and evidence, independent of how a task was planned. */
+export type ReviewSource = Pick<Session,
+  'id' | 'version' | 'stage' | 'summary' | 'originals' | 'proposal' | 'report' |
+  'changed' | 'checks' | 'recovery' | 'evidence'> & {
+  reviewNotice?: string;
+  brief: Pick<Session['brief'], 'reads' | 'writes' | 'acceptance'>;
+};
+
 export type ReviewFileStatus = 'new' | 'modified' | 'unknown_base';
 
 export type ReviewFileStats =
@@ -99,7 +107,7 @@ export function getCachedReviewDiff(
   return result;
 }
 
-export function buildReviewFiles(session: Session): ReviewFileEntry[] {
+export function buildReviewFiles(session: ReviewSource): ReviewFileEntry[] {
   const entries = Object.entries(session.proposal);
   let totalBudget = 0;
   return entries.map(([path, rawAfter]) => {
@@ -312,7 +320,7 @@ const STAGE_TONES: Record<Stage, ReviewStageInfo['tone']> = {
   CANCELLED: 'neutral',
 };
 
-export function getReviewStageInfo(session: Session, fileCount: number): ReviewStageInfo {
+export function getReviewStageInfo(session: ReviewSource, fileCount: number): ReviewStageInfo {
   const isReviewing = session.stage === 'REVIEW' || session.stage === 'RECOVERY';
   const isRecovery = session.stage === 'RECOVERY';
   const isAnswerOnly = isReviewing && fileCount === 0;
@@ -323,8 +331,8 @@ export function getReviewStageInfo(session: Session, fileCount: number): ReviewS
       : 'current';
 
   return {
-    label: isAnswerOnly ? 'Answer review' : STAGE_LABELS[session.stage],
-    tone: STAGE_TONES[session.stage],
+    label: session.reviewNotice ?? (isAnswerOnly ? 'Answer review' : STAGE_LABELS[session.stage]),
+    tone: session.reviewNotice ? 'warning' : STAGE_TONES[session.stage],
     isReviewing,
     isRecovery,
     isAnswerOnly,

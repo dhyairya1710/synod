@@ -37,6 +37,21 @@ function renderWorkspace(overrides: Partial<Parameters<typeof ChatWorkspace>[0]>
 }
 
 describe('ChatWorkspace', () => {
+  it('leads with the setup action when settings own model selection and leaves drafts editable', () => {
+    const html = renderWorkspace({
+      providerStatus: { available: false, model: '', reason: 'Sending is disabled until you set up a chat model.' },
+      onSaveChatModel: undefined, onChooseFolder: undefined, onEditLabel: vi.fn(),
+      onStartWorkflow: undefined, draft: 'Keep my draft',
+    });
+    expect(html).toContain('<h1>Connect a chat model</h1>');
+    expect(html).toContain('Set up model');
+    expect(html).toContain('Keep my draft');
+    expect(html).toContain('Sending is disabled');
+    expect(html).toMatch(/aria-label="Send message" disabled/);
+    expect(html).toContain('Chat label');
+    expect(html).not.toMatch(/workspace|folder|SYNOD_CHAT|Demo|sample project|Start workflow|What are we building/i);
+  });
+
   it('renders natural empty state without keyboard hints inside placeholder or workflow interview', () => {
     const html = renderWorkspace();
 

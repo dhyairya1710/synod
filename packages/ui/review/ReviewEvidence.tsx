@@ -1,8 +1,8 @@
-import type { Session } from '@synod/shared/workflows/boss';
+import type { ReviewSource } from '@synod/shared/workflows/reviewModel';
 import type { ReviewStageInfo } from '@synod/shared/workflows/reviewModel';
 
 type Props = {
-  session: Session;
+  session: ReviewSource;
   stageInfo: ReviewStageInfo;
 };
 
