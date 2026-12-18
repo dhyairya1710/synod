@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-250 -250 500 500" fill="none">
+  <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r=".8" fill="#666469" opacity=".55"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset="0" stop-color="#000"/>
+      <stop offset=".55" stop-color="#fff"/>
+      <stop offset=".8" stop-color="#fff"/>
+      <stop offset="1" stop-color="#000"/>
+    </radialGradient>
+    <mask id="field"><circle r="250" fill="url(#fade)"/></mask>
+    <linearGradient id="sweep" gradientUnits="userSpaceOnUse" x1="-92" y1="-182" x2="86" y2="184">
+      <stop stop-color="#FEDBC5"/>
+      <stop offset=".25" stop-color="#F28B64"/>
+      <stop offset=".61" stop-color="#B74A31"/>
+      <stop offset="1" stop-color="#FFB692"/>
+    </linearGradient>
+    <path id="cross" d="M-4 0H4M0 -4V4" stroke="#89898A" stroke-width="1.2"/>
+    <ellipse id="ring" rx="85" ry="183" stroke="url(#sweep)" stroke-width="1.2"/>
+    <g id="bundle">
+      <use href="#ring"/>
+      <use href="#ring" transform="rotate(2.6)" opacity=".86"/>
+      <use href="#ring" transform="rotate(5.2)" opacity=".64"/>
+      <use href="#ring" transform="rotate(7.8)" opacity=".36"/>
+    </g>
+  </defs>
+  <circle r="250" fill="url(#dots)" mask="url(#field)"/>
+  <circle r="222" stroke="#434447" stroke-dasharray="1 6"/>
+  <circle r="204" stroke="#3A3B3C"/>
+  <use href="#cross" x="204"/><use href="#cross" x="-204"/>
+  <use href="#cross" y="204"/><use href="#cross" y="-204"/>
+  <use href="#bundle" transform="rotate(-4)"/>
+  <use href="#bundle" transform="rotate(14)"/>
+  <use href="#bundle" transform="rotate(32)"/>
+  <use href="#bundle" transform="rotate(50)"/>
+  <use href="#bundle" transform="rotate(68)"/>
+  <use href="#bundle" transform="rotate(86)"/>
+  <use href="#bundle" transform="rotate(104)"/>
+  <use href="#bundle" transform="rotate(122)"/>
+  <use href="#bundle" transform="rotate(140)"/>
+  <use href="#bundle" transform="rotate(158)"/>
+  <circle r="4" cy="-204" fill="#F28B64" transform="rotate(64)"/>
+  <circle r="6" cy="-204" fill="#101112" stroke="#F8B498" transform="rotate(215)"/>
+</svg>
