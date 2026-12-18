@@ -1,0 +1,49 @@
+name: Product site
+
+on:
+  push:
+    branches: [master]
+    paths: ['site/**', 'README.md', '.github/workflows/pages.yml', '.github/check-site.py']
+  pull_request:
+    branches: [master]
+    paths: ['site/**', 'README.md', '.github/workflows/pages.yml', '.github/check-site.py']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check local links and release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/dhyairya1710/synod/releases/tags/v0.1.0 > "$RUNNER_TEMP/release.json"
+          python3 .github/check-site.py "$RUNNER_TEMP/release.json"
+          node --check site/tour.js
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        with:
+          path: site
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Publish static site
+        id: deployment
+        uses: actions/deploy-pages@v4

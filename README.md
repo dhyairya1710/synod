@@ -1,74 +1,67 @@
 # Synod
 
-Synod is a local-first Windows workspace for **Boss AI**. Give Boss a task, choose the models for your project, and review the proposed change before applying it. The app opens in your browser and keeps conversation history on your computer.
+**Review AI edits before they land.** Synod opens a local workspace in your browser. Choose a file, ask Boss AI for a plan and inspect the Implementer’s diff. You decide whether Synod writes the change.
 
-## Download and run on Windows x64
+[**Download for Windows x64**](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.msi) · [SHA-256](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/MSI_SHA256SUMS.txt) · [Walkthrough](https://dhyairya1710.github.io/synod/#tour) · [Release notes](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0)
 
-Open [GitHub Releases](https://github.com/dhyairya1710/synod/releases) and choose a **Boss AI** preview that lists the Windows assets below. If the Boss preview is still pending, use the [Windows CI build for `ad886f4`](https://github.com/dhyairya1710/synod/actions/runs/49968073818) and download **synod-v0.1.0-windows-x64** under **Artifacts** while signed in to GitHub. Extract the artifact to get the MSI, portable ZIP, and checksums.
+[![Synod v0.1.0 showing a split diff in Review Centre. The proposed edit changes pageSize from 10 to 24.](site/assets/review.png)](https://dhyairya1710.github.io/synod/#tour)
 
-**Install once, then type `synod`.** Download `synod-v0.1.0-windows-x64.msi` and `MSI_SHA256SUMS.txt`. Run the command below from the download folder and confirm the hashes match. Run the MSI, close PowerShell, then open a fresh PowerShell window and type `synod` from any folder.
+*Captured in the Windows developer preview with a [controlled test provider](https://github.com/dhyairya1710/synod/blob/v0.1.0/tests/e2e/native-workflows.py).*
 
-```powershell
-Get-FileHash .\synod-v0.1.0-windows-x64.msi -Algorithm SHA256
-Get-Content .\MSI_SHA256SUMS.txt
-```
+## Download for Windows x64
 
-**Portable option.** Download `synod-v0.1.0-windows-x64.zip` and `SHA256SUMS.txt`. Compare the ZIP’s SHA-256 with the checksum, extract all files, open PowerShell in the extracted folder, and run `.\synod.exe`.
+The [v0.1.0 Developer Preview](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0) supports **one existing UTF-8 file up to 32 KiB per task**. Bring a compatible model server. The installer and portable app are unsigned. Back up your project before applying edits.
 
-Both downloads include the native app and browser UI. They require no Git, Node.js, Rust, or Electron. GitHub’s **Code → Download ZIP** contains the source tree. Keep PowerShell open while using Synod and press **Ctrl+C** to stop it.
+| Choose one | Installation |
+| --- | --- |
+| [Windows installer](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.msi) | Compare `Get-FileHash .\synod-v0.1.0-windows-x64.msi` with [MSI_SHA256SUMS.txt](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/MSI_SHA256SUMS.txt), install it and open a fresh PowerShell window. |
+| [Portable ZIP](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/synod-v0.1.0-windows-x64.zip) | Compare `Get-FileHash .\synod-v0.1.0-windows-x64.zip` with [SHA256SUMS.txt](https://github.com/dhyairya1710/synod/releases/download/v0.1.0/SHA256SUMS.txt). Extract all files and use `.\synod.exe` in place of `synod` below. |
+| [npm launcher](https://www.npmjs.com/package/@dhyairya1710/synod) | With x64 Node.js 20 or newer on Windows, run `npm install -g @dhyairya1710/synod@0.1.0` and open a fresh PowerShell window. |
 
-## Connect a model
+For chat, type `synod`. Choose **Set up model**, select a model and send a message. Keep PowerShell open while using Synod. Press **Ctrl+C** to stop. A browser refresh requires a fresh launch link.
 
-1. Start a trusted local model server such as Ollama with a chat model installed. Synod ships without model weights.
-2. In Synod, open **Set up model**, select an available model or enter its exact ID, then choose **Test connection** and **Save model**. The connection check reads provider metadata. Send a chat message to verify generation.
-3. For a custom chat provider, see **Advanced setup** and the [Windows guide](docs/release/windows-user-guide.md). Boss AI uses the local OpenAI-compatible server at `http://127.0.0.1:11434/v1/models` for role selection in this preview.
+## Try a change without risking your project
 
-## Run your first Boss AI task
+1. Start a trusted local OpenAI-compatible server such as Ollama. Make sure at least one model is listed at `http://127.0.0.1:11434/v1/models`. Stop any running Synod session.
+2. Run this in PowerShell to create a new scratch folder and open it in Synod.
 
-Start Synod with an existing folder you want to authorize. Replace the example with your project path. If Synod is already running, stop it with **Ctrl+C** first.
+   ```powershell
+   $demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+   '{"title":"Field notes","pageSize":10,"showDates":true}' |
+     Set-Content -LiteralPath (Join-Path $demo.FullName 'settings.json') -Encoding ascii
+   synod ui --workspace $demo.FullName
+   ```
 
-```powershell
-synod ui --workspace "C:\Projects\example"
-```
+3. Open **Boss AI** or **IDE**. Select a model for both **Boss** and **Implementer** and choose **Save roles**. One model can handle both requests.
+4. Choose `settings.json`. Ask “Show 24 entries per page and keep the other settings unchanged.” Select **Ask Boss AI**, [read the plan](site/assets/plan.png) and select **Start Implementer**.
+5. Inspect the [diff](site/assets/review.png). **Reject changes** leaves the file alone. **Approve and apply** writes the proposed contents immediately. A stale revision blocks approval.
+6. After saving, **Verify changes** compares the bytes and checks JSON syntax. Run your project tests separately.
 
-For the portable ZIP, use `.\synod.exe ui --workspace "C:\Projects\example"` from the extracted folder.
+You can add specialist advice under **Manage agents** and ask the **LLM Council** to compare recommendations before planning. Each specialist makes a separate model request.
 
-1. Open **Boss AI** or **IDE**. Choose a **Boss** and an **Implementer**, then **Save roles**. You can use the same model for both roles. Synod saves your choices for that project.
-2. Select one existing UTF-8 file up to 32 KiB. Describe the change. Use **Include AGENTS.md** if you want to share the project instructions shown in the preview. Choose **Ask Boss AI** to generate a plan.
-3. Read the plan and select **Start Implementer**. Open **Review Centre** to inspect the diff. Reject to leave the file alone or select **Approve and apply** to save the reviewed change. External edits block stale approvals.
-4. Use **Verify changes** to check saved bytes, SHA-256, and JSON syntax for `.json` files. Run any project tests separately.
+## What stays local
 
-**Project rules.** Select an existing `AGENTS.md` and choose **Propose rule**. Boss proposes a single addition that you can inspect in Review Centre before applying it. Project instructions cannot grant file permissions.
+Synod stores chat history, instructions and file revisions in plaintext under `%LOCALAPPDATA%\synod`. Chat alone grants no project access. A Boss request shares the selected file, task and included guidance with the chosen provider. Check whether your local server forwards data to a hosted model.
 
-**Specialists and LLM Council.** Under **Manage agents**, add up to eight specialists with individual models and instructions. You can import a trusted UTF-8 `SKILL.md` as text. To enable peer review, enable at least two specialists and assign **LLM Council** to one or more. The Council compares the first answers before Boss writes its plan. Its advice is separate from post-edit verification. Skills are stored locally in plaintext (16 KiB per agent, 32 KiB total).
-
-## Preview limits
-
-The Windows browser preview supports one request and one file per task. Boss, Implementer, and specialists make model requests through the configured local server. Installed Codex, Claude Code, Antigravity, and Freebuff CLIs are outside this build. Check whether your local server forwards requests to a hosted provider before sharing project data. Original and proposed revisions are stored locally in plaintext. Writes can be interrupted, so keep backups of important files.
-
-[Windows setup and troubleshooting](docs/release/windows-user-guide.md) · [Release notes](RELEASE_NOTES.md) · [Build and verification](docs/release/building-and-packaging.md)
+An interrupted write may require manual recovery. Reopen the same project, inspect the saved proposal and use **Download original** before repairing a file. [Windows guide and troubleshooting](https://github.com/dhyairya1710/synod/blob/v0.1.0/docs/release/windows-user-guide.md)
 
 ## Build from source
 
-Use Node.js 24, npm and stable Rust with Clippy. On Windows install the MSVC Desktop development with C++ build tools and Windows SDK. A source build also needs Git.
+The commands below build the **published preview**. The default branch may include unreleased changes. On Windows, install Git, Node.js 24, stable Rust with Clippy, the MSVC C++ build tools and Windows SDK.
 
 ```powershell
-git clone https://github.com/dhyairya1710/synod.git
+git clone --branch v0.1.0 https://github.com/dhyairya1710/synod.git
 cd synod
-git switch release/v0.1.0-boss
 npm.cmd ci --ignore-scripts
 npm.cmd run verify
 npm.cmd run build:embedded -- --release
 .\engine\target\release\synod.exe
 ```
 
-These commands build the checked-out revision. For a published preview, check out its release tag before installing dependencies. The [release build guide](docs/release/building-and-packaging.md) covers checksums, browser testing and packaging.
+The [browser UI](apps/web) and [shared components](packages/ui) connect to a [Rust loopback server](engine/crates/synod-web). The separate [CLI](engine/crates/synod-cli) exposes the [workflow engine](engine/crates/synod-core). The released browser workflow has no repository-wide editing, CLI-agent execution or project test runner.
 
-## Source guide
+[Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Build and packaging](docs/release/building-and-packaging.md) · [Open pull requests](https://github.com/dhyairya1710/synod/pulls)
 
-- [Browser app](apps/web) and [shared components](packages/ui) use [typed adapters](packages/shared) to communicate with the [Rust loopback server](engine/crates/synod-web).
-- The [conversation service](engine/crates/synod-conversation) handles streaming, local SQLite history and provider requests. The [CLI](engine/crates/synod-cli) also exposes the [runtime](engine/crates/synod-runtime) and [core](engine/crates/synod-core).
-- [API contracts](docs/contracts) describe capabilities and authentication. Earlier architecture audits are historical.
-- [Electron](apps/electron) and [development fixtures](packages/demo) remain in the source tree. The Windows preview uses the embedded browser build.
+## License
 
-Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
+Available under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

@@ -1,0 +1,123 @@
+@font-face{font-family:Geist;src:url(assets/fonts/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:JetBrains;src:url(assets/fonts/jetbrains-mono.woff2) format("woff2");font-weight:100 800;font-display:swap}
+:root {
+  color-scheme: dark;
+  --ink: #f1f1ef;
+  --tone: #b4b5b9;
+  --line: #303133;
+  --surface: #191a1b;
+  --accent: #f28b64;
+  background: #101112;
+  font: 16px/1.5 Geist, system-ui, sans-serif;
+  color: var(--ink);
+}
+* {box-sizing: border-box}
+body {width: min(1120px, 88%); margin: auto}
+a {color: inherit; text-underline-offset: 4px; text-decoration-color: #68696b}
+a:focus-visible, summary:focus-visible {outline: 2px solid #fff; outline-offset: 4px}
+a, summary {touch-action: manipulation}
+.skip {position: absolute; transform: translateY(-160%); background: var(--surface); padding: 12px}
+.skip:focus {transform: none}
+header, footer, nav, .brand, .actions, .primary, .steps a, figcaption, summary {
+  display: flex;
+  align-items: center;
+}
+header, footer, figcaption {justify-content: space-between; gap: 1rem}
+header {height: 84px; border-bottom: 1px solid var(--line)}
+header a, .actions a, .steps a, .brand, .version, .guide, footer a {text-decoration: none}
+.brand {gap: 9px; font-size: 1.46rem; font-weight: 620; letter-spacing: -.045em; color: var(--ink)}
+nav {gap: clamp(1rem, 3vw, 2.5rem); font-size: .9375rem; color: #dadbdb}
+nav a, footer a, .guide, .secondary {padding-block: .75rem}
+span[aria-hidden] {color: var(--accent)}
+section {padding-block: clamp(3.5rem, 7.5vw, 6.25rem); border-bottom: 1px solid var(--line)}
+.hero {
+  display: grid;
+  grid-template-columns: 1.32fr 1fr;
+  align-items: center;
+  padding-block: clamp(2.75rem, 4vw, 3.5rem);
+}
+.orbits {width: 100%; height: auto; display: block}
+h1, h2, p, figure {margin: 0}
+h1, h2 {text-wrap: balance; font-weight: 560; letter-spacing: -.055em; line-height: 1.045}
+h1 {font-size: clamp(3.5rem, 6.15vw, 5.15rem); margin: 22px 0}
+h2 {font-size: clamp(2.2rem, 4vw, 3.45rem); margin-block: 15px}
+em {font-style: normal; color: var(--accent)}
+p {color: var(--tone); font-size: 1.125rem; line-height: 1.62; text-wrap: pretty}
+.hero p {max-width: 29em}
+.version, .overline, .meta, code, .steps span, summary span {
+  font-family: JetBrains, Consolas, monospace;
+  font-size: .8125rem;
+  letter-spacing: -.025em;
+}
+.version, .overline {color: var(--accent); font-size: .78rem; text-transform: uppercase; letter-spacing: .075em}
+.actions {gap: 1.65rem; margin-block: 32px 14px; font-size: .98rem; font-weight: 560; letter-spacing: -.012em}
+.primary {gap: .65rem; border-radius: 9px; background: var(--accent); padding: .9rem 1.3rem; color: #1b110e; font-weight: 650}
+.meta {font-size: .76rem; color: #acadb0}
+.steps {display: grid; grid-template-columns: repeat(4,1fr); margin: 2.25rem 0 1.5rem}
+.steps a {gap: 12px; color: var(--tone); border-bottom: 2px solid var(--line); padding: 14px 0; font-weight: 520}
+.steps [aria-current] {color: var(--ink); border-color: var(--accent)}
+.steps [aria-current] span {color: var(--accent)}
+#full {display: block; cursor: zoom-in}
+#screen {border-radius: 13px; border: 1px solid #424347; display: block; width: 100%; height: auto}
+figcaption {margin: 18px 0 6px}
+figcaption p {color: var(--ink); font-size: 1rem}
+#expand {flex: none; font-size: .9rem}
+#install {display: grid; grid-template-columns: .85fr 1.15fr; gap: 10%}
+.guide {display: inline-block; margin-top: .65rem; font-weight: 530}
+.options {min-width: 0}
+details {border-top: 1px solid var(--line)}
+details:first-child {border: none}
+summary {cursor: pointer; padding: 1.15rem 0; font-weight: 540; font-size: 1.16rem; letter-spacing: -.02em; list-style: none}
+summary::-webkit-details-marker {display: none}
+summary span {color: var(--tone); margin-left: auto}
+summary::after {content:"+"; color: var(--accent); margin-left: 1rem; font-size: 1.35rem}
+details[open] summary::after {content:"−"}
+details p {font-size: 1rem; margin-bottom: 18px}
+details a, code {color: var(--ink)}
+pre {background: var(--surface); border-radius: 8px; padding: 1rem; margin-bottom: 1rem; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere}
+.limits {padding-block: 3rem}
+.limits h2 {font-size: 1.7rem; margin-top: 0; letter-spacing: -.035em}
+.limits p {max-width: 78ch; font-size: 1rem}
+footer {padding-block: 28px; color: var(--tone); font-size: .875rem}
+footer .brand {margin-right: auto; font-size: 1.2rem}
+@media(hover:hover) and (pointer:fine) {
+  a:hover, summary:hover {color: var(--accent)}
+  .primary:hover {background: #ffa17d; color: #100e0d}
+}
+@media(max-width: 940px) {
+  body {width: 91%}
+  h1 {font-size: clamp(2.75rem, 6.4vw, 3.65rem)}
+  .actions {gap: 1rem; flex-wrap: wrap; font-size: .89rem}
+  .primary {padding-inline: .95rem}
+  .steps a {gap: .5rem; font-size: .91rem}
+}
+@media(max-width: 760px) {
+  header {height: 70px}
+  nav {gap: .85rem; font-size: .86rem}
+  .hero, #install {grid-template-columns: 1fr; gap: 1.25rem}
+  .hero {position: relative}
+  h1 {font-size: clamp(2.6rem, 8vw, 3.8rem)}
+  .orbits {position: absolute; right: 0; top: 3rem; width: 27%; z-index: -1}
+  .hero p {max-width: 70%}
+  .steps {grid-template-columns: repeat(2,1fr); margin-top: 1rem}
+  figcaption {flex-direction: column; align-items: start; gap: .5rem; margin-bottom: 1rem}
+  #screen {border-radius: 8px}
+  p {font-size: 1.02rem}
+}
+@media(max-width: 540px) {
+  body {width: 89%}
+  nav a:first-child {display: none}
+  .brand {font-size: 1.2rem; gap: .4rem}
+  .brand img {width: 27px}
+  .hero {padding-block: 3.25rem}
+  .hero p {max-width: none}
+  .orbits {display: none}
+  h1 {font-size: 10vw; margin-block: 16px}
+  .actions {gap: .45rem 1rem; margin-block: 24px 10px}
+  .primary, .secondary {width: 100%; text-align: center; justify-content: center}
+  .meta {font-size: .72rem}
+  .steps a {font-size: .84rem}
+  .steps span {font-size: .72rem}
+  summary {font-size: 1rem}
+  footer {font-size: .78rem; flex-wrap: wrap}
+}
