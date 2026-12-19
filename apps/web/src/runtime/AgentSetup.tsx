@@ -26,7 +26,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
     return () => { live = false; };
   },[discover,revision]);
   return <section className="agent-setup" aria-label="Coding agents">
-    <p>CLI runners work in project tasks only. Choose Codex or a local model in <strong>Open project → New task → Coding agent</strong>.</p>
+    <p>CLI runners work in project tasks only. Choose an available agent in <strong>Open project → New task → Coding agent</strong>.</p>
     <div className="web-model-actions">
       {setup.launch && <button type="button" className="synod-button synod-primary" onClick={setup.launch}>{setup.project ? 'New task' : 'Open project'}</button>}
       {discover && <button type="button" className="synod-button" disabled={!!pending} onClick={() => {
@@ -44,7 +44,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       (Object.keys(runners) as Runner[]).map(id => {
         const result = finding(id,info,status(id));
         const enabled = test && ['unverified','detected'].includes(info.states[id]);
-        const restricted = id !== 'local' && (id !== 'codex' || !info.windows);
+        const restricted = info.project ? !info.project.includes(id) : id !== 'local' && (id !== 'codex' || !info.windows);
         const missing = id === 'local' && !model(id);
         return <div className="agent-line" key={id}>
           <div>

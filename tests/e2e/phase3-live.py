@@ -253,10 +253,10 @@ def lifecycle():
         assert [json.loads(git('show',c['tree']+':settings.json'))['pageSize'] for c in exhausted['checks']]==[24,25]
         assert command('publish',id=exhausted['id'],version=exhausted['version'],tree=exhausted['tree'])['rejected']=='invalid_state'
         assert not git('branch','--list','synod/*')
-        for fields in [dict(mode='autonomous'),dict(check='npm'),dict(check='cargo'),dict(check='python'),dict(planner='agy')]:
+        for fields in [dict(mode='autonomous'),dict(check='npm'),dict(check='cargo'),dict(check='python'),dict(planner='unsupported')]:
             op=command('start',goal='Guard test',config=planned['config'] | fields)
             assert op.get('rejected')==('agent_restricted' if 'planner' in fields else 'isolation_unavailable')
-        report['denied']=['autonomous','npm','cargo','python','agy planner','blocked publication']
+        report['denied']=['autonomous','npm','cargo','python','unknown planner','blocked publication']
 
 def seed(multi):
     git('init','-q')

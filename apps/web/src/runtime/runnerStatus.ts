@@ -60,6 +60,8 @@ export function finding(id: Runner, info?: Discovery, check?: string) {
 
 export function runnerResult(id:Runner, check?:string) {
   const needed = (detail:string) => ({ label:'Setup needed', detail });
+  if (check === 'agent_version') return needed('Check the installed CLI version against the tested version.');
+  if (check === 'agent_tool') return needed('This runner attempted a tool call. Only text proposals are accepted.');
   if (check === 'verified') return {label:'Ready', detail:'Provider returned the expected reply this session.'};
   if (check === 'agent_login' || check === 'provider_authentication') return needed(signIn[id] + ' Then test again.');
   if (check === 'agent_quota' || check === 'provider_rate_limited') return needed('Usage limit reached. Wait for a reset or connect another provider. ' + (id === 'opencode' ? signIn[id] : ''));

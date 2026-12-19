@@ -60,7 +60,7 @@ function Options({ initial, agents, apply, close }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      <p>Project tasks support the local model and trusted Windows Codex CLI. Codex uses its own login with user configuration disabled. Providers receive task context.</p>
+      <p>Use trusted native CLIs or a local model. Assigned providers receive task context. Role overrides apply to this task and stay in its history.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
       {value.profile === 'custom' && role('reviewer','Reviewer','reviewerModel')}

@@ -72,11 +72,16 @@ pub(crate) fn discovery(chat: &synod_conversation::Service) -> Value {
             "unsupported"
         }),
     );
-    json!({"states":states,"windows":cfg!(windows)})
+    let project: Vec<_> = RUNNERS
+        .into_iter()
+        .chain(["local"])
+        .filter(|s| supported(s))
+        .collect();
+    json!({"states":states,"windows":cfg!(windows),"project":project})
 }
 
-// Other native adapters can be probed with a fixed prompt but cannot
-// receive untrusted project input until their tools can be restricted.
+// Admission here is separate from detection. A native adapter also has
+// to pass its version gate before it can receive a probe or task input.
 pub(super) fn supported(id: &str) -> bool {
     id == "local" || (cfg!(windows) && id == "codex")
 }
@@ -310,7 +315,7 @@ struct Trace {
 
 // Only pass the host paths, account location and connection settings
 // required by the trusted CLI. Never forward project or Synod credentials.
-fn codex_env(cmd: &mut Command) {
+fn runner_env(cmd: &mut Command, extra: &[&str]) {
     cmd.env_clear();
     for key in [
         "SystemRoot",
@@ -324,32 +329,44 @@ fn codex_env(cmd: &mut Command) {
         "PROGRAMDATA",
         "HOMEDRIVE",
         "HOMEPATH",
-        "CODEX_HOME",
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "NO_PROXY",
         "SSL_CERT_FILE",
-        "CODEX_CA_CERTIFICATE",
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
         if let Some(value) = env::var_os(key) {
             cmd.env(key, value);
         }
     }
 }
 
-fn codex_version(command: &Command, cancel: &CancellationToken) -> String {
+fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
+    let value = std::str::from_utf8(raw).ok()?.trim();
+    let v = match runner {
+        "codex" => value.strip_prefix("codex-cli ")?,
+        _ => return None,
+    };
+    (v.len() <= 32
+        && v.split('.').count() == 3
+        && v.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
+    .then(|| v.into())
+}
+
+fn version(runner: &str, command: &Command, cancel: &CancellationToken) -> String {
     let mut probe = Command::new(command.get_program());
-    codex_env(&mut probe);
+    runner_env(&mut probe, &[]);
     probe
         .arg("--version")
         .current_dir(command.get_current_dir().expect("scratch directory"));
-    single_process_output(cancel, &mut probe, &[], Duration::from_secs(8))
+    single_process_output(cancel, &mut probe, &[], Duration::from_secs(12))
         .ok()
         .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .and_then(|s| s.trim().strip_prefix("codex-cli ").map(String::from))
-        .filter(|v| {
-            v.len() <= 32 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        .and_then(|out| {
+            parse_version(runner, &out.stdout).or_else(|| parse_version(runner, &out.stderr))
         })
         .unwrap_or_default()
 }
@@ -372,11 +389,12 @@ fn invoke(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
+    trace.version = version(runner, &cmd, cancel);
+    cancel.check().map_err(|_| "cancelled")?;
     let mut data = prompt.to_owned();
     match runner {
         "codex" => {
-            codex_env(&mut cmd);
-            trace.version = codex_version(&cmd, cancel);
+            runner_env(&mut cmd, &["CODEX_HOME", "CODEX_CA_CERTIFICATE"]);
             cmd.args([
                 "exec",
                 "--json",
@@ -480,6 +498,9 @@ fn invoke(
         return Err(failure_code(&output.stdout, &output.stderr));
     }
     decode(runner, &output.stdout).map_err(|err| {
+        if err == "agent_tool" {
+            return err;
+        }
         match failure_code(&output.stdout, &output.stderr) {
             "agent_failed" => err,
             classified => classified,
@@ -712,6 +733,20 @@ mod tests {
                 ("done", 10, 2, 5)
             );
             assert!(decode(id, br#"{"type":"error"}"#).is_err());
+        }
+    }
+    #[test]
+    fn version_trace_never_contains_arbitrary_cli_output() {
+        assert_eq!(
+            parse_version("codex", b"codex-cli 0.177.4\r\n").unwrap(),
+            "0.177.4"
+        );
+        for raw in [
+            "codex-cli 1.2.3\nsecret",
+            "codex-cli 1..3",
+            "codex-cli a.b.c",
+        ] {
+            assert!(parse_version("codex", raw.as_bytes()).is_none());
         }
     }
     #[test]

@@ -464,7 +464,7 @@ fn restricted_options_are_readable_but_cannot_execute() {
         assert_eq!(config.authorize(), Err("isolation_unavailable"));
     }
     config.mode = "ask".into();
-    config.planner = "agy".into();
+    config.planner = "unsupported".into();
     assert_eq!(config.authorize(), Err("agent_restricted"));
     config.planner = "local".into();
     assert_eq!(config.authorize(), Ok(()));

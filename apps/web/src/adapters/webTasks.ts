@@ -16,12 +16,13 @@ export const stages = {
 };
 export type Runner = keyof typeof runners;
 const findings = ['detected','unverified','missing','invalid_path','shim','unsupported'] as const;
-export type Discovery = { states: Record<Runner, typeof findings[number]>; windows: boolean };
+export type Discovery = { project?: Runner[]; states: Record<Runner, typeof findings[number]>; windows: boolean };
 export function parseDiscovery(raw: unknown): Discovery {
-  const {states, windows} = response(raw);
+  const {states, windows, project} = response(raw);
   check(record(states) && typeof windows === 'boolean' &&
     Object.keys(runners).every(id => findings.some(value => value === states[id])));
-  return {states: states as Discovery['states'], windows};
+  check(project === undefined || (Array.isArray(project) && project.every(id => known(runners,id))));
+  return {states: states as Discovery['states'], windows, ...(project && {project:project as Runner[]})};
 }
 export interface Config {
   runner: Runner; planner: Runner; reviewer: Runner;
@@ -110,7 +111,8 @@ const messages: Record<string,string> = {
   agent_unavailable: 'The selected agent is unavailable. Check the installation or choose another agent.',
   check_unavailable: 'Install Node 24 or newer to run isolated tests.',
   agent_tool: 'The agent attempted a tool call. Synod accepts text proposals only.',
-  agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose Codex or a local model.',
+  agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose an available coding agent.',
+  agent_version: 'This CLI version has not passed the Windows isolation checks. See Setup → Coding agents for tested versions.',
   isolation_unavailable: 'This task requires a supported Windows sandbox. Start a new Guided task with Node 24 or newer, or choose Ask for a plan only.',
   check_failed: 'The test process could not finish. Check its dependencies and runtime.',
   no_tests: 'The check found no tests. Choose a command that exercises the change.',
