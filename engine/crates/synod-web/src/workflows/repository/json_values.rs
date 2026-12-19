@@ -15,7 +15,8 @@ fn object(text: &str) -> Option<Value> {
     let parsed: Value = serde_json::from_str(text).ok()?;
     // Require a byte-identical round trip. Duplicate keys, alternate
     // encodings, whitespace and reordered fields stay on the text path.
-    if text.trim() != parsed.to_string()
+    let canonical = serde_json::to_string(&parsed).ok()?;
+    if text.trim() != canonical
         || !parsed
             .as_object()?
             .values()
