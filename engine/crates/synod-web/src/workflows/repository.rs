@@ -1,6 +1,7 @@
 //! Project-wide tasks. The journal stores the engine state and decisions together.
 pub(crate) mod agents;
 mod git;
+mod json_values;
 use super::{Result, STORAGE, State, Workflows, agent};
 use crate::{
     http::{error, parse_json},
@@ -387,8 +388,13 @@ impl Task {
                 )?;
                 request["advice"] = json!(advice);
             }
-            let raw=self.ask(host,cancel,"implement",r#"Return a JSON array only: [{"path":"path","find":"exact unique source substring","replace":"new text"}]. One replacement per affected file. For example, changing port from 80 to 81 in server.json: [{"path":"server.json","find":"80","replace":"81"}]. Use the smallest unambiguous span covering the edits. Use an empty find only for empty or new files. Do not change unrelated code or weaken tests. No tools."#,request)?;
-            let edits: Vec<Edit> = agents::parse(&raw)?;
+            let typed = json_values::applies(&self.config.runner, &self.config.model, &request);
+            let raw=self.ask(host,cancel,"implement",r#"Return a JSON array only: [{"path":"path","find":"exact unique source substring","replace":"new text"}]. One replacement per affected file. For example, changing port from 80 to 81 in server.json: [{"path":"server.json","find":"80","replace":"81"}]. Use the smallest unambiguous span covering the edits. Use an empty find only for empty or new files. Do not change unrelated code or weaken tests. No tools."#,request.clone())?;
+            let edits: Vec<Edit> = if typed {
+                json_values::edits(&request, &raw)?
+            } else {
+                agents::parse(&raw)?
+            };
             ensure_grant(host)?;
             self.set_candidate(repo.candidate(self, edits)?);
             engine
