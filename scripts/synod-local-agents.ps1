@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param(
     [string]$HomeDir = (Join-Path $env:LOCALAPPDATA 'Programs\Synod Local Agents'),
+    [switch]$OpenCodeOnly,
     [switch]$CheckOnly
 )
 
@@ -36,12 +37,14 @@ try {
     if ($server.HasExited) { throw 'Local model stopped.' }
 
     # Never write to the user's normal CLI profiles or use cloud credentials for the loopback endpoint.
-    $env:CLAUDE_CONFIG_DIR = (New-Item -ItemType Directory -Path (Join-Path $HomeDir 'claude') -Force).FullName
-    $env:ANTHROPIC_BASE_URL = $url
-    $env:ANTHROPIC_AUTH_TOKEN = $null
-    $env:ANTHROPIC_API_KEY = 'local'
-    $env:ANTHROPIC_MODEL = $model
-    $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    if (!$OpenCodeOnly) {
+        $env:CLAUDE_CONFIG_DIR = (New-Item -ItemType Directory -Path (Join-Path $HomeDir 'claude') -Force).FullName
+        $env:ANTHROPIC_BASE_URL = $url
+        $env:ANTHROPIC_AUTH_TOKEN = $null
+        $env:ANTHROPIC_API_KEY = 'local'
+        $env:ANTHROPIC_MODEL = $model
+        $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    }
     $env:OPENCODE_CONFIG = Join-Path $HomeDir 'synod-provider.json'
     $env:SYNOD_LOCAL_TOKEN = 'local'
     @{
@@ -57,7 +60,11 @@ try {
         }
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $env:OPENCODE_CONFIG -Encoding Ascii
 
-    Write-Output "Claude Code and OpenCode use $model on loopback. Other agents keep their own providers."
+    if ($OpenCodeOnly) {
+        Write-Output "OpenCode uses synod/$model on loopback. Claude Code keeps its configured provider."
+    } else {
+        Write-Output "Claude Code and OpenCode use $model on loopback. Other agents keep their own providers."
+    }
     if ($CheckOnly) {
         if ((Invoke-RestMethod -Uri "$url/v1/models").data.id -notcontains $model) { throw 'Local model is missing.' }
         & $synod --version
