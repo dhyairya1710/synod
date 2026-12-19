@@ -3,7 +3,7 @@ import { ArrowUp, ChevronDown, FlaskConical, ShieldCheck, SlidersHorizontal, X }
 import { SynodMark } from '@synod/ui/components/SynodMark';
 import { runnerResult, type RunnerChecks } from './runnerStatus';
 import { defaults, validateConfig } from '../adapters/webTasks';
-import { checks, modes, profiles, runners, type Config, type Library, type Runner } from '../adapters/webTasks';
+import { modes, profiles, runners, type Config, type Library, type Runner } from '../adapters/webTasks';
 
 const descriptions = {
   efficient: 'One agent plans and edits. Synod runs your selected check.',
@@ -60,7 +60,7 @@ function Options({ initial, agents, apply, close }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      <p>Detection only checks installation. Each CLI uses its own settings and credentials. Your selected providers receive task context.</p>
+      <p>Project tasks support the local model and trusted Windows Codex CLI. Codex uses its own login with user configuration disabled. Providers receive task context.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
       {value.profile === 'custom' && role('reviewer','Reviewer','reviewerModel')}
@@ -95,17 +95,20 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
   const [options,configure] = useState(false);
   const { agents, git, history } = library;
   const initial = defaults(agents);
-  const c = settings ?? {...initial, model:initial.runner === 'local' ? readiness.model('local') : ''};
+  const saved = settings ?? {...initial, model:initial.runner === 'local' ? readiness.model('local') : ''};
+  // Never silently replace a saved runner or switch an old check to another command.
+  const c: Config = saved.mode === 'autonomous' ? {...saved, mode:'guided'} : saved;
   const names = {...runners};
   for (const id of agents) {
     const result = readiness.status(id, id === c.runner ? c.model : undefined);
     names[id] += ' · ' + runnerResult(id,result).label;
   }
-  const problem = !git ? 'Install Git to start a project task.' : validateConfig(c,agents);
+  const problem = !git ? 'Install Git to start a project task.' :
+    c.mode !== 'ask' && library.isolatedNode === false ? 'Isolated checks need Windows and Node 24 or newer. Choose Ask for a plan only.' :
+    c.mode !== 'ask' && c.check !== 'node' ? 'Choose Node tests. Other checks are paused until they can run in isolation.' : validateConfig(c,agents);
   const bytes = new TextEncoder().encode(draft).length;
   const running = history.find(row => row.status === 'running');
   const valid = !!draft.trim() && !problem && !busy && !running && bytes <= 8000;
-  const automatic = c.mode === 'autonomous';
   const readOnly = c.mode === 'ask';
   const pinnedPlan = c.mode === 'custom' && c.limitToPins && c.profile === 'efficient';
   return <section className="task-compose">
@@ -118,30 +121,29 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
           placeholder="Describe a bug, a feature or a test to add…"
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault(); if (!automatic && !e.repeat && valid) e.currentTarget.form?.requestSubmit();
+              e.preventDefault(); if (!e.repeat && valid) e.currentTarget.form?.requestSubmit();
             }
           }} />
         <div className="task-tools">
           <div className="task-pick agent-pick"><span>Coding agent</span><Picker label="Coding agent" options={names} available={agents}
             value={c.runner} onChange={runner => save({ ...c, runner, model: runner === 'local' ? readiness.model(runner) : '',
               ...(c.profile !== 'custom' && { planner:runner, reviewer:runner }) })}/><ChevronDown size={13}/></div>
-          <div className="task-pick"><ShieldCheck size={15}/><Picker label="Autonomy" options={modes} value={c.mode}
+          <div className="task-pick"><ShieldCheck size={15}/><Picker label="Autonomy" options={modes} available={['guided','custom','ask']} value={c.mode}
             onChange={mode => { save({ ...c, mode, limitToPins: false }); if (mode === 'custom') configure(true); }}/><ChevronDown size={13}/></div>
-          {!readOnly && <div className="task-pick"><FlaskConical size={15}/><Picker label="Project check" options={testNames}
+          {!readOnly && <div className="task-pick"><FlaskConical size={15}/><Picker label="Project check" options={testNames} available={['node']}
             value={c.check} onChange={check => save({ ...c, check })}/><ChevronDown size={13}/></div>}
           <button type="button" aria-label="Task settings" title="Configure agents, context and retries"
             className="task-configure" onClick={() => configure(true)}><SlidersHorizontal size={15} />Task settings</button>
           <button className="synod-button synod-primary" disabled={!valid} type="submit">
-            {automatic ? 'Run task' : 'Create plan'}<ArrowUp size={16}/></button>
+            Create plan<ArrowUp size={16}/></button>
         </div>
       </form>
       {running ? <button type="button" className="synod-button" onClick={() => select(running.id)}>View running task</button>
         : problem ? <div className="task-warning"><p>{problem}</p>
           <button type="button" onClick={retry}>Refresh</button></div>
         : bytes > 8000 ? <p role="alert">Shorten the goal to 8,000 UTF-8 bytes.</p>
-        : <p className="task-explain">{c.limitToPins && <>Restricted to {c.pins.length} pinned {c.pins.length === 1 ? 'path' : 'paths'}. </>}{automatic ?
-          <>Shares paths, selected source and test output with your agents. <code>{checks[c.check]}</code> can execute generated code on a private copy with your OS permissions. Only run trusted code. Creating a branch still requires approval.</> :
-          pinnedPlan ? 'Synod builds this plan locally. Your agent receives the pinned files after approval.' :
+        : <p className="task-explain">{c.limitToPins && <>Restricted to {c.pins.length} pinned {c.pins.length === 1 ? 'path' : 'paths'}. </>}{
+          pinnedPlan ? 'Synod plans locally. After approval it shares pinned source and check output with the agent.' :
           <>Shares your goal and {c.limitToPins ? 'pinned' : 'repository'} paths with {runners[c.planner]}. {readOnly ? 'Stops after the plan.' : 'You approve source access and tests before any edits.'}</>}</p>}
       <div className="task-shortcuts">
         {setup && <button className="task-link" type="button" onClick={setup}>Coding agents &amp; project roles</button>}

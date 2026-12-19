@@ -27,21 +27,13 @@ enum Check {
     Cargo,
     Python,
 }
-impl Check {
-    fn commands(self) -> Vec<(&'static str, &'static [&'static str])> {
-        match self {
-            Self::Node => vec![("node", &["--test"])],
-            Self::Npm => vec![
-                (
-                    "npm",
-                    &["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-                ),
-                ("npm", &["test"]),
-            ],
-            Self::Cargo => vec![("cargo", &["test", "--workspace", "--locked"])],
-            Self::Python => vec![("python", &["-m", "unittest", "discover"])],
-        }
-    }
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct CheckEvidence {
+    base: String,
+    tree: String,
+    command: Check,
+    exit: i32,
+    log: String,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +82,8 @@ struct Task {
     diff: String,
     exit: Option<i32>,
     log: String,
+    #[serde(default)]
+    checks: Vec<CheckEvidence>,
     events: Vec<String>,
     branch: String,
     error: String,
@@ -112,6 +106,22 @@ struct Task {
     #[serde(default)]
     reported_calls: usize,
     dag: Option<WorkflowRun>,
+}
+impl Settings {
+    // Also enforce on resumed journals. Disabled options remain deserializable.
+    fn authorize(&self) -> Result<()> {
+        if self.mode == "autonomous"
+            || (self.mode != "ask" && (!cfg!(windows) || self.check != Check::Node))
+        {
+            return Err("isolation_unavailable");
+        }
+        for id in [&self.runner, &self.planner, &self.reviewer] {
+            if !agents::supported(id) {
+                return Err("agent_restricted");
+            }
+        }
+        Ok(())
+    }
 }
 impl Task {
     fn new(goal: String, config: Settings) -> Result<Self> {
@@ -200,6 +210,7 @@ impl Task {
             diff: String::new(),
             exit: None,
             log: String::new(),
+            checks: vec![],
             events: vec![],
             branch: String::new(),
             error: String::new(),
@@ -216,6 +227,17 @@ impl Task {
             reported_output: 0,
             reported_calls: 0,
         })
+    }
+    fn record_check(&mut self, exit: i32, log: String) {
+        self.checks.push(CheckEvidence {
+            base: self.base.clone(),
+            tree: self.tree.clone(),
+            command: self.config.check,
+            exit,
+            log: log.clone(),
+        });
+        self.exit = Some(exit);
+        self.log = log;
     }
     fn set_candidate(&mut self, candidate: (String, String)) {
         (self.tree, self.diff) = candidate;
@@ -314,15 +336,13 @@ impl Task {
                 .complete_worker_step("plan", self.plan.clone(), None, None)
                 .map_err(|_| "invalid_state")?;
             self.dag = Some(engine.run().clone());
-            if self.config.mode != "autonomous" {
-                self.status = if self.config.mode == "ask" {
-                    "answered"
-                } else {
-                    "planned"
-                }
-                .into();
-                return Ok(());
+            self.status = if self.config.mode == "ask" {
+                "answered"
+            } else {
+                "planned"
             }
+            .into();
+            return Ok(());
         }
         if repo.base()? != self.base {
             return Err("stale_revision");
@@ -385,8 +405,7 @@ impl Task {
             self.dag = Some(engine.run().clone());
             self.event(host, "Running approved checks on a private copy")?;
             let (exit, log) = repo.verify(self)?;
-            self.exit = Some(exit);
-            self.log = log;
+            self.record_check(exit, log);
             self.events
                 .push(format!("{} · exit {exit}", &self.tree[..10]));
             let mut notes = format!("Host checks exited with {exit}");
@@ -432,6 +451,23 @@ fn test_task() -> Task {
     }))
     .unwrap();
     Task::new("Check the change".into(), config).unwrap()
+}
+
+#[test]
+fn restricted_options_are_readable_but_cannot_execute() {
+    let mut config = test_task().config;
+    config.mode = "autonomous".into();
+    assert_eq!(config.authorize(), Err("isolation_unavailable"));
+    config.mode = "guided".into();
+    for check in [Check::Cargo, Check::Npm, Check::Python] {
+        config.check = check;
+        assert_eq!(config.authorize(), Err("isolation_unavailable"));
+    }
+    config.mode = "ask".into();
+    config.planner = "agy".into();
+    assert_eq!(config.authorize(), Err("agent_restricted"));
+    config.planner = "local".into();
+    assert_eq!(config.authorize(), Ok(()));
 }
 
 #[test]
@@ -548,7 +584,7 @@ fn dispatch(host: Arc<Workflows>, op: Option<Operation>) -> Result<Value> {
         let rows=query.query_map([],|row|Ok(json!({"id":row.get::<_,String>(0)?,"goal":row.get::<_,String>(1)?,"status":row.get::<_,String>(2)?}))).map_err(|_|STORAGE)?
             .collect::<rusqlite::Result<Vec<_>>>().map_err(|_|STORAGE)?;
         return Ok(
-            json!({"history":rows,"agents":agents::available(&host),"git":executable("git").is_some()}),
+            json!({"history":rows,"agents":agents::available(&host),"git":executable("git").is_some(),"isolatedNode":cfg!(windows) && executable("node").is_some()}),
         );
     };
     if let Operation::Get { id } = &op {
@@ -567,7 +603,10 @@ fn dispatch(host: Arc<Workflows>, op: Option<Operation>) -> Result<Value> {
         return Err("workspace_busy");
     }
     let (mut task, action) = match op {
-        Operation::Start { goal, config } => (Task::new(goal, *config)?, "start"),
+        Operation::Start { goal, config } => {
+            config.authorize()?;
+            (Task::new(goal, *config)?, "start")
+        }
         Operation::Get { .. } | Operation::Cancel { .. } => unreachable!(),
         other => {
             let (id, version) = match &other {
@@ -581,6 +620,9 @@ fn dispatch(host: Arc<Workflows>, op: Option<Operation>) -> Result<Value> {
             if version != t.version {
                 return Err("stale_revision");
             }
+            if !matches!(other, Operation::Reject { .. }) {
+                t.config.authorize()?;
+            }
             t.version += 1;
             match other {
                 Operation::Approve { .. } if t.status == "planned" => (t, "approve"),
@@ -591,6 +633,9 @@ fn dispatch(host: Arc<Workflows>, op: Option<Operation>) -> Result<Value> {
                 {
                     t.feedback = feedback;
                     (t, "revise")
+                }
+                Operation::Publish { tree, .. } if t.status == "review" && tree != t.tree => {
+                    return Err("stale_revision");
                 }
                 Operation::Publish { tree, .. } if t.status == "review" && tree == t.tree => {
                     ensure_grant(&host)?;

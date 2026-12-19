@@ -43,9 +43,9 @@ describe('project tasks', () => {
     expect(tasks).toHaveBeenCalledOnce();
   });
 
-  it('labels OS permissions at the plan gate and publishes only after successful checks', () => {
+  it('labels Windows isolation at the plan gate and publishes only after successful checks', () => {
     const thread = (t:Task) => renderToStaticMarkup(<TaskThread task={t} busy={false} act={vi.fn()} draft="" change={vi.fn()} fresh={vi.fn()}/>);
-    expect(thread(run)).toContain('OS permissions');
+    expect(thread(run)).toContain('Windows AppContainer');
     const metered = thread({...run, charged:20100, reported:20000, reported_calls:1, last_reported_input:19200});
     expect(metered).toContain('20,100');
     expect(metered).toContain('60');
@@ -57,8 +57,9 @@ describe('project tasks', () => {
       busy={false} draft="" change={vi.fn()} save={vi.fn()} start={vi.fn()} retry={vi.fn()} select={vi.fn()} back={vi.fn()}/>);
     expect(composer).toContain('Codex · Ready');
     expect(composer).not.toContain('Recent tasks');
-    expect(composer).toContain('OS permissions');
-    expect(composer).toContain('Run task');
+    expect(composer).toContain('Autonomous · unavailable');
+    expect(composer).not.toContain('Run task');
+    expect(composer).toContain('Create plan');
   });
 
   it('summarizes each file and preserves hunk lines that look like metadata', () => {

@@ -42,6 +42,7 @@ fn edit(p: &str, find: &str, replace: &str) -> Edit {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn repository_candidate_never_changes_checkout_or_index_and_branch_is_create_only() {
     let tmp = setup(TEST);
@@ -78,7 +79,10 @@ fn repository_candidate_never_changes_checkout_or_index_and_branch_is_create_onl
     assert!(log.contains("$ node --test") && log.contains("Exit 0") && log.contains(&task.tree));
     task.exit = Some(exit);
     assert_eq!(repo.publish(&task), Err("stale_revision"));
-    task.log = log;
+    task.record_check(exit, log);
+    let mut tampered = task.clone();
+    tampered.checks[0].tree = "other revision".into();
+    assert_eq!(repo.publish(&tampered), Err("stale_revision"));
     let mut tampered = task.clone();
     tampered.diff.push('!');
     assert_eq!(repo.publish(&tampered), Err("stale_revision"));
@@ -97,6 +101,7 @@ fn repository_candidate_never_changes_checkout_or_index_and_branch_is_create_onl
     assert!(!repo.root.join(&task.paths[1]).exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn failed_check_repair_and_moved_base() {
     let tmp = setup(TEST);
@@ -116,9 +121,9 @@ fn failed_check_repair_and_moved_base() {
         .unwrap();
     assert!(task.diff.contains("-module.exports = 10;"));
     let (exit, log) = repo.verify(&task).unwrap();
-    assert_eq!(exit, 0);
+    assert_eq!(exit, 0, "{log}");
     task.exit = Some(0);
-    task.log = log;
+    task.record_check(exit, log);
     repo.git(&[
         "commit",
         "--allow-empty",
@@ -130,6 +135,7 @@ fn failed_check_repair_and_moved_base() {
     assert_eq!(repo.publish(&task), Err("stale_revision"));
 }
 
+#[cfg(windows)]
 #[test]
 fn test_program_cannot_change_checked_files_and_report_success() {
     let tmp = setup(
@@ -143,11 +149,49 @@ fn test_program_cannot_change_checked_files_and_report_success() {
     (task.tree, task.diff) = repo
         .candidate(&task, vec![edit(SOURCE, "10", "20")])
         .unwrap();
-    assert_eq!(repo.verify(&task), Err("candidate_changed"));
+    let (code, log) = repo.verify(&task).unwrap();
+    assert_ne!(code, 0, "{log}");
+    assert!(
+        log.contains("ERR_ACCESS_DENIED") || log.contains("EACCES"),
+        "{log}"
+    );
     assert_eq!(
         fs::read_to_string(repo.root.join(SOURCE)).unwrap(),
         "module.exports = 10;\n"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn restricted_check_cannot_access_user_files_or_spawn() {
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("private");
+    fs::write(&marker, "private").unwrap();
+    let tmp = setup(&format!(
+        r#"
+const fs = require('node:fs'), assert = require('node:assert/strict');
+require('node:test')('isolated', () => {{
+    const path={};
+    assert.throws(()=>fs.readFileSync(path));
+    assert.throws(()=>fs.writeFileSync(path,'changed'));
+    assert.throws(()=>fs.writeFileSync('extra','changed'));
+    assert.throws(()=>require('node:child_process').execFileSync(process.execPath,['--version']));
+    assert.equal(process.env.PATH,undefined);
+}});
+"#,
+        json!(marker)
+    ));
+    let repo = Repo {
+        root: tmp.path(),
+        cancel: &CancellationToken::new(),
+    };
+    let mut task = task(&repo);
+    (task.tree, task.diff) = repo
+        .candidate(&task, vec![edit(SOURCE, "10", "20")])
+        .unwrap();
+    let (code, log) = repo.verify(&task).unwrap();
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(fs::read_to_string(marker).unwrap(), "private");
 }
 
 #[test]
@@ -191,10 +235,10 @@ fn rejects_path_aliases_links_and_ambiguous_edits() {
 }
 
 #[test]
-fn recognizes_empty_test_reports() {
-    assert!(no_tests("node", "ℹ tests 0\nℹ suites 0"));
-    assert!(no_tests("node", "# tests 0\n# suites 0"));
-    assert!(no_tests("python", "Ran 0 tests in 0.0s"));
-    assert!(no_tests("cargo", "running 0 tests\nrunning 0 tests\n"));
-    assert!(!no_tests("cargo", "running 1 test\nrunning 0 tests\n"));
+fn requires_a_completed_nonempty_tap_report() {
+    assert!(!passed_tests(""));
+    assert!(!passed_tests("# tests 0\n# pass 0\n# fail 0"));
+    assert!(!passed_tests("# tests 1\n# pass 0\n# fail 0"));
+    assert!(!passed_tests("# tests 2\n# pass 1\n# fail 1"));
+    assert!(passed_tests("# tests 1\n# pass 1\n# fail 0"));
 }

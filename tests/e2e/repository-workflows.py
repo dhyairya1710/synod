@@ -1,5 +1,5 @@
 """Windows + Edge. Exercise a real Git project against a deterministic local model.
-SYNOD_LIVE_RUNNER=codex|claude|agy|opencode opts into running an installed CLI on
+SYNOD_LIVE_RUNNER=codex opts into running an installed CLI on
 synthetic files only. Add SYNOD_LIVE_EDIT=1 for an edit restricted to JSON data.
 SYNOD_LIVE_MODEL overrides the CLI default. SYNOD_TEST_PICKER=1 opts into
 the Windows folder dialog and a paid test prompt for default live runners.

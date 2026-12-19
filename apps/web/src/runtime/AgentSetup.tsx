@@ -26,7 +26,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
     return () => { live = false; };
   },[discover,revision]);
   return <section className="agent-setup" aria-label="Coding agents">
-    <p>CLI runners work in project tasks only. Choose one in <strong>Open project → New task → Coding agent</strong>.</p>
+    <p>CLI runners work in project tasks only. Choose Codex or a local model in <strong>Open project → New task → Coding agent</strong>.</p>
     <div className="web-model-actions">
       {setup.launch && <button type="button" className="synod-button synod-primary" onClick={setup.launch}>{setup.project ? 'New task' : 'Open project'}</button>}
       {discover && <button type="button" className="synod-button" disabled={!!pending} onClick={() => {
@@ -38,18 +38,19 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       <button className="synod-button" type="button" aria-expanded={roles} onClick={() => showRoles(!roles)}>Project roles · Single file</button>
       {roles && <><p>Saved for this project. For repository tasks use Task settings → Custom to assign a planner, implementer and reviewer.</p>{setup.roles}</>}
     </>}
-    <p>Tests send a fixed prompt and may use paid tokens. Synod includes no files or chat history.</p>
+    <p>Tests send a fixed prompt and may use paid tokens. Synod includes no files or chat history. Test-only agents cannot receive project tasks until Synod can restrict their tools.</p>
     {error ? <p role="alert">Could not verify runners. Reconnect and refresh discovery.</p> :
       !info ? <p role="status">Looking for native executables…</p> :
       (Object.keys(runners) as Runner[]).map(id => {
         const result = finding(id,info,status(id));
         const enabled = test && ['unverified','detected'].includes(info.states[id]);
+        const restricted = id !== 'local' && (id !== 'codex' || !info.windows);
         const missing = id === 'local' && !model(id);
         return <div className="agent-line" key={id}>
           <div>
             <strong>{runners[id]}</strong>
             <span role="status" data-verified={result.label === 'Ready' && pending !== id}>
-              {pending === id ? 'Checking…' : result.label}
+              {pending === id ? 'Checking…' : restricted ? 'Test only · ' + result.label : result.label}
             </span>
           </div>
           {enabled && !missing && <button type="button" className="task-link" disabled={!!pending}

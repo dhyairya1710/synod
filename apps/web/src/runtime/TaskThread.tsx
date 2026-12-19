@@ -193,9 +193,9 @@ export function TaskThread({ task:t, busy, act, draft, change, fresh, changes }:
           {t.status === 'blocked' && <p>Automatic repairs stopped. Inspect the activity and suggest a correction.</p>}
           {planned && <div className="task-consent">
             <h3>Approve access and run checks</h3>
-            <p>Your agents receive the selected source and check output. Only committed files are included.</p>
+            <p>Your agents receive the selected source and check output. Tests can read the whole committed snapshot, including files outside the plan.</p>
             <code>{checks[t.config.check]}</code>
-            <p>Checks can execute generated code on a private copy with your OS permissions. Only approve trusted code.</p>
+            <p>Node runs in a Windows AppContainer with read access to the candidate and no child processes. Trust the installed CLI with your login and provider access.</p>
           </div>}
           {t.branch && <p>Local branch <code>{t.branch}</code> is ready. Your working files are unchanged.</p>}
           <div className="task-actions">

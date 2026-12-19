@@ -4,7 +4,7 @@ export const runners = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravit
 export const modes = { guided: 'Guided', ask: 'Ask', autonomous: 'Autonomous', custom: 'Custom' };
 export const profiles = { efficient: 'Efficient', balanced: 'Balanced', council: 'Council', custom: 'Custom' };
 export const checks = {
-  node: 'node --test',
+  node: 'node --test --test-isolation=none --permission --allow-fs-read=. --preserve-symlinks --preserve-symlinks-main --test-reporter=tap',
   npm: 'npm ci --ignore-scripts --no-audit --no-fund && npm test',
   cargo: 'cargo test --workspace --locked',
   python: 'python -m unittest discover',
@@ -36,7 +36,7 @@ export interface Task extends Summary {
   error: string; feedback: string; calls: number; estimated: number; last_input: number;
   reported: number; cached: number; charged?: number; last_reported_input?: number; reported_calls?: number; reported_input?: number; reported_output?: number;
 }
-export interface Library { history: Summary[]; agents: Runner[]; git: boolean }
+export interface Library { history: Summary[]; agents: Runner[]; git: boolean; isolatedNode?: boolean }
 type Mutation = { action: 'start'; goal: string; config: Config }
   | { action: 'cancel' | 'get'; id: string }
   | { action: 'approve' | 'reject'; id: string; version: number }
@@ -83,10 +83,10 @@ export function webTasks(wire?: ProjectTransport) {
     } : undefined,
     discover: wire.agents ? async () => parseDiscovery(await wire.agents!()) : undefined,
     async list(): Promise<Library> {
-      const { history, agents, git } = response(await tasks());
+      const { history, agents, git, isolatedNode } = response(await tasks());
       check(Array.isArray(history) && strings(agents) && agents.every(a => known(runners,a)) && typeof git === 'boolean');
       history.forEach(summary);
-      return { history, agents: agents as Runner[], git };
+      return { history, agents: agents as Runner[], git, isolatedNode: isolatedNode === true };
     },
     async request(input: Mutation) {
       return parseTask(response(await tasks(input)).task, 'id' in input ? input.id : undefined);
@@ -108,7 +108,10 @@ const messages: Record<string,string> = {
   invalid_agent_path: 'Invalid coding agent executable path. Open Setup → Coding agents for the required filename and restart Synod.',
   agent_shim: 'Only a script shim was found. Open Setup → Coding agents to configure the native executable.',
   agent_unavailable: 'The selected agent is unavailable. Check the installation or choose another agent.',
-  check_unavailable: 'The selected test tool is unavailable. Install it or select another check.',
+  check_unavailable: 'Install Node 24 or newer to run isolated tests.',
+  agent_tool: 'The agent attempted a tool call. Synod accepts text proposals only.',
+  agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose Codex or a local model.',
+  isolation_unavailable: 'This task requires a supported Windows sandbox. Start a new Guided task with Node 24 or newer, or choose Ask for a plan only.',
   check_failed: 'The test process could not finish. Check its dependencies and runtime.',
   no_tests: 'The check found no tests. Choose a command that exercises the change.',
   budget_limit: 'Task budget reached. Start a new task with more tokens or a smaller scope.',

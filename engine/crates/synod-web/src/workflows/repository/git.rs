@@ -5,11 +5,14 @@ use std::fs;
 use std::process::Command;
 use synod_runtime::supervised_output;
 
+#[cfg(windows)]
+mod sandbox;
 #[cfg(test)]
 mod tests;
 
 struct Blob {
     path: String,
+    #[cfg_attr(not(windows), allow(dead_code))]
     oid: String,
     mode: String,
 }
@@ -78,10 +81,15 @@ pub struct Repo<'a> {
 
 impl Repo<'_> {
     fn command(&self, index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<String> {
+        String::from_utf8(self.bytes(index, args, input)?).map_err(|_| "non_utf8")
+    }
+    fn bytes(&self, index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
         let mut cmd = Command::new(executable("git").ok_or("git_required")?);
         clean_env(&mut cmd);
         cmd.current_dir(self.root)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_AUTHOR_NAME", "Synod")
@@ -116,7 +124,7 @@ impl Repo<'_> {
         if !out.status.success() {
             return Err("git_failed");
         }
-        String::from_utf8(out.stdout).map_err(|_| "non_utf8")
+        Ok(out.stdout)
     }
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
@@ -262,6 +270,7 @@ impl Repo<'_> {
     }
     // A successful process exit cannot authorize an altered source tree. Compare the
     // actual on-disk bytes against the blob IDs, ignoring generated build outputs.
+    #[cfg(windows)]
     fn check_files(&self, dir: &Path, files: &[Blob]) -> Result<()> {
         let root = dir.canonicalize().map_err(|_| "candidate_changed")?;
         let mut paths = String::new();
@@ -272,13 +281,6 @@ impl Repo<'_> {
                 || path.canonicalize().map_err(|_| "candidate_changed")? != root.join(&blob.path)
             {
                 return Err("candidate_changed");
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if (meta.permissions().mode() & 0o100 != 0) != (blob.mode == "100755") {
-                    return Err("candidate_changed");
-                }
             }
             let path = path.to_str().ok_or("invalid_path")?;
             if path.contains(['\n', '\r']) {
@@ -297,76 +299,121 @@ impl Repo<'_> {
         }
         Ok(())
     }
+    #[cfg(windows)]
+    fn materialize(&self, dir: &Path, files: &[Blob]) -> Result<()> {
+        // Bound each batch by the process output limit, including Git's header.
+        // First get the sizes without copying the objects into memory.
+        let requests = |blobs: &[Blob]| {
+            blobs
+                .iter()
+                .map(|b| format!("{}\n", b.oid))
+                .collect::<String>()
+        };
+        let sizes = self.command(
+            None,
+            &["cat-file", "--batch-check=%(objectsize)"],
+            requests(files).as_bytes(),
+        )?;
+        let sizes = sizes
+            .lines()
+            .map(|n| n.parse::<usize>().map_err(|_| "git_failed"))
+            .collect::<Result<Vec<_>>>()?;
+        if sizes.len() != files.len() {
+            return Err("git_failed");
+        }
+        let mut total = 0usize;
+        let mut first = 0;
+        while first < files.len() {
+            let mut last = first;
+            let mut bytes = 0;
+            while last < files.len() && sizes[last].saturating_add(bytes + 128) <= 4 * 1024 * 1024 {
+                bytes += sizes[last] + 128;
+                last += 1;
+            }
+            total += bytes;
+            if first == last || total > 128 * 1024 * 1024 {
+                return Err("file_too_large");
+            }
+            let data = self.bytes(
+                None,
+                &["cat-file", "--batch"],
+                requests(&files[first..last]).as_bytes(),
+            )?;
+            let mut raw = data.as_slice();
+            for i in first..last {
+                let file = &files[i];
+                let header = format!("{} blob {}\n", file.oid, sizes[i]);
+                raw = raw.strip_prefix(header.as_bytes()).ok_or("git_failed")?;
+                let (content, remaining) = raw.split_at_checked(sizes[i]).ok_or("git_failed")?;
+                raw = remaining.strip_prefix(b"\n").ok_or("git_failed")?;
+                let dest = dir.join(&file.path);
+                std::fs::create_dir_all(dest.parent().ok_or("invalid_path")?)
+                    .map_err(|_| STORAGE)?;
+                std::fs::write(dest, content).map_err(|_| STORAGE)?;
+            }
+            if !raw.is_empty() {
+                return Err("git_failed");
+            }
+            first = last;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    pub fn verify(&self, _: &Task) -> Result<(i32, String)> {
+        Err("isolation_unavailable")
+    }
+
+    #[cfg(windows)]
     pub fn verify(&self, task: &Task) -> Result<(i32, String)> {
+        if task.config.check != Check::Node {
+            return Err("isolation_unavailable");
+        }
+        let node = executable("node").ok_or("check_unavailable")?;
         let tmp = temp(self.root)?;
-        let index = tmp.path().join("index");
         let dir = tmp.path().join("candidate");
         std::fs::create_dir(&dir).map_err(|_| STORAGE)?;
         let blobs = inventory(&self.git(&["ls-tree", "-rz", &task.tree])?)?;
-        self.command(Some(&index), &["read-tree", &task.tree], &[])?;
-        let prefix = format!(
-            "--prefix={}/",
-            dir.to_str().ok_or("invalid_path")?.replace('\\', "/")
-        );
-        self.command(Some(&index), &["checkout-index", "--all", &prefix], &[])?;
+        // checkout-index can run repository-selected smudge filters on the host.
+        // Use raw objects without conversions, attributes or Git metadata.
+        self.materialize(&dir, &blobs)?;
         self.check_files(&dir, &blobs)?;
-        let mut log = format!("Git tree {}\n", task.tree);
-        for (program, args) in task.config.check.commands() {
-            let path = executable(program).ok_or("check_unavailable")?;
-            let mut cmd = Command::new(path);
-            // This is a private copy, not an OS sandbox. Only approved commands
-            // on trusted projects may run, with no inherited service secrets.
-            clean_env(&mut cmd);
-            for (key, _) in std::env::vars_os() {
-                let name = key.to_string_lossy().to_ascii_uppercase();
-                if name.ends_with("_TOKEN")
-                    || name.ends_with("_KEY")
-                    || name.ends_with("_PASSWORD")
-                    || name.contains("SECRET")
-                    || matches!(
-                        name.as_str(),
-                        "NODE_OPTIONS"
-                            | "PYTHONPATH"
-                            | "PYTHONHOME"
-                            | "INIT_CWD"
-                            | "CARGO_TARGET_DIR"
-                            | "OLDPWD"
-                    )
-                {
-                    cmd.env_remove(key);
-                }
+        let (code, text) = sandbox::run(self.cancel, &dir, &node).map_err(|e| {
+            #[cfg(test)]
+            eprintln!("AppContainer: {e}");
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                "check_failed"
+            } else {
+                "isolation_unavailable"
             }
-            cmd.current_dir(&dir)
-                .args(args)
-                .env("CI", "1")
-                .env("PWD", &dir)
-                .env("GIT_CEILING_DIRECTORIES", tmp.path());
-            let output = supervised_output(self.cancel, &mut cmd, &[], Duration::from_secs(300))
-                .map_err(|_| "check_failed")?;
-            let code = output.status.code().unwrap_or(-1);
-            let text = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let offset = text.char_indices().rev().nth(8000).map_or(0, |(i, _)| i);
-            log.push_str(&format!(
-                "$ {program} {}\n{}\nExit {code}\n",
-                args.join(" "),
-                &text[offset..]
-            ));
-            self.check_files(&dir, &blobs)?;
-            if code != 0 {
-                return Ok((code, log));
-            }
-            if no_tests(program, &text) {
-                return Err("no_tests");
-            }
+        })?;
+        self.check_files(&dir, &blobs)?;
+        if code == 0 && !passed_tests(&text) {
+            return Err("no_tests");
         }
-        Ok((0, log))
+        // With TAP, a startup failure has no completed test summary. Never
+        // send a broken sandbox or runtime to the agent for a source repair.
+        if code != 0 && !text.lines().any(|s| s.starts_with("# tests ")) {
+            return Err("check_failed");
+        }
+        let text = text.replace(&*dir.to_string_lossy(), "<candidate>");
+        let offset = text.char_indices().rev().nth(8000).map_or(0, |(i, _)| i);
+        let log = format!(
+            "Git tree {}\n$ node {}\n{}\nExit {code}\n",
+            task.tree,
+            sandbox::FLAGS,
+            &text[offset..]
+        );
+        Ok((code, log))
     }
     pub fn publish(&self, t: &Task) -> Result<String> {
-        if t.tree.is_empty()
+        if !t.checks.last().is_some_and(|c| {
+            c.tree == t.tree
+                && c.exit == 0
+                && c.base == t.base
+                && c.command == t.config.check
+                && t.log.starts_with(&c.log)
+        }) || t.tree.is_empty()
             || t.diff.is_empty()
             || !t.log.starts_with(&format!("Git tree {}\n", t.tree))
             || t.exit != Some(0)
@@ -395,27 +442,17 @@ impl Repo<'_> {
     }
 }
 
-fn no_tests(program: &str, text: &str) -> bool {
-    let text = text.to_lowercase();
-    match program {
-        "node" | "npm" => text.lines().any(|line| {
-            matches!(line.trim(), "ℹ tests 0" | "# tests 0" | "tests 0")
-                || line.starts_with("no tests found")
-        }),
-        "python" => text.contains("ran 0 tests in "),
-        "cargo" => {
-            text.contains("running 0 tests")
-                && !text.lines().any(|line| {
-                    let count = line
-                        .trim()
-                        .strip_prefix("running ")
-                        .and_then(|s| s.split_once(" test"))
-                        .and_then(|(n, _)| n.parse::<usize>().ok());
-                    count.is_some_and(|n| n > 0)
-                })
-        }
-        _ => false,
-    }
+#[cfg(any(windows, test))]
+fn passed_tests(text: &str) -> bool {
+    // A program can exit 0 before the test harness has executed any tests.
+    let count = |prefix: &str| {
+        text.lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(prefix)?.trim().parse::<usize>().ok())
+    };
+    count("# tests ").is_some_and(|n| n > 0)
+        && count("# pass ").is_some_and(|n| n > 0)
+        && count("# fail ") == Some(0)
 }
 
 fn portable(path: &str) -> bool {
@@ -427,6 +464,7 @@ fn portable(path: &str) -> bool {
                 && !name.ends_with(['.', ' '])
                 && !name.contains(['\\', ':', '<', '>', '|', '?', '*', '"'])
                 && !name.chars().any(char::is_control)
+                && (name.starts_with('.') || crate::project::valid_name(name))
                 && lower != ".git"
                 && !lower.starts_with("git~")
                 && !lower.starts_with(".git~")

@@ -25,7 +25,11 @@ Open a trusted Git root using **Open project** in Windows, or launch `synod ui -
 
 A task starts from committed HEAD. Uncommitted, staged and untracked changes are excluded. Use a new task if the base moves. Synod prepares a private Git index and a separate copy for checks. A successful run can create a local `synod/<task-id>` branch. It leaves the active checkout and index in place and never pushes.
 
-**Trust boundary.** Only use repositories, agents and toolchains you trust. A private directory separates test files from your checkout. The test process still has your account privileges and can run generated code, access local resources and use the network. Test output can contain secrets. Providers may receive the goal, paths, file contents, instructions, diff and test evidence. Local task history is plaintext.
+**Execution boundary.** Use a trusted Git installation, trusted repository configuration and trusted native Codex binary. Windows admits Codex and the local text endpoint for project tasks. Other installed CLI adapters can run a fixed setup probe only. Roles remain saved. A probe indicates provider access only.
+
+Synod starts Codex in a private scratch directory under a one-process Windows job. It uses ephemeral JSON execution, explicit stdin, read-only policy, no approvals, no user configuration and disabled shell, image, app, plugin, hook, search and additional agent tools. Synod controls which source text reaches the prompt and validates every proposed edit against the plan. The native executable still runs under the current account and can use its login and network. The job limits children and lifetime. It cannot isolate a malicious executable. Synod grants no direct editing or terminal mode to project agents. The local endpoint runs outside Synod.
+
+Only approve repositories whose checked-in data and tests you trust to share with the provider. The check can read the entire committed candidate, including tracked configuration, even when edits are pinned. Test output can contain secrets. Providers receive the goal, paths, approved source, instructions, diff and check output as needed. Task journals are plaintext. The host never stores raw CLI diagnostics or returns them to the browser.
 
 ## Controls
 
@@ -33,7 +37,7 @@ A task starts from committed HEAD. Uncommitted, staged and untracked changes are
 | --- | --- |
 | Ask | Return a plan and stop. |
 | Guided | Review the proposed paths and approve the plan and selected checks. |
-| Autonomous | Starting the task authorizes the generated plan and selected checks. Creating a local branch remains a separate decision. |
+| Autonomous | Disabled on the server, including for older tasks. Review the paths before execution. |
 | Custom | Use explicit plan approval and optionally restrict discovery and edits to the pinned paths. |
 
 **Efficient** runs the planner and implementer with host checks. **Balanced** adds a reviewer after a successful check. **Council** requests advice before editing and review after checks. **Custom** allows distinct planner, implementer and reviewer selections. A separate request to the same model does not establish independent human review.
@@ -44,14 +48,13 @@ Synod estimates context per request and tracks usage across the task. The defaul
 
 For the lowest request count choose **Custom** autonomy, **Efficient**, pin your target files and select **Restrict discovery and edits to pinned paths**. Synod prepares this scope locally. One agent call can produce the edit if the first check passes. Pins limit the files Synod supplies and the edits it accepts. They do not sandbox a CLI or its local configuration.
 
-| Check | Host commands in the candidate copy |
-| --- | --- |
-| Node | `node --test` |
-| npm | `npm ci --ignore-scripts --no-audit --no-fund`, then `npm test` |
-| Cargo | `cargo test --workspace --locked` |
-| Python | `python -m unittest discover` |
+## Verification
 
-Read the output and confirm the tests exercised your goal. The npm preset installs dependencies. A model verdict cannot overrule a failing host command.
+Windows project checks require a system-accessible Node 24 or newer. The only permitted command is `node --test --test-isolation=none --permission --allow-fs-read=. --preserve-symlinks --preserve-symlinks-main --test-reporter=tap`. The host reads raw Git blobs in bounded batches, refuses links, and verifies every file against its object ID before and after execution. It provides no Git metadata, checkout filters or dependency installation. Use a self-contained suite. Individual batches are limited to 4 MiB and the entire snapshot to 128 MiB including framing.
+
+A unique [Windows AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation) receives read and execute access to the candidate with no network capabilities. A Windows job limits the process count to one, caps memory and kills the process when the job closes. Node permissions further restrict file and process APIs. A failed sandbox launch stops the task. No unrestricted fallback exists. The npm, Python and Cargo choices remain readable in historical runs. They cannot start a new check. Other hosts support local plan-only tasks.
+
+The host requires exit zero and completed TAP evidence with a passing test. Review the log and the tests for meaningful coverage. Tests can misreport results. Every attempt retains the base, candidate tree, command, exit and bounded log in the private task journal. Only the latest passing evidence for the reviewed tree can authorize publication. Older reviews without bound evidence need a new run. See the [Windows live gate](../development/phase3-live.md) for the repeatable acceptance test.
 
 ## Local HTTP contract
 

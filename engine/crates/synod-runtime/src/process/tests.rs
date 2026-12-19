@@ -39,6 +39,16 @@ fn helper(mode: &str) {
         }
         return;
     }
+    #[cfg(windows)]
+    if mode == "single" {
+        let attempt = command_at(&root, "immediate").status();
+        assert!(
+            !attempt.is_ok_and(|status| status.success()),
+            "descendant escaped job"
+        );
+        println!("child blocked");
+        return;
+    }
     if mode == "immediate" {
         std::process::exit(0);
     }
@@ -319,6 +329,24 @@ fn cancellation_during_startup_and_spawn_errors_are_distinct() {
     }
     #[cfg(windows)]
     assert!(!case.root.join("parent").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn single_process_job_denies_second_executable_and_enforces_deadline() {
+    let case = Fixture::new();
+    let token = CancellationToken::new();
+    let output = single_process_output(&token, &mut case.command("single"), &[], LIMIT).unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("child blocked"));
+    let error = single_process_output(
+        &token,
+        &mut case.command("grandchild"),
+        &[],
+        Duration::from_millis(500),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
 #[cfg(windows)]

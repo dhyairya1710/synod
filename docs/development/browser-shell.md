@@ -19,7 +19,7 @@ Install Edge, Python Playwright, Git and Node. Set `SYNOD_BIN` to the installed 
 | repository-workflows.py | The default uses a loopback fixture. Check stop, plan, repair, revision, reopening Review Centre by keyboard, branch approval, unchanged checkout and index. Set SYNOD_TEST_PICKER=1 for the native folder chooser. |
 | native-workflows.py | Leave SYNOD_TEST_MODEL unset for the controlled single-file fixture. Check cancellation, reconnect, review, rejection, conflict, apply, verification and recovery. |
 
-For a real CLI edit, set `SYNOD_LIVE_RUNNER` to `codex`, `claude`, `agy` or `opencode`, set `SYNOD_LIVE_EDIT=1` and run repository-workflows.py. Optionally specify `SYNOD_LIVE_MODEL`. The test limits edits to a JSON setting and runs a fixed Node test before creating a disposable local branch. The pinned plan is prepared locally. This does not exercise autonomous file discovery. With the picker enabled and the default model, a separate generation probe runs before folder selection. Provider calls may incur charges.
+For a real CLI edit, set `SYNOD_LIVE_RUNNER` to `codex`, set `SYNOD_LIVE_EDIT=1` and run repository-workflows.py. Optionally specify `SYNOD_LIVE_MODEL`. The test limits edits to a JSON setting and runs a fixed Node test before creating a disposable local branch. The pinned plan is prepared locally. This does not exercise autonomous file discovery. With the picker enabled and the default model, a separate generation probe runs before folder selection. Provider calls may incur charges.
 
 ## Optional local providers
 

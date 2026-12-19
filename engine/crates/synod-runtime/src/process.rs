@@ -82,8 +82,23 @@ fn launch(
     command: &mut Command,
     before_start: impl FnOnce(&mut ManagedChild),
 ) -> io::Result<ManagedChild> {
+    launch_with_limit(cancel, command, before_start, false)
+}
+
+fn launch_with_limit(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    before_start: impl FnOnce(&mut ManagedChild),
+    single: bool,
+) -> io::Result<ManagedChild> {
     cancel.check()?;
     let tree = Tree::prepare(command).map_err(ProcessError::Initialize)?;
+    if single {
+        #[cfg(windows)]
+        tree.single_process()?;
+        #[cfg(not(windows))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let mut retries = 2;
     let child = loop {
         cancel.check()?;
@@ -212,6 +227,26 @@ pub fn supervised_output(
     input: &[u8],
     timeout: Duration,
 ) -> io::Result<Output> {
+    capture_output(cancel, command, input, timeout, false)
+}
+
+/// Fail closed on platforms lacking atomic child-process restrictions.
+pub fn single_process_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_output(cancel, command, input, timeout, true)
+}
+
+fn capture_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+    single: bool,
+) -> io::Result<Output> {
     use std::io::Write;
     fn capture(mut reader: impl Read) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -225,12 +260,14 @@ pub fn supervised_output(
         }
         Ok(bytes)
     }
-    let mut child = spawn(
+    let mut child = launch_with_limit(
         cancel,
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
+        |_| {},
+        single,
     )?;
     let mut stdin = child.stdin().expect("piped");
     let stdout = child.stdout().expect("piped");
