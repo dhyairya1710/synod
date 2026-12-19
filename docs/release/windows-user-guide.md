@@ -8,6 +8,16 @@ The installer puts `synod.exe` in `%LOCALAPPDATA%\synod\bin` and adds the folder
 
 For portable use, verify the ZIP, extract all five files and run `.\synod.exe` from the extracted folder. For the commands below, replace `synod` with `.\synod.exe` when using the portable copy.
 
+## Installing the development npm package
+
+With a supported Node.js and your global npm bin directory on PATH, verify the candidate tarball and run `npm.cmd install -g .\dhyairya1710-synod-0.1.1.tgz`. Open a fresh PowerShell in another folder. Run `Get-Command synod -All` to check for competing installs, then `synod`. Use `synod.cmd` if PowerShell blocks the script. Run `npm.cmd uninstall -g @dhyairya1710/synod` to remove the npm launcher and package.
+
+## Upgrading and recovering a review
+
+Stop Synod with Ctrl+C and back up `%LOCALAPPDATA%\synod` outside the installation directory. Keep the backup private. The `bin` folder contains installed files and can be excluded. Use the same Windows account to install the newer MSI over the preview. For portable use, extract the new version to a separate directory. Reopen the same trusted workspace with `synod ui --workspace "C:\path to project"`. Open the saved conversation and check any pending single-file proposal in Review Centre before applying it.
+
+If Synod stops after project checks finish while a Guided task awaits approval, restart it and reopen the task. Inspect the diff and check results again. Approve only the revision you reviewed. A changed proposal needs fresh checks and approval.
+
 ## First conversation with a local server
 
 1. Start a local model server such as Ollama with a chat model installed. Synod includes no model weights.

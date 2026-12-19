@@ -2,6 +2,11 @@ name: Windows Release Build (MSVC)
 
 on:
   workflow_dispatch:
+    inputs:
+      install_run:
+        description: 'Optional Windows build run ID from this branch for an install-only retest'
+        required: false
+        type: string
   push:
     branches: ['release/**']
 
@@ -10,6 +15,7 @@ permissions:
 
 jobs:
   package-windows:
+    if: inputs.install_run == ''
     name: Build & Package Windows x64 (MSVC)
     runs-on: windows-latest
     env:
@@ -79,3 +85,57 @@ jobs:
             release/synod-v0.1.1-windows-x64.msi
             release/MSI_SHA256SUMS.txt
           if-no-files-found: error
+
+  install-windows:
+    name: Standard-user Windows ${{ matrix.route }}
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
+          (needs.package-windows.result == 'success' || inputs.install_run != '') }}
+    needs: package-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [msi, zip, npm, upgrade]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate package run provenance
+        if: inputs.install_run != ''
+        shell: pwsh
+        env:
+          RUN_ID: ${{ inputs.install_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Expected a numeric run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/release-windows.yml' -or
+              $run.event -ne 'workflow_dispatch' -or $run.head_branch -ne $env:GITHUB_REF_NAME -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              ($run.jobs_url -eq $null)) { throw 'Unexpected artifact source' }
+          $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID/jobs" | ConvertFrom-Json
+          if (!($jobs.jobs | Where-Object { $_.name -eq 'Build & Package Windows x64 (MSVC)' -and $_.conclusion -eq 'success' })) {
+            throw 'Package build did not pass'
+          }
+          "Reusing verified package from $($run.head_sha)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: synod-v0.1.1-windows-x64
+          path: release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.install_run || github.run_id }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare test dependencies
+        run: python -m pip install --disable-pip-version-check playwright==1.66.0 pywin32 psutil
+      - name: Test install in a disposable standard account
+        shell: powershell
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: .\tests\e2e\windows-install.ps1 -Route ${{ matrix.route }}

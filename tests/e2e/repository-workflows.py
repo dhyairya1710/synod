@@ -131,8 +131,14 @@ def exercise(page, tmp):
                 }"""), flush=True)
         expect(page.locator('.task-thread h2[role=status]')).to_have_text(text, timeout=5000 if live else 65000)
 
+    def current():
+        return page.evaluate("""async () => {
+            const tasks = window.synodWeb.workspace.tasks;
+            return (await tasks({action:'get',id:(await tasks()).history[0].id})).task;
+        }""")
+
     server = []
-    with serve(binary, root, env, grant=not pick, on_launch=server.append) as (_, link):
+    with serve(binary, root, env, grant=not pick, on_launch=server.append, kill=not live) as (_, link):
         page.goto(link)
         button('Open project' if pick else 'New task').wait_for()
         shot('01-chat')
@@ -222,14 +228,27 @@ def exercise(page, tmp):
         shot('05-narrow-review')
         page.keyboard.press('Escape')
         page.set_viewport_size({'width': 1440, 'height': 900})
+        first = current()
+        assert first['status'] == 'review' and [c['exit'] for c in first['checks']] == [1, 0]
         page.get_by_label('Revision instructions').fill('Use 30 instead, including the test.')
         button('Request revision and rerun checks').click()
-        expect(page.locator('.task-thread')).to_contain_text('Use 30 instead', timeout=30000)
+        # The old review and draft text can both be visible before the POST completes.
+        # Wait for the journaled replacement and the check on its exact tree.
+        page.wait_for_function("""async first => {
+            const t = (await window.synodWeb.workspace.tasks({action:'get', id:first.id})).task;
+            return t.version > first.version && t.status === 'review' && t.tree !== first.tree
+                && t.checks.at(-1)?.tree === t.tree && t.exit === 0;
+        }""", arg={k:first[k] for k in ('id','version','tree')}, timeout=65000)
         status('Ready for your review')
         assert len(calls) == 4
         button('Activity').click()
         expect(page.locator('.task-detail')).to_contain_text('Exit 0')
         shot('06-activity')
+        reviewed = current()
+        assert reviewed['calls'] == 4 and reviewed['base'] == base
+        assert (root / '.git/index').read_bytes() == index
+        assert git('status', '--porcelain') == dirty
+        print('Interrupt at completed review', reviewed['tree'], flush=True)
         assert not git('branch', '--list', 'synod/*')
     with serve(binary, root, env) as (_, link):
         page.goto(link)
@@ -240,6 +259,15 @@ def exercise(page, tmp):
         page.locator('.review-queue .run-row').first.click()
         status('Ready for your review')
         expect(page.locator('.task-detail')).to_contain_text('settings.test.cjs')
+        assert current() == reviewed and len(calls) == 4
+        assert (root / '.git/index').read_bytes() == index
+        for version, tree in [(first['version'], reviewed['tree']), (reviewed['version'], first['tree'])]:
+            rejected = page.evaluate("""async op => {
+                try { await window.synodWeb.workspace.tasks(op); }
+                catch (error) { return error.code; }
+            }""", dict(action='publish', id=reviewed['id'], version=version, tree=tree))
+            assert rejected == 'stale_revision' and current() == reviewed
+            assert not git('branch', '--list', 'synod/*')
         button('Create local branch').click()
         status('Branch created')
         branch = git('branch', '--list', 'synod/*')
@@ -247,6 +275,8 @@ def exercise(page, tmp):
         assert json.loads(git('show', f'{branch}:settings.json'))['pageSize'] == 30
         assert git('rev-parse', 'HEAD') == base
         assert git('rev-parse', f'{branch}^') == base
+        assert git('rev-parse', branch+'^{tree}') == reviewed['tree']
+        print('PASS exact reviewed tree and parent after forced exit, stale approvals rejected', branch)
         assert (root / '.git/index').read_bytes() == index
         assert git('status', '--porcelain') == dirty
         assert (root / 'notes.md').read_text() == 'user work'
