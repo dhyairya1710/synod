@@ -129,12 +129,12 @@ def check():
     # are deliberately unavailable to the MSI and ZIP launch environments.
     def clean():
         block = fresh()
+        if route == 'npm':
+            return block
         extra = [Path(x) for x in block['Path'].split(';') if x and x not in previous.split(';')]
         block['Path'] = os.pathsep.join(map(str, base + extra))
-        for name in ['git', 'cargo', 'rustc'] + ([] if route == 'npm' else ['node', 'npm']):
+        for name in ['git', 'cargo', 'rustc', 'node', 'npm']:
             require(not shutil.which(name, path=block['Path']), 'unexpected dependency ' + name)
-        if route == 'npm':
-            block['NPM_CONFIG_PREFIX'] = str(Path(env['APPDATA']) / 'npm')
         return block
 
     def msi(arg, package):
@@ -195,12 +195,24 @@ def check():
             archive.extractall(portable)
         require(launch(r'.\synod.exe', portable / 'synod.exe', portable, clean()), 'ZIP blocked')
     elif route == 'npm':
-        base.append(node.parent)
         npm = node.with_name('npm.cmd')
         prefix = Path(run(npm, 'prefix', '-g', env=clean(), cwd=folder))
         require(prefix.is_relative_to(Path(env['USERPROFILE'])), 'not a per-user npm installation')
-        # This fresh account has no Node installer-created user PATH yet.
-        base.append(prefix)
+        # Provision the Node prerequisite for this disposable account before
+        # installing Synod. Launch with Windows' actual fresh logon environment.
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment', 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            try:
+                old, kind = winreg.QueryValueEx(key, 'Path')
+            except FileNotFoundError:
+                old, kind = '', winreg.REG_EXPAND_SZ
+            entries = [Path(x) for x in previous.split(';') if x]
+            missing = [str(p) for p in (node.parent, prefix) if p not in entries]
+            if missing:
+                winreg.SetValueEx(key, 'Path', 0, kind, ';'.join([*missing, old]))
+                log('Provisioned Node user PATH before install')
+        require(not shutil.which('synod', path=fresh()['Path']), 'older launcher found')
         log('Node ' + run(node, '--version') + ' with global npm prefix ' + str(prefix))
         run(npm, 'install', '-g', '--offline', '--no-audit', '--no-fund', here / 'candidate.tgz',
             cwd=folder, env=clean())
