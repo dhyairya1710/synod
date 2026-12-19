@@ -384,7 +384,66 @@ fn installed_codex_offline() {
     .unwrap();
     assert_ne!(code, 0);
     // Never print account output, even on a failed assertion.
-    assert!(login.to_ascii_lowercase().contains("not logged in"));
+    let login = login.to_ascii_lowercase();
+    if !login.contains("not logged in") {
+        // Fixed diagnostic vocabulary only. No paths, account details, free
+        // text, environment variables, or provider payloads go into CI logs.
+        let flags: Vec<_> = [
+            "warning",
+            "error",
+            "access is denied",
+            "permission denied",
+            "path",
+            "config",
+            "credential",
+            "keyring",
+            "home",
+            "temporary",
+            "canonical",
+            "directory",
+            "profile",
+            "panicked",
+            "could not update",
+            "cannot find",
+            "refusing",
+            "failed to load",
+            "failed to create",
+            "failed to read",
+            "failed to initialize",
+            "unable to",
+            "argument",
+            "parse",
+            "registry",
+            "executable",
+            "current",
+            "spawn",
+            "forbidden",
+            "sqlite",
+            "sandbox",
+            "too long",
+            "not found",
+            "network",
+            "file",
+            "windows",
+            "os error 2)",
+            "os error 3)",
+            "os error 5)",
+            "os error 32)",
+            "os error 87)",
+            "log",
+            "system",
+            "user",
+            "invalid",
+            "policy",
+            "denied",
+            "workspace",
+            "layer",
+        ]
+        .into_iter()
+        .filter(|s| login.contains(s))
+        .collect();
+        panic!("offline login probe exit {code}, diagnostic categories {flags:?}");
+    }
     scratch.close().unwrap();
 }
 
