@@ -60,7 +60,7 @@ function Options({ initial, agents, apply, close }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      <p>Use trusted native CLIs or a local model. Assigned providers receive task context. Roles stay in this session and in each task’s history. Single-file roles are saved separately per project.</p>
+      <p>Online CLIs have your account’s file and network access. Use trusted installations. Assigned providers receive task context. Roles stay in this session and in each task’s history. Single-file roles are saved separately per project.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
       {value.profile === 'custom' && role('reviewer','Reviewer','reviewerModel')}

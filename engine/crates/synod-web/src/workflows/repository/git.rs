@@ -6,7 +6,7 @@ use std::process::Command;
 use synod_runtime::supervised_output;
 
 #[cfg(windows)]
-mod sandbox;
+pub(super) mod sandbox;
 #[cfg(test)]
 mod tests;
 

@@ -345,11 +345,13 @@ struct Trace {
 // required by the trusted CLI. Never forward project or Synod credentials.
 fn runner_env(cmd: &mut Command, extra: &[&str]) {
     cmd.env_clear();
+    // A writable scratch location for cooperative programs, never a file ACL.
+    if let Some(dir) = cmd.get_current_dir().map(Path::to_owned) {
+        cmd.env("TEMP", &dir).env("TMP", &dir);
+    }
     for key in [
         "SystemRoot",
         "windir",
-        "TEMP",
-        "TMP",
         "HOME",
         "USERPROFILE",
         "APPDATA",
@@ -371,7 +373,7 @@ fn runner_env(cmd: &mut Command, extra: &[&str]) {
     }
 }
 
-fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
+pub(super) fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
     let value = std::str::from_utf8(raw).ok()?.trim();
     let v = match runner {
         "codex" => value.strip_prefix("codex-cli ")?,
@@ -388,11 +390,19 @@ fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
 }
 
 fn version(runner: &str, command: &Command, cancel: &CancellationToken) -> String {
+    #[cfg(windows)]
+    if runner == "codex" {
+        return git::sandbox::codex_version(cancel, Path::new(command.get_program()))
+            .ok()
+            .filter(|(status, _)| *status == 0)
+            .and_then(|(_, raw)| parse_version(runner, raw.as_bytes()))
+            .unwrap_or_default();
+    }
     let mut probe = Command::new(command.get_program());
-    runner_env(&mut probe, &[]);
     probe
         .arg("--version")
         .current_dir(command.get_current_dir().expect("scratch directory"));
+    runner_env(&mut probe, &[]);
     single_process_output(cancel, &mut probe, &[], Duration::from_secs(12))
         .ok()
         .filter(|out| out.status.success())
@@ -443,6 +453,9 @@ fn invoke(
     let mut data = prompt.to_owned();
     match runner {
         "codex" => {
+            if trace.version.is_empty() {
+                return Err("agent_offline_probe");
+            }
             runner_env(&mut cmd, &["CODEX_HOME", "CODEX_CA_CERTIFICATE"]);
             let instructions = codex_instructions(dir.path())?;
             cmd.args([

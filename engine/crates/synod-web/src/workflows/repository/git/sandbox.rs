@@ -1,6 +1,6 @@
-//! Run the fixed Node check with a unique capability-free AppContainer SID.
-//! The temporary AppContainer profile is removed on normal exit. The only new
-//! grant is RX on the disposable candidate. Never retry with a normal token.
+//! One capability-free Windows AppContainer and one private job per launch.
+//! The verifier receives RX on its disposable snapshot. An offline CLI probe
+//! receives a different, empty writable directory. Never retry either unconfined.
 use super::*;
 use std::ffi::OsStr;
 use std::io::{self, Read};
@@ -41,7 +41,12 @@ impl Drop for Sid {
     }
 }
 impl Sid {
-    fn grant(dir: &Path, cancel: &CancellationToken) -> io::Result<Self> {
+    fn grant(
+        dir: &Path,
+        cancel: &CancellationToken,
+        mode: Mode,
+        timeout: Duration,
+    ) -> io::Result<Self> {
         let name = wide(format!(
             "Synod.Check.{}",
             synod_conversation::Uuid::new_v4()
@@ -71,16 +76,20 @@ impl Sid {
             LocalFree(value.cast());
             (sid, text)
         };
+        let access = match mode {
+            Mode::Verifier => "RX",
+            Mode::Offline => "M",
+        };
         let mut cmd = Command::new(Path::new(&system_root()?).join("System32/icacls.exe"));
         cmd.current_dir(dir)
             .arg(dir)
             .arg("/grant")
-            .arg(format!("*{text}:(OI)(CI)RX"));
-        if !supervised_output(cancel, &mut cmd, &[], Duration::from_secs(20))?
+            .arg(format!("*{text}:(OI)(CI){access}"));
+        if !supervised_output(cancel, &mut cmd, &[], timeout.min(Duration::from_secs(20)))?
             .status
             .success()
         {
-            return Err(io::Error::other("Check directory inaccessible"));
+            return Err(io::Error::other("Sandbox directory inaccessible"));
         }
         Ok(sid)
     }
@@ -99,18 +108,35 @@ impl Drop for Attributes {
 }
 
 pub(super) const FLAGS: &str = "--test --test-isolation=none --permission --allow-fs-read=. --preserve-symlinks --preserve-symlinks-main --test-reporter=tap";
+#[derive(Clone, Copy)]
+enum Mode {
+    Verifier,
+    Offline,
+}
+
+struct Run<'a> {
+    dir: &'a Path,
+    exe: &'a Path,
+    line: &'a str,
+    mode: Mode,
+    timeout: Duration,
+}
+
 fn launch(
-    dir: &Path,
-    node: &Path,
+    run: &Run<'_>,
     sid: &Sid,
     input: HANDLE,
     output: HANDLE,
 ) -> io::Result<(OwnedHandle, OwnedHandle)> {
-    let exe = wide(node);
-    let mut line = wide(format!("node.exe {FLAGS}"));
-    let cwd = wide(dir);
-    let mut vars = std::ffi::OsString::from("CI=1\0");
+    let exe = wide(run.exe);
+    let mut line = wide(run.line);
+    let cwd = wide(run.dir);
+    let mut vars = std::ffi::OsString::new();
     for key in [
+        "APPDATA",
+        "CI",
+        "CODEX_HOME",
+        "HOME",
         "LOCALAPPDATA",
         "SystemRoot",
         "TEMP",
@@ -118,12 +144,17 @@ fn launch(
         "USERPROFILE",
         "windir",
     ] {
-        if let Some(value) = std::env::var_os(key) {
-            vars.push(key);
-            vars.push("=");
-            vars.push(value);
-            vars.push("\0");
-        }
+        let value = match (key, run.mode) {
+            ("CI", _) => "1".into(),
+            ("SystemRoot" | "windir", _) => system_root()?,
+            (_, Mode::Offline) => run.dir.as_os_str().to_owned(),
+            ("APPDATA" | "CODEX_HOME" | "HOME", Mode::Verifier) => continue,
+            (_, Mode::Verifier) => std::env::var_os(key).unwrap_or_default(),
+        };
+        vars.push(key);
+        vars.push("=");
+        vars.push(value);
+        vars.push("\0");
     }
     let env = wide(vars);
     let capabilities = SECURITY_CAPABILITIES {
@@ -226,21 +257,51 @@ pub(super) fn run(
     dir: &Path,
     node: &Path,
 ) -> io::Result<(i32, String)> {
-    let sid = Sid::grant(dir, cancel).map_err(|e| io::Error::other(format!("grant {e}")))?;
+    execute(
+        cancel,
+        Run {
+            dir,
+            exe: node,
+            line: &format!("node.exe {FLAGS}"),
+            mode: Mode::Verifier,
+            timeout: Duration::from_secs(300),
+        },
+    )
+}
+
+pub(in crate::workflows::repository) fn codex_version(
+    cancel: &CancellationToken,
+    exe: &Path,
+) -> io::Result<(i32, String)> {
+    let scratch = tempfile::tempdir()?;
+    let result = execute(
+        cancel,
+        Run {
+            dir: scratch.path(),
+            exe,
+            line: "codex.exe --version",
+            mode: Mode::Offline,
+            timeout: Duration::from_secs(12),
+        },
+    );
+    scratch.close()?;
+    result
+}
+
+fn execute(cancel: &CancellationToken, run: Run<'_>) -> io::Result<(i32, String)> {
+    cancel.check()?;
+    let start = Instant::now();
+    let sid = Sid::grant(run.dir, cancel, run.mode, run.timeout)?;
     let (input, eof) = io::pipe()?;
     drop(eof);
     let (reader, output) = io::pipe()?;
     cancel.check()?;
-    let (job, process) = launch(
-        dir,
-        node,
-        &sid,
-        input.as_raw_handle(),
-        output.as_raw_handle(),
-    )
-    .map_err(|e| io::Error::other(format!("launch {e}")))?;
+    if start.elapsed() >= run.timeout {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let (job, process) = launch(&run, &sid, input.as_raw_handle(), output.as_raw_handle())
+        .map_err(|e| io::Error::other(format!("launch {e}")))?;
     drop((input, output));
-    let start = Instant::now();
     std::thread::scope(|scope| {
         let drain = scope.spawn(move || {
             let mut bytes = vec![];
@@ -253,10 +314,22 @@ pub(super) fn run(
         });
         // Drop the last job handle *inside* the scope on every return, before
         // joining the reader. A cancelled check cannot keep the pipe open.
-        let _job = job;
+        // Wait for process termination after closing the kill-on-close job.
+        // The child can close its own pipes early and still hold scratch files.
+        struct Finish<'a>(Option<OwnedHandle>, &'a OwnedHandle);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                drop(self.0.take());
+                // SAFETY: the process handle outlives this guard.
+                unsafe {
+                    WaitForSingleObject(self.1.as_raw_handle(), 5000);
+                }
+            }
+        }
+        let _job = Finish(Some(job), &process);
         loop {
             cancel.check()?;
-            if start.elapsed() > Duration::from_secs(300) {
+            if start.elapsed() >= run.timeout {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             // SAFETY: the parent owns the process handle until after the wait.
@@ -273,4 +346,153 @@ pub(super) fn run(
             }
         }
     })
+}
+
+#[test]
+#[ignore = "requires a trusted Windows Codex install"]
+fn installed_codex_offline() {
+    let exe = executable("codex").unwrap();
+    let (code, result) = codex_version(&CancellationToken::new(), &exe).unwrap();
+    assert_eq!(code, 0);
+    assert!(super::super::agents::parse_version("codex", result.as_bytes()).is_some());
+    let scratch = tempfile::tempdir().unwrap();
+    let (code, login) = execute(
+        &CancellationToken::new(),
+        Run {
+            dir: scratch.path(),
+            exe: &exe,
+            line: "codex.exe login status",
+            mode: Mode::Offline,
+            timeout: Duration::from_secs(20),
+        },
+    )
+    .unwrap();
+    assert_ne!(code, 0);
+    // Never print account output, even on a failed assertion.
+    assert!(login.to_ascii_lowercase().contains("not logged in"));
+    scratch.close().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        net::{TcpListener, TcpStream},
+    };
+
+    // No Node permission flags, CLI deny rules or LLM. Any denials in this
+    // fixture must come from Windows. Only use synthetic paths and content.
+    #[test]
+    fn offline_cli_can_write_scratch_only_and_cannot_reach_listener() {
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("private");
+        fs::write(&marker, "original").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (socket, peer) = listener.accept().unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        drop((client, socket));
+        listener.set_nonblocking(true).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().to_owned();
+        let script = format!(
+            r#"
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const denied = e => ['EACCES','EPERM'].includes(e.code);
+const other = {};
+const port = {};
+assert.equal(process.env.PATH, undefined);
+assert.equal(process.env.SYNOD_CHAT_KEY, undefined);
+assert.equal(process.env.CODEX_HOME, process.cwd());
+assert.equal(fs.readFileSync(0).length, 0);
+fs.writeFileSync('result', 'scratch');
+assert.equal(fs.readFileSync('result','utf8'), 'scratch');
+assert.throws(() => fs.readFileSync(other), denied);
+assert.throws(() => fs.writeFileSync(other,'changed'), denied);
+const socket = require('node:net').connect(port, '127.0.0.1');
+socket.setTimeout(5000, () => socket.destroy(new Error('no OS result')));
+socket.once('connect', () => assert.fail('connected'));
+socket.once('error', e => {{
+  assert(denied(e) || (e.code === 'ETIMEDOUT' && e.syscall === 'connect'
+      && e.address === '127.0.0.1' && e.port === port));
+  console.log('denied');
+}});
+"#,
+            json!(marker),
+            addr.port()
+        );
+        fs::write(path.join("probe.cjs"), script).unwrap();
+        let result = execute(
+            &CancellationToken::new(),
+            Run {
+                dir: &path,
+                exe: &executable("node").unwrap(),
+                line: "node.exe --preserve-symlinks-main probe.cjs",
+                mode: Mode::Offline,
+                timeout: Duration::from_secs(20),
+            },
+        );
+        assert!(
+            path.join("result").exists(),
+            "scratch unavailable: {result:?}"
+        );
+        let (code, log) = result.unwrap();
+        assert_eq!(code, 0, "{log}");
+        assert!(log.contains("denied"));
+        assert_eq!(fs::read_to_string(marker).unwrap(), "original");
+        assert_eq!(fs::read_to_string(path.join("result")).unwrap(), "scratch");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        scratch.close().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn offline_cli_cancel_and_timeout_release_live_scratch() {
+        for stop in [true, false] {
+            let scratch = tempfile::tempdir().unwrap();
+            let path = scratch.path().to_owned();
+            let cancel = CancellationToken::new();
+            fs::write(
+                path.join("wait.cjs"),
+                r#"
+const fs = require('node:fs');
+const fd = fs.openSync('alive','w');
+setInterval(() => fs.writeSync(fd, 'x'), 50);
+"#,
+            )
+            .unwrap();
+            let started = Instant::now();
+            let result = std::thread::scope(|scope| {
+                if stop {
+                    scope.spawn(|| {
+                        while !path.join("alive").exists() {
+                            assert!(started.elapsed() < Duration::from_secs(14));
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        cancel.cancel();
+                    });
+                }
+                execute(
+                    &cancel,
+                    Run {
+                        dir: &path,
+                        exe: &executable("node").unwrap(),
+                        line: "node.exe --preserve-symlinks-main wait.cjs",
+                        mode: Mode::Offline,
+                        timeout: Duration::from_secs(if stop { 20 } else { 5 }),
+                    },
+                )
+            });
+            assert!(path.join("alive").is_file(), "{result:?}");
+            assert_eq!(result.unwrap_err().kind() == io::ErrorKind::TimedOut, !stop);
+            assert_eq!(cancel.is_cancelled(), stop);
+            scratch.close().unwrap();
+            assert!(!path.exists());
+        }
+    }
 }

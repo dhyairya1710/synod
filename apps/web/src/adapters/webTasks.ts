@@ -112,6 +112,7 @@ const messages: Record<string,string> = {
   check_unavailable: 'Install Node 24 or newer to run isolated tests.',
   agent_tool: 'The agent attempted a tool call. Synod accepts text proposals only.',
   agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose an available coding agent.',
+  agent_offline_probe: 'Codex failed its offline Windows check. Verify the native executable and AppContainer support in Setup → Coding agents.',
   agent_version: 'This CLI version has not passed the Windows isolation checks. See Setup → Coding agents for tested versions.',
   isolation_unavailable: 'This task requires a supported Windows sandbox. Start a new Guided task with Node 24 or newer, or choose Ask for a plan only.',
   check_failed: 'The test process could not finish. Check its dependencies and runtime.',

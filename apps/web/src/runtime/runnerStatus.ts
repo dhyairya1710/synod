@@ -60,6 +60,7 @@ export function finding(id: Runner, info?: Discovery, check?: string) {
 
 export function runnerResult(id:Runner, check?:string) {
   const needed = (detail:string) => ({ label:'Setup needed', detail });
+  if (check === 'agent_offline_probe') return needed('Codex failed its offline Windows check. Verify the native executable and AppContainer support, then retry.');
   if (check === 'agent_version') return needed('Check the installed CLI version against the tested version.');
   if (check === 'agent_tool') return needed('This runner attempted a tool call. Only text proposals are accepted.');
   if (check === 'verified') return {label:'Ready', detail:'Provider returned the expected reply this session.'};

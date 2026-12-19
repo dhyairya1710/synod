@@ -44,6 +44,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       <button className="synod-button" type="button" aria-expanded={roles} onClick={() => showRoles(!roles)}>Project roles · Single file</button>
       {roles && <><p>Saved for this project. For repository tasks use Task settings → Custom to assign a planner, implementer and reviewer.</p>{setup.roles}</>}
     </>}
+    <p>Use trusted CLIs only. Online agents run with your Windows account’s file and network access. Codex version checks run offline on Windows. Node tests use a separate Windows sandbox.</p>
     <p>Tests send a fixed prompt without project files or chat history and may use paid tokens. Ready confirms a reply for this selection. Experimental adapters require the exact CLI version shown.</p>
     {error ? <p role="alert">Could not verify runners. Reconnect and refresh discovery.</p> :
       !info ? <p role="status">Looking for native executables…</p> :
