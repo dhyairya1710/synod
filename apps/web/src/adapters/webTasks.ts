@@ -1,6 +1,6 @@
 import { check, projectMessage, relative, response, type ProjectTransport } from './webProject';
 
-export const runners = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity', opencode: 'OpenCode', local: 'Local model' };
+export const runners = { codex: 'Codex', 'codex-api': 'Codex · Restricted API', claude: 'Claude Code', agy: 'Antigravity', opencode: 'OpenCode', local: 'Local model' };
 export const modes = { guided: 'Guided', ask: 'Ask', autonomous: 'Autonomous', custom: 'Custom' };
 export const profiles = { efficient: 'Efficient', balanced: 'Balanced', council: 'Council', custom: 'Custom' };
 export const checks = {
@@ -112,6 +112,11 @@ const messages: Record<string,string> = {
   check_unavailable: 'Install Node 24 or newer to run isolated tests.',
   agent_tool: 'The agent attempted a tool call. Synod accepts text proposals only.',
   agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose an available coding agent.',
+  agent_isolation: 'Restricted Codex stopped. Check Windows AppContainer support, Node 24+ and Codex 0.177.4. No trusted fallback ran.',
+  agent_api_key: 'Add or update the Synod/OpenAI generic credential in Windows Credential Manager with an OpenAI API key. Then test again. ChatGPT sign-in is separate.',
+  agent_broker_network: 'The restricted provider request failed. Check access to api.openai.com and retry.',
+  agent_broker_model: 'Restricted Codex requires API access to gpt-5.3-codex. Check the project’s model permissions.',
+  agent_isolated_roles: 'Restricted Codex requires Guided mode, Efficient execution and the same restricted agent for every role. Use gpt-5.3-codex or leave model IDs blank.',
   agent_offline_probe: 'Codex failed its offline Windows check. Verify the native executable and AppContainer support in Setup → Coding agents.',
   agent_launch: 'Windows could not start the CLI. Check the executable path and launch permissions, then test again.',
   agent_version_timeout: 'The CLI version check timed out. Run the CLI with --version in PowerShell, then retry in Setup → Coding agents.',
@@ -150,6 +155,12 @@ export function defaults(agents: Runner[]): Config {
 
 export function validateConfig(c: Config, agents: Runner[]) {
   if (!agents.length) return 'Install a supported CLI or start a local model server, then refresh.';
+  const assigned = [c.planner,c.runner,c.reviewer];
+  if (assigned.includes('codex-api') && (assigned.some(id => id !== 'codex-api') ||
+    c.mode !== 'guided' || c.profile !== 'efficient' ||
+    [c.model,c.plannerModel,c.reviewerModel].some(id => id && id !== 'gpt-5.3-codex'))) {
+    return taskMessage('agent_isolated_roles');
+  }
   const roles: [Runner,string?][] = [[c.planner,c.plannerModel]];
   if (c.mode !== 'ask') {
     roles.push([c.runner,c.model]);

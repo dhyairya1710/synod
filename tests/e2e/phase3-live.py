@@ -15,13 +15,14 @@ from playwright.sync_api import sync_playwright
 from private_console import private_console, serve, secret
 
 runner = os.environ.get('SYNOD_PHASE4_LIVE') or os.environ.get('SYNOD_PHASE3_LIVE')
-if runner not in ('codex','claude','opencode','agy'):
+if runner not in ('codex','codex-api','claude','opencode','agy'):
     raise SystemExit('Set SYNOD_PHASE4_LIVE to the exact runner to opt into live provider charges.')
 model = os.environ.get('SYNOD_LIVE_MODEL','')
 private_console()
 
 binary = Path(os.environ['SYNOD_BIN']).resolve(strict=True)
-exe = Path(os.environ.get('SYNOD_'+runner.upper()+'_EXE') or shutil.which(runner+'.exe')).resolve(strict=True)
+native = 'codex' if runner == 'codex-api' else runner
+exe = Path(os.environ.get('SYNOD_'+native.upper()+'_EXE') or shutil.which(native+'.exe')).resolve(strict=True)
 edge = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft/Edge/Application/msedge.exe'
 output = Path(os.environ['SYNOD_EVIDENCE']).resolve()
 output.parent.mkdir(parents=True, exist_ok=True)
@@ -281,6 +282,23 @@ def workflow():
         page.locator('.task-thread').wait_for()
         t = wait_task()
         record('discovery', t)
+        if runner=='codex-api':
+            assert any(e.startswith('runner=codex-api version=0.177.4 ') for e in t['events'])
+            if t['status']=='failed':
+                assert t['error'] in ['agent_api_key','agent_quota','agent_broker_model','agent_broker_network','agent_isolation','timeout']
+                assert not t['tree'] and not git('branch','--list','synod/*')
+                assert all(e.startswith('runner=codex-api ') for e in t['events'] if e.startswith('runner='))
+                if t['error']=='agent_api_key':
+                    page.get_by_text('Synod/OpenAI',exact=False).first.wait_for()
+                page.screenshot(path=output.with_suffix('.png'), animations='disabled')
+                report['blocked']=t['error']
+                report['after']=snapshot()
+                assert report['after']==before
+                report['passed']=False
+                save()
+                print('BLOCKED restricted workflow',t['error'],'no fallback, checkout and index unchanged',flush=True)
+                raise SystemExit(3)
+            report['auth']='OpenAI API through host broker'
         assert t['status']=='planned' and sorted(t['paths'])==paths and t['calls']==1 and not t['config']['pins']
         expected=['opencode',runner,'claude'] if case=='roles' else [runner]*3
         assert [t['config'][k] for k in ('planner','runner','reviewer')]==expected
@@ -395,7 +413,10 @@ try:
     assert case in ['workflow','lifecycle','pinned','bad-model','stall','cancel','error','roles','permissions']
     def cli(*args):
         return sp.run([str(exe),*args],cwd=tmp,capture_output=True,timeout=50)
-    if runner=='codex':
+    if runner=='codex-api':
+        assert case=='workflow' and model=='gpt-5.3-codex'
+        account='Restricted API, authentication unverified'
+    elif runner=='codex':
         auth=cli('login','status')
         assert auth.returncode==0 and b'Logged in using ChatGPT' in auth.stdout+auth.stderr
         account='ChatGPT'
@@ -408,8 +429,12 @@ try:
     else:
         auth=cli('auth','list')
         account='No authenticated integrations' if b'No authenticated integrations' in auth.stdout+auth.stderr else 'Integration status unverified'
-    result=cli('--version')
-    version=(result.stdout or result.stderr).decode().strip()
+    if runner=='codex-api':
+        # No second, unrestricted CLI launch. Assert Synod's isolated version event above.
+        version='codex-cli 0.177.4'
+    else:
+        result=cli('--version')
+        version=(result.stdout or result.stderr).decode().strip()
     assert re.fullmatch(r'(codex-cli |opencode v)?[0-9.]+( \(Claude Code\))?',version)
     seed(case in ['workflow','roles'])
     before=snapshot()

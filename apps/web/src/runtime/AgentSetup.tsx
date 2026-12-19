@@ -5,6 +5,7 @@ import { runners, type Discovery, type Runner } from '../adapters/webTasks';
 import type { WebChat } from './webRuntime';
 
 const tested: Partial<Record<Runner, string>> = {
+  'codex-api': 'Codex 0.177.4 · Node 24+ · Guided and Efficient only. The Windows host sends approved text to gpt-5.3-codex. Store a separately billed OpenAI API key as a generic credential named Synod/OpenAI in Windows Credential Manager. ChatGPT login stays separate.',
   claude: '2.1.353 · Safe mode, built-in tools disabled. A gateway reply does not verify Anthropic login.',
   agy: '1.6.1 · Embedded session with deny rules. Allow room for the CLI’s instructions in the context limit.',
   opencode: '2.6.4 · Private server with deny-all tool rules. Set provider/model in Task settings. Only local Qwen JSON tasks tested.',
@@ -44,7 +45,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       <button className="synod-button" type="button" aria-expanded={roles} onClick={() => showRoles(!roles)}>Project roles · Single file</button>
       {roles && <><p>Saved for this project. For repository tasks use Task settings → Custom to assign a planner, implementer and reviewer.</p>{setup.roles}</>}
     </>}
-    <p>Use trusted CLIs only. Online agents run with your Windows account’s file and network access. Codex version checks run offline on Windows. Node tests use a separate Windows sandbox.</p>
+    <p>Codex, Claude Code, Antigravity and OpenCode are trusted integrations with your Windows file and network access. Restricted API runs Codex in a Windows AppContainer. Node tests use a separate sandbox.</p>
     <p>Tests send a fixed prompt without project files or chat history and may use paid tokens. Ready confirms a reply for this selection. Experimental adapters require the exact CLI version shown.</p>
     {error ? <p role="alert">Could not verify runners. Reconnect and refresh discovery.</p> :
       !info ? <p role="status">Looking for native executables…</p> :
@@ -52,6 +53,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
         const result = finding(id,info,status(id));
         const enabled = test && ['unverified','detected'].includes(info.states[id]);
         const restricted = info.project ? !info.project.includes(id) : id !== 'local' && (id !== 'codex' || !info.windows);
+        if (id === 'codex-api' && restricted) return null;
         const missing = id === 'local' && !model(id);
         return <div className="agent-line" key={id}>
           <div>
@@ -63,7 +65,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
           {enabled && !missing && <button type="button" className="task-link" disabled={!!pending}
             aria-label={'Test ' + runners[id]} onClick={() => void test(id)}>Test</button>}
           <p>{enabled && missing ? 'Choose a local chat model or enter a model ID in Task settings.' :
-            <>{enabled && <>{model(id) || 'Default model'} · </>}{result.detail}</>}</p>
+            <>{enabled && <>{model(id) || (id === 'codex-api' ? 'gpt-5.3-codex' : 'Default model')} · </>}{result.detail}</>}</p>
           {!restricted && tested[id] && <p>Experimental · {tested[id]}</p>}
         </div>;
       })}

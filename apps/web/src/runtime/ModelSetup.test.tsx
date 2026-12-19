@@ -2,14 +2,24 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionStatus, ModelDialog } from './ModelSetup';
 import { finding } from './runnerStatus';
-import { parseDiscovery } from '../adapters/webTasks';
+import { defaults, parseDiscovery, validateConfig } from '../adapters/webTasks';
 import { modelFeedback } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 
 describe('browser setup', () => {
+  it('rejects mixed roles, other models and non-guided restricted tasks', () => {
+    const c = defaults(['codex-api']);
+    expect(validateConfig(c,['codex-api'])).toBe('');
+    expect(validateConfig({...c, planner:'codex'},['codex-api','codex'])).toContain('every role');
+    expect(validateConfig({...c, model:'other'},['codex-api'])).toContain('gpt-5.3-codex');
+    expect(validateConfig({...c, mode:'ask'},['codex-api'])).toContain('Guided');
+  });
   it('requires actual generation and distinguishes sign-in, quota and model errors', () => {
-    const data = {version:1, windows:true, states:{codex:'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
+    const data = {version:1, windows:true, states:{codex:'detected','codex-api':'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
     const info = parseDiscovery(data);
+    expect(finding('codex-api',info,'agent_api_key').detail).toContain('Synod/OpenAI');
+    expect(finding('codex-api',info,'agent_isolation').label).toBe('Setup needed');
+    expect(finding('codex-api',info).label).toBe('Detected');
     expect(finding('codex', info).label).toBe('Detected');
     expect(finding('codex', info, 'agent_login')).toMatchObject({label:'Setup needed'});
     expect(finding('codex', info, 'unverified' ).label).toBe('Availability unverified');

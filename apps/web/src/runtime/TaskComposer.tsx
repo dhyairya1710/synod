@@ -60,7 +60,7 @@ function Options({ initial, agents, apply, close }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      <p>Online CLIs have your account’s file and network access. Use trusted installations. Assigned providers receive task context. Roles stay in this session and in each task’s history. Single-file roles are saved separately per project.</p>
+      <p>Only Codex · Restricted API confines the coding CLI in a Windows AppContainer. Other native CLIs run with your Windows account’s file and network access. Assigned providers receive task context. Roles stay in this session and in each task’s history. Single-file roles are saved separately per project.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
       {value.profile === 'custom' && role('reviewer','Reviewer','reviewerModel')}
@@ -103,6 +103,7 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
   const names = {...runners};
   for (const id of agents) {
     const result = readiness.status(id, id === c.runner ? c.model : undefined);
+    if (id !== 'codex-api' && id !== 'local') names[id] += ' · Trusted';
     names[id] += ' · ' + runnerResult(id,result).label;
     if (id !== 'codex' && id !== 'local') names[id] += ' · Experimental';
   }
@@ -148,6 +149,8 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
         : <p className="task-explain">{c.limitToPins && <>Restricted to {c.pins.length} pinned {c.pins.length === 1 ? 'path' : 'paths'}. </>}{
           pinnedPlan ? 'Synod plans locally. After approval it shares pinned source and check output with the agent.' :
           <>Shares your goal and {c.limitToPins ? 'pinned' : 'repository'} paths with {runners[c.planner]}. {readOnly ? 'Stops after the plan.' : 'You approve source access and tests before any edits.'}</>}</p>}
+      {c.runner === 'codex-api' && <p className="task-explain">Experimental · gpt-5.3-codex uses separate API billing.
+        The host sends approved text to OpenAI. A blocked launch stops the task.</p>}
       <div className="task-shortcuts">
         {setup && <button className="task-link" type="button" onClick={setup}>Coding agents &amp; project roles</button>}
       </div>

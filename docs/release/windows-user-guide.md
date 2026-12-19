@@ -28,6 +28,12 @@ If Synod stops after project checks finish while a Guided task awaits approval, 
 
 **Synod server** describes the local application. **Chat model** describes your provider. If the provider is unreachable, start it and check the endpoint. If a model is missing, copy the exact ID from your provider. For an authentication error, check the key in the launching environment.
 
+## Restricted Codex for repository tasks
+
+Choose **Open project → New task → Coding agent → Codex · Restricted API**. This experimental Windows path requires Node 24+, Codex CLI 0.177.4, Guided mode and Efficient execution. It uses gpt-5.3-codex and separate OpenAI API billing. In Windows Credential Manager, add a **Generic Credential** for `Synod/OpenAI` with username `synod` and an OpenAI API key as the password. Never paste a key into a task. Use **Setup → Coding agents → Test** to verify a reply. Remove the credential to disconnect this path.
+
+Normal Codex still uses your CLI account and Windows permissions. Restricted API failures stop the task without switching runners. See [Windows runner permissions](../development/windows-runner-boundary.md).
+
 ## Advanced setup
 
 The default chat endpoint is `http://127.0.0.1:11434/v1/chat/completions`. For another OpenAI-compatible server, set the full endpoint in PowerShell before starting Synod. For example, a local server listening on port 1234 might use

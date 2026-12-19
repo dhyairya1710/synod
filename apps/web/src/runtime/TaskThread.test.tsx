@@ -23,7 +23,7 @@ describe('project tasks', () => {
 
   it('separates project support from discovery and model readiness', () => {
     const info = { version:1, windows:true, project:['claude','agy','opencode'],
-      states:{claude:'detected',agy:'detected',opencode:'detected',local:'unsupported',codex:'missing'} };
+      states:{claude:'detected',agy:'detected',opencode:'detected',local:'unsupported',codex:'missing','codex-api':'missing'} };
     expect(parseDiscovery(info).project).toEqual(info.project);
     expect(() => parseDiscovery({...info,project:['shell']})).toThrow();
     for (const id of ['claude','agy','opencode'] as const) {
@@ -83,7 +83,8 @@ describe('project tasks', () => {
     expect(thread({...run,status:'review',exit:0,tree:'b'.repeat(40),diff:'patch'})).toContain('Create local branch');
     const composer = renderToStaticMarkup(<TaskComposer readiness={{model:()=>'', status:()=>'verified'}} library={{agents:['codex'],git:true,history:[]}} settings={{...run.config,mode:'autonomous'}}
       busy={false} draft="" change={vi.fn()} save={vi.fn()} start={vi.fn()} retry={vi.fn()} select={vi.fn()} back={vi.fn()}/>);
-    expect(composer).toContain('Codex · Ready');
+    expect(composer).toContain('Codex · Trusted · Ready');
+    expect(composer).toContain('Codex · Restricted API · unavailable');
     expect(composer).not.toContain('Recent tasks');
     expect(composer).toContain('Autonomous · unavailable');
     expect(composer).not.toContain('Run task');

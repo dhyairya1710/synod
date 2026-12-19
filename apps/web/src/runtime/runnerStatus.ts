@@ -3,7 +3,7 @@ import { taskMessage } from '../adapters/webTasks';
 import type { Config, Discovery, Runner, Task, TaskAPI } from '../adapters/webTasks';
 
 const signIn = {
-  codex:'Run codex login.', claude:'Run claude auth login.', agy:'Run agy login.',
+  'codex-api':taskMessage('agent_api_key'), codex:'Run codex login.', claude:'Run claude auth login.', agy:'Run agy login.',
   opencode:'Run opencode auth login.', local:'Check the local server key.',
 };
 
@@ -48,8 +48,9 @@ export type RunnerChecks = ReturnType<typeof useRunnerChecks>;
 
 export function finding(id: Runner, info?: Discovery, check?: string) {
   const state = info?.states[id];
-  const variable = 'SYNOD_' + id.toUpperCase() + '_EXE';
-  const binary = id + (info?.windows ? '.exe' : '');
+  const native = id === 'codex-api' ? 'codex' : id;
+  const variable = 'SYNOD_' + native.toUpperCase() + '_EXE';
+  const binary = native + (info?.windows ? '.exe' : '');
   const needed = (detail:string) => ({ label:'Setup needed', detail });
   if (!state) return {label:'Availability unverified', detail:'Discovery has not completed.'};
   if (state === 'invalid_path') return needed('Invalid ' + variable + '. Set it to the absolute path of an existing ' + binary + ' and restart Synod.');
@@ -61,10 +62,12 @@ export function finding(id: Runner, info?: Discovery, check?: string) {
 
 export function runnerResult(id:Runner, check?:string) {
   const needed = (detail:string) => ({ label:'Setup needed', detail });
+  if (check && ['agent_api_key','agent_isolation','agent_broker_model','agent_broker_network','check_unavailable'].includes(check)) return needed(taskMessage(check));
+  if (id === 'codex-api' && check === 'agent_version') return needed('This restricted path requires Codex CLI 0.177.4.');
   if (check === 'agent_offline_probe') return needed('Codex failed its offline Windows check. Verify the native executable and AppContainer support, then retry.');
   if (check === 'agent_version_timeout' || check === 'timeout') {
     const detail = check === 'agent_version_timeout'
-      ? 'Version check timed out. Run ' + id + ' --version in PowerShell, then retry. Sign-in was not tested.'
+      ? 'Version check timed out. Run ' + (id === 'codex-api' ? 'codex' : id) + ' --version in PowerShell, then retry. Sign-in was not tested.'
       : taskMessage(check);
     return { label:'Availability unverified', detail };
   }
