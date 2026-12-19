@@ -116,7 +116,20 @@ impl Settings {
         {
             return Err("isolation_unavailable");
         }
-        for id in [&self.runner, &self.planner, &self.reviewer] {
+        // Isolation cannot be composed with a trusted role on the same task.
+        // Recheck on resumed journals too.
+        let roles = [&self.runner, &self.planner, &self.reviewer];
+        if roles.iter().any(|r| r.as_str() == "codex-api")
+            && (roles.iter().any(|r| r.as_str() != "codex-api")
+                || self.mode != "guided"
+                || self.profile != "efficient"
+                || [&self.model, &self.planner_model, &self.reviewer_model]
+                    .iter()
+                    .any(|m| !matches!(m.as_str(), "" | "gpt-5.3-codex")))
+        {
+            return Err("agent_isolated_roles");
+        }
+        for id in roles {
             if !agents::supported(id) {
                 return Err("agent_restricted");
             }
@@ -150,7 +163,7 @@ impl Task {
                 .any(|r| {
                     !matches!(
                         r.as_str(),
-                        "local" | "codex" | "claude" | "agy" | "opencode"
+                        "local" | "codex" | "codex-api" | "claude" | "agy" | "opencode"
                     )
                 })
         {
@@ -457,6 +470,25 @@ fn test_task() -> Task {
     }))
     .unwrap();
     Task::new("Check the change".into(), config).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn isolated_roles_are_all_or_nothing() {
+    let mut task = test_task().config;
+    task.runner = "codex-api".into();
+    task.model = String::new();
+    assert_eq!(task.authorize(), Err("agent_isolated_roles"));
+    task.planner = task.runner.clone();
+    task.reviewer = task.runner.clone();
+    if cfg!(windows) {
+        assert_eq!(task.authorize(), Ok(()));
+    }
+    task.mode = "ask".into();
+    assert_eq!(task.authorize(), Err("agent_isolated_roles"));
+    task.mode = "guided".into();
+    task.model = "unapproved".into();
+    assert_eq!(task.authorize(), Err("agent_isolated_roles"));
 }
 
 #[test]

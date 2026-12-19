@@ -4,7 +4,7 @@ use super::*;
 use std::{env, path::PathBuf, process::Command};
 use synod_runtime::single_process_output;
 
-const RUNNERS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
+const RUNNERS: [&str; 5] = ["codex", "codex-api", "claude", "agy", "opencode"];
 pub(super) fn executable(name: &str) -> Option<PathBuf> {
     let native = if cfg!(windows) {
         if name == "npm" {
@@ -15,7 +15,7 @@ pub(super) fn executable(name: &str) -> Option<PathBuf> {
     } else {
         name.to_owned()
     };
-    if name == "codex" {
+    if matches!(name, "codex" | "codex-api") {
         return synod_conversation::codex_executable().ok();
     }
     if RUNNERS.contains(&name)
@@ -36,6 +36,7 @@ pub(super) fn executable(name: &str) -> Option<PathBuf> {
 }
 
 fn issue(name: &str) -> &'static str {
+    let name = if name == "codex-api" { "codex" } else { name };
     if env::var_os(format!("SYNOD_{}_EXE", name.to_uppercase())).is_some() {
         return "invalid_path";
     }
@@ -108,7 +109,7 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T> {
 }
 
 #[derive(Default)]
-struct Reply {
+pub(super) struct Reply {
     text: String,
     input: usize,
     output: usize,
@@ -466,7 +467,7 @@ fn version(
     trace: &mut Trace,
 ) -> Result<()> {
     #[cfg(windows)]
-    if runner == "codex" {
+    if matches!(runner, "codex" | "codex-api") {
         let (code, raw) = git::sandbox::codex_version(cancel, Path::new(command.get_program()))
             .map_err(|e| match (cancel.is_cancelled(), e.kind()) {
                 (true, _) => "cancelled",
@@ -477,7 +478,11 @@ fn version(
         if code != 0 {
             return Err("agent_offline_probe");
         }
-        return require_version(runner, trace, raw.as_bytes(), &[]);
+        require_version("codex", trace, raw.as_bytes(), &[])?;
+        if runner == "codex-api" && trace.version != "0.177.4" {
+            return Err("agent_version");
+        }
+        return Ok(());
     }
     let mut probe = Command::new(command.get_program());
     probe
@@ -517,6 +522,19 @@ fn codex_instructions(dir: &Path) -> Result<String> {
     Ok(format!("model_instructions_file={quoted}"))
 }
 
+#[cfg(windows)]
+pub(super) fn verified_reply(bytes: &[u8], answer: &Value) -> Result<Reply> {
+    let mut reply = decode("codex", bytes)?;
+    if answer["text"].as_str().map(str::trim) != Some(reply.text.trim()) {
+        return Err("invalid_response");
+    }
+    let usage = &answer["usage"];
+    reply.input = count(&usage["input_tokens"]);
+    reply.output = count(&usage["output_tokens"]);
+    reply.cached = count(&usage["input_tokens_details"]["cached_tokens"]);
+    Ok(reply)
+}
+
 fn invoke(
     runner: &str,
     model: &str,
@@ -525,6 +543,9 @@ fn invoke(
     trace: &mut Trace,
     timeout: Duration,
 ) -> Result<Reply> {
+    if runner == "codex-api" && !cfg!(windows) {
+        return Err("agent_restricted");
+    }
     let mut cmd = Command::new(executable(runner).ok_or_else(|| match issue(runner) {
         "invalid_path" => "invalid_agent_path",
         "shim" => "agent_shim",
@@ -543,6 +564,16 @@ fn invoke(
     admission?;
     trace.exit = None;
     trace.admitted = true;
+    #[cfg(windows)]
+    if runner == "codex-api" {
+        if !matches!(model, "" | "gpt-5.3-codex") {
+            return Err("agent_broker_model");
+        }
+        let (bytes, answer) =
+            git::sandbox::broker::run_turn(cancel, Path::new(cmd.get_program()), prompt, timeout)?;
+        trace.exit = Some(0);
+        return verified_reply(&bytes, &answer);
+    }
     let mut data = prompt.to_owned();
     match runner {
         "codex" => {

@@ -1227,6 +1227,7 @@ dependencies = [
  "getrandom",
  "hyper",
  "hyper-util",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",

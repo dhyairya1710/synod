@@ -2,6 +2,7 @@
 //! The verifier receives RX on its disposable snapshot. An offline CLI probe
 //! receives a different, empty writable directory. Never retry either unconfined.
 use super::*;
+pub(in crate::workflows::repository) mod broker;
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::os::windows::{
@@ -127,6 +128,7 @@ fn launch(
     sid: &Sid,
     input: HANDLE,
     output: HANDLE,
+    stderr: Option<HANDLE>,
 ) -> io::Result<(OwnedHandle, OwnedHandle)> {
     let exe = wide(run.exe);
     let mut line = wide(run.line);
@@ -161,7 +163,8 @@ fn launch(
         AppContainerSid: sid.0,
         ..Default::default()
     };
-    let handles = [input, output];
+    let mut handles = vec![input, output];
+    handles.extend(stderr);
     // SAFETY: use a fresh job, set limits before launch, and attach it atomically.
     // Only the two pipe ends in the explicit allowlist may be inherited.
     unsafe {
@@ -191,7 +194,7 @@ fn launch(
         let list = storage.as_mut_ptr().cast();
         checked(InitializeProcThreadAttributeList(list, 3, 0, &mut size))?;
         let _guard = Attributes(list);
-        for handle in handles {
+        for &handle in &handles {
             checked(SetHandleInformation(
                 handle,
                 HANDLE_FLAG_INHERIT,
@@ -202,7 +205,7 @@ fn launch(
             (
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                 handles.as_ptr().cast(),
-                size_of_val(&handles),
+                size_of_val(handles.as_slice()),
             ),
             (
                 PROC_THREAD_ATTRIBUTE_JOB_LIST,
@@ -233,7 +236,7 @@ fn launch(
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = input;
         si.StartupInfo.hStdOutput = output;
-        si.StartupInfo.hStdError = output;
+        si.StartupInfo.hStdError = stderr.unwrap_or(output);
         let mut pi = PROCESS_INFORMATION::default();
         checked(CreateProcessW(
             exe.as_ptr(),
@@ -299,8 +302,14 @@ fn execute(cancel: &CancellationToken, run: Run<'_>) -> io::Result<(i32, String)
     if start.elapsed() >= run.timeout {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let (job, process) = launch(&run, &sid, input.as_raw_handle(), output.as_raw_handle())
-        .map_err(|e| io::Error::other(format!("launch {e}")))?;
+    let (job, process) = launch(
+        &run,
+        &sid,
+        input.as_raw_handle(),
+        output.as_raw_handle(),
+        None,
+    )
+    .map_err(|e| io::Error::other(format!("launch {e}")))?;
     drop((input, output));
     std::thread::scope(|scope| {
         let drain = scope.spawn(move || {
