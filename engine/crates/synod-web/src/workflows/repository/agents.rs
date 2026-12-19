@@ -83,7 +83,7 @@ pub(crate) fn discovery(chat: &synod_conversation::Service) -> Value {
 // Admission here is separate from detection. A native adapter also has
 // to pass its version gate before it can receive a probe or task input.
 pub(super) fn supported(id: &str) -> bool {
-    id == "local" || (cfg!(windows) && id == "codex")
+    id == "local" || (cfg!(windows) && matches!(id, "codex" | "claude"))
 }
 
 pub(super) fn available(host: &Workflows) -> Vec<&'static str> {
@@ -175,7 +175,17 @@ fn decode(runner: &str, bytes: &[u8]) -> Result<Reply> {
                 }
                 _ => {}
             },
-            "claude" if kind == "result" && event["is_error"] == false => {
+            "claude" if kind == "result" => {
+                if event["is_error"] != false || finished {
+                    return Err("agent_failed");
+                }
+                if event["permission_denials"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+                    || event["num_turns"].as_u64().is_some_and(|n| n != 1)
+                {
+                    return Err("agent_tool");
+                }
                 finished = true;
                 out.text = event["result"].as_str().unwrap_or_default().into();
                 out.report(&event["usage"], true);
@@ -347,6 +357,7 @@ fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
     let value = std::str::from_utf8(raw).ok()?.trim();
     let v = match runner {
         "codex" => value.strip_prefix("codex-cli ")?,
+        "claude" => value.strip_suffix(" (Claude Code)")?,
         _ => return None,
     };
     (v.len() <= 32
@@ -438,7 +449,26 @@ fn invoke(
             ]);
         }
         "claude" => {
+            if trace.version != "2.1.353" {
+                return Err("agent_version");
+            }
+            // Safe mode retains provider selection and auth. Bare mode drops
+            // OAuth. Neither an allowed tool list nor a prompt is a deny rule.
+            runner_env(
+                &mut cmd,
+                &[
+                    "CLAUDE_CONFIG_DIR",
+                    "ANTHROPIC_BASE_URL",
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                ],
+            );
             cmd.args([
+                "--safe-mode","--permission-mode","dontAsk","--permission-prompts","none",
+                "--disable-slash-commands",
                 "-p",
                 "--output-format",
                 "json",
@@ -733,6 +763,25 @@ mod tests {
                 ("done", 10, 2, 5)
             );
             assert!(decode(id, br#"{"type":"error"}"#).is_err());
+        }
+    }
+    #[test]
+    fn claude_accepts_only_a_single_clean_turn() {
+        assert_eq!(
+            parse_version("claude", b"2.1.353 (Claude Code)").as_deref(),
+            Some("2.1.353")
+        );
+        for bad in [
+            json!({"permission_denials":[{"tool":"Read"}]}),
+            json!({"num_turns":2}),
+            json!({"is_error":true}),
+        ] {
+            let mut event = json!({"type":"result","is_error":false,"result":"ok","num_turns":1});
+            event
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(decode("claude", &serde_json::to_vec(&event).unwrap()).is_err());
         }
     }
     #[test]
