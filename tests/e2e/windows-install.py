@@ -196,12 +196,22 @@ def check():
         require(launch(r'.\synod.exe', portable / 'synod.exe', portable, clean()), 'ZIP blocked')
     elif route == 'npm':
         npm = node.with_name('npm.cmd')
-        prefix = Path(run(npm, 'prefix', '-g', env=clean(), cwd=folder))
-        require(prefix.is_relative_to(Path(env['USERPROFILE'])), 'not a per-user npm installation')
+        def global_prefix():
+            return Path(run(npm, 'prefix', '-g', env=fresh(), cwd=folder)).resolve()
+
+        prefix = global_prefix()
+        home = Path(env['USERPROFILE']).resolve()
+        if not prefix.is_relative_to(home):
+            log('Preinstalled Node has a non-user prefix. Setting a user npm prefix before install.')
+            target = Path(env['APPDATA']) / 'npm'
+            run(npm, 'config', 'set', 'prefix', str(target), '--location=user', env=fresh(), cwd=folder)
+            prefix = global_prefix()
+            require(prefix == target.resolve(), 'user npm prefix not effective')
+        require(prefix.is_relative_to(home), 'not a per-user npm installation')
         # Provision the Node prerequisite for this disposable account before
         # installing Synod. Launch with Windows' actual fresh logon environment.
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment', 0,
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, 'Environment', 0,
                             winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
             try:
                 old, kind = winreg.QueryValueEx(key, 'Path')
@@ -212,6 +222,8 @@ def check():
             if missing:
                 winreg.SetValueEx(key, 'Path', 0, kind, ';'.join([*missing, old]))
                 log('Provisioned Node user PATH before install')
+        require(prefix in [Path(p).resolve() for p in fresh()['Path'].split(';') if p],
+                'Windows logon PATH lacks the Node global bin')
         require(not shutil.which('synod', path=fresh()['Path']), 'older launcher found')
         log('Node ' + run(node, '--version') + ' with global npm prefix ' + str(prefix))
         run(npm, 'install', '-g', '--offline', '--no-audit', '--no-fund', here / 'candidate.tgz',

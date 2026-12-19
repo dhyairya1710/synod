@@ -27,7 +27,7 @@ Stop on a nonzero exit. Verification includes TypeScript, lint, frontend tests a
 
 Dispatch the Windows workflow for the branch under review. Leave `install_run` empty for release evidence. A numeric ID reruns the install matrix against an existing successful packaging job on the same branch. Use that only for test development and record both SHAs.
 
-Each route gets a separate hosted VM and fresh non-admin account. The image includes developer tools. MSI and ZIP tests exclude Git, Rust and Node from the launch PATH, keeping any user PATH changes made by the installer. The npm account uses the installed x64 Node.js and a per-user global prefix. These checks supplement a desktop with no development tools installed.
+Each route gets a separate hosted VM and fresh non-admin account. The image includes developer tools. MSI and ZIP tests exclude Git, Rust and Node from the launch PATH, keeping any user PATH changes made by the installer. The npm account uses the installed x64 Node.js. If its default prefix is outside the new profile, the fixture configures a per-user npm prefix. The account has that directory on its Windows PATH before the package install. Each new PowerShell uses the Windows logon environment. These checks supplement a desktop with no development tools installed.
 
 Windows Server rejected both preview and candidate per-user installs with code 1625. On disposable hosted images with no explicit MSI policy, the fixture provisions support for unmanaged installations for the duration of the MSI tests. The account stays unprivileged. Never run the provisioning script on a workstation. If a device policy blocks MSI, contact the administrator.
 
