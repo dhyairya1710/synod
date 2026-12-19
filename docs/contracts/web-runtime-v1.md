@@ -1,10 +1,10 @@
 # Local web runtime v1
 
-Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. Phase 04C adds [authenticated native conversations](conversation-http-v1.md) through the server-owned helper. Phase 04D connects the browser composer and native history. ASTRA-013 adds [authorized project inspection and reviewed single-file workflows](workflow-http-v1.md). The terminal remains unavailable.
+Phase 04A provides a loopback transport and authenticated metadata. Phase 04B connects the [React runtime](frontend-runtime-v1.md#browser-session-lifecycle) to those read-only APIs. The desktop [conversation host](conversation-v1.md), Boss and [Rust execution runtime](rust-runtime-v1.md) retain their existing owners. Phase 04C adds [authenticated native conversations](conversation-http-v1.md) through the server-owned helper. Phase 04D connects the browser composer and native history. ASTRA-013 adds [authorized project inspection and reviewed single-file workflows](workflow-http-v1.md). The development build adds a Windows folder picker and [repository tasks](repository-tasks.md). The terminal remains unavailable.
 
 ## Launch and lifecycle
 
-Run `synod ui` for conversations or pass `--workspace <directory>` to authorize one project. The CLI also accepts `--port 0` (the default), an explicit port through 65535, and `--no-open`. There is no host flag. UI startup ignores the global `--db`. Only an explicit project opens the private workflow journal. The current working directory grants no project access.
+Run `synod ui` for conversations or pass `--workspace <directory>` to authorize one project. The CLI also accepts `--port 0` (the default), an explicit port through 65535, and `--no-open`. There is no host flag. UI startup ignores the global `--db`. An explicit project argument or an approved native selection opens the private workflow journal. The current working directory grants no project access.
 
 1. [Bind](../../engine/crates/synod-web/src/server.rs) only to IPv4 `127.0.0.1`. Derive the exact authority from the bound socket. An occupied port fails before browser launch. Retry with `--port 0`.
 2. Generate two independent 32-byte values using OS randomness. Failure aborts startup. Print only the public origin and stop hint on stdout.

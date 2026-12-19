@@ -1,7 +1,8 @@
 """Real local model walkthrough for Windows. Requires Edge & Python Playwright.
 Set SYNOD_BIN to the extracted executable or the installed synod.cmd shim.
 Set SYNOD_TEST_MODEL to an installed loopback model and SYNOD_SCREENSHOTS to
-an evidence directory. Never uses a remote API key, paid endpoint or user store.
+an evidence directory. By default uses a local model. SYNOD_TEST_CODEX=1
+opts into hosted Codex requests using the CLI login and synthetic inputs.
 """
 import ctypes
 import json
@@ -34,6 +35,7 @@ from playwright.sync_api import sync_playwright
 kernel = ctypes.windll.kernel32
 binary = Path(os.environ['SYNOD_BIN']).resolve(strict=True)
 model = os.environ['SYNOD_TEST_MODEL']
+hosted = os.environ.get('SYNOD_TEST_CODEX') == '1'
 out = Path(os.environ['SYNOD_SCREENSHOTS'])
 out.mkdir(parents=True, exist_ok=True)
 seen = set()
@@ -43,7 +45,7 @@ edge = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft/Edge/Application/msedg
 
 
 @contextmanager
-def server(profile):
+def server(profile, project=None):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('SYNOD_')}
     env['LOCALAPPDATA'] = str(profile)
     # Use the host default, 127.0.0.1:11434, without any credentials.
@@ -53,6 +55,8 @@ def server(profile):
                'synod.cmd ui --no-open; exit $LASTEXITCODE']
     else:
         cmd = [str(binary), 'ui', '--no-open']
+    if project:
+        cmd += ['--workspace', str(project)]
     output = os.open('CONOUT$', os.O_RDWR | os.O_BINARY)
     handle = ctypes.c_void_p(msvcrt.get_osfhandle(output))
     proc = sp.Popen(cmd, cwd=Path.home(), env=env, stdin=sp.PIPE,
@@ -145,7 +149,7 @@ def walk(profile):
                 setup.wait_for()
                 assert 'Connect a chat model' in page.locator('body').inner_text()
                 assert 'SYNOD_CHAT_URL' not in page.locator('body').inner_text()
-                assert not button('IDE').count()
+                assert not button('Files').count()
                 check('01-first-run')
                 stage = 'keyboard and focus'
                 setup.focus()
@@ -204,9 +208,94 @@ def walk(profile):
     assert not errors
 
 
+def codex_walk(profile):
+    global stage
+    root = profile.parent / 'Synod test project'
+    root.mkdir()
+    sp.run(['git', 'init', '-q', root], check=True)
+    target = root / 'settings.json'
+    original = b'{"pageSize":10}\n'
+    target.write_bytes(original)
+    for step in ('chat', 'project', 'restore'):
+        stage = step
+        with server(profile, root if step != 'chat' else None) as link, fresh_browser() as browser:
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            page.set_default_timeout(130000)
+            def button(name):
+                return page.get_by_role('button', name=name, exact=True)
+            def shot(name):
+                assert '#' not in page.url
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                page.screenshot(path=out / (name + '.png'))
+                print('PASS', name, flush=True)
+            page.goto(link)
+            if step == 'chat':
+                button('Set up model').first.click()
+                page.get_by_role('button', name=re.compile('OpenAI Codex')).click()
+                option = page.locator('#codex-model')
+                page.get_by_text('Signed in', exact=False).first.wait_for(timeout=30000)
+                ids = option.locator('option').all_text_contents()[1:]
+                assert ids and model in ids
+                print('Codex catalog', len(ids), 'models', flush=True)
+                key = '@codex/' + model
+                option.select_option(key)
+                shot('01-codex')
+                page.set_viewport_size({'width': 360, 'height': 800})
+                shot('02-narrow')
+                button('Save model').click()
+                page.set_viewport_size({'width': 1440, 'height': 900})
+                field = page.get_by_role('textbox', name='Message Synod')
+                field.fill('What is 11 plus 12? Answer in one simple sentence.')
+                with page.expect_response(lambda r: r.url.endswith('/messages') and r.request.method=='POST') as response:
+                    field.press('Enter')
+                events = [json.loads(line[6:]) for line in response.value.body().splitlines() if line.startswith(b'data: ')]
+                print('Codex deltas', sum(e['type']=='delta' for e in events), events[-1]['type'], flush=True)
+                assert events[-1]['message']['status']=='complete'
+                answer = events[-1]['message']['content']
+                assert '23' in answer
+                page.get_by_text(answer, exact=True).first.wait_for()
+                shot('03-answer')
+            else:
+                page.get_by_role('button', name=re.compile('Chat model')).first.click()
+                page.get_by_text('Signed in', exact=False).first.wait_for(timeout=30000)
+                assert page.locator('#codex-model').input_value()==key
+                page.keyboard.press('Escape')
+                button('Files').click()
+                button('settings.json').click()
+                page.locator('.project-preview pre').wait_for()
+                provider = page.get_by_label('Team provider', exact=True)
+                if step=='project':
+                    provider.select_option('codex')
+                    for label in ('Boss','Implementer'):
+                        page.get_by_label(label,exact=True).select_option(key,timeout=30000)
+                    button('Save roles').click()
+                page.locator('.boss-heading [role=status]').filter(has_text='Ready').wait_for(timeout=30000)
+                assert provider.input_value()=='codex'
+                assert page.get_by_label('Boss',exact=True).input_value()==key
+                shot('04-roles-' + step)
+                if step=='restore':
+                    continue
+                stage='plan'
+                page.get_by_label('Development task').fill('Change pageSize from 10 to 24. Preserve the one line and final newline.')
+                button('Ask Boss AI').click()
+                button('Start Implementer').or_(page.get_by_text('Execution failed',exact=True)).wait_for()
+                assert '24' in page.locator('.boss-plan').inner_text(timeout=5000) and target.read_bytes()==original
+                shot('05-plan')
+                stage='proposal'
+                button('Start Implementer').click()
+                button('Approve and apply').or_(page.get_by_text('Execution failed',exact=True)).wait_for()
+                diff=page.locator('.rc-diff-pane').inner_text(timeout=5000)
+                assert '24' in diff and '10' in diff and target.read_bytes()==original
+                shot('06-review')
+                button('Reject changes').click()
+                page.get_by_text('Proposal rejected',exact=True).first.wait_for()
+                assert target.read_bytes()==original
+                print('PASS hosted rejection left original intact',flush=True)
+
+
 try:
     with tempfile.TemporaryDirectory(prefix='Synod preview ') as temp:
-        walk(Path(temp) / 'clean profile')
+        (codex_walk if hosted else walk)(Path(temp) / 'clean profile')
 except Exception as exc:
     print('FAIL', stage, type(exc).__name__,
           [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__])

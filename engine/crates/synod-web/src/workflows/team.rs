@@ -27,6 +27,14 @@ pub(super) struct Team {
 }
 
 impl Team {
+    pub(super) fn origin(&self, chat: &Service) -> Option<String> {
+        if self.provider == "codex" {
+            Some("codex".to_owned())
+        } else {
+            chat.workflow_origin()
+        }
+    }
+
     pub fn matches(&self, origin: &str, models: &[String]) -> bool {
         let mut names = std::collections::HashSet::new();
         let enabled = self.agents.iter().filter(|a| a.enabled).count();
@@ -56,14 +64,20 @@ impl Team {
             })
             && self.agents.iter().map(|a| a.guidance.len()).sum::<usize>() <= 32768
             && self.provider == origin
+            && models
+                .iter()
+                .all(|id| synod_conversation::codex_model(id) == (origin == "codex"))
             && [&self.boss, &self.implementer].iter().all(|name| {
                 !name.is_empty() && crate::model_preference::valid(name) && models.contains(name)
             })
     }
 
     pub async fn check(&self, chat: &Service) -> Result<()> {
-        let origin = chat.workflow_origin().ok_or("role_unavailable")?;
-        let check = chat.check_model("").await.map_err(|_| "role_unavailable")?;
+        let origin = self.origin(chat).ok_or("role_unavailable")?;
+        let check = chat
+            .check_model(if origin == "codex" { "@codex" } else { "" })
+            .await
+            .map_err(|_| "role_unavailable")?;
         if !self.matches(&origin, &check.models) {
             return Err("role_unavailable");
         }
@@ -92,8 +106,13 @@ impl Workflows {
         input: Option<Team>,
         models: Vec<String>,
         status: &str,
+        hosted: bool,
     ) -> Result<Value> {
-        let provider = self.chat.workflow_origin();
+        let provider = if hosted {
+            Some("codex".to_owned())
+        } else {
+            self.chat.workflow_origin()
+        };
         if let Some(choice) = input {
             if state.active.is_some() {
                 return Err("workspace_busy");

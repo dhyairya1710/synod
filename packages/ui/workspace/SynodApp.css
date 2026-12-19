@@ -1,4 +1,3 @@
-.app-root { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--synod-canvas); font-size: var(--synod-body); }
 .app-root[data-native='true'] :is(.window-bar,.rail-brand) { -webkit-app-region: drag; }
 .app-root[data-native='true']:has(dialog[open]) :is(.window-bar,.rail-brand),
 .app-root[data-native='true'] :is(button,select,input,textarea,dialog,.segmented,.window-controls,.app-terminal-pane) { -webkit-app-region: no-drag; }
@@ -11,7 +10,6 @@
 .app-terminal-pane { position: absolute; z-index: 8; top: 62px; right: 12px; bottom: 12px; max-width: calc(100% - 24px); display: flex; overflow:visible; border:1px solid var(--synod-border-strong); background: var(--synod-surface); border-radius: var(--synod-radius-panel); box-shadow: -12px 8px 40px var(--synod-shadow); transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease); }
 .app-terminal-pane[hidden] { display: none; }
 .terminal-resizer { position: absolute; inset: 12px auto 12px -12px; width: 32px; touch-action: none; z-index: 1; cursor: col-resize; }
-.workspace-loading { display: grid; place-items: center; flex: 1; color: var(--synod-text-secondary); }
 .app-toast-stack, .synod-announcement { max-width: calc(100vw - 32px); overflow-wrap: anywhere; position: fixed; z-index: 20; bottom: 20px; left: 50%; transform: translateX(-50%); pointer-events: none; }
 .app-toast, .synod-toast { display: flex; align-items: center; gap: var(--synod-space-2); padding: var(--synod-space-2) var(--synod-space-4); border-radius: var(--synod-radius-control); background: var(--synod-surface-hover); border: 1px solid var(--synod-border-strong); font-size: var(--synod-small); transition: opacity var(--synod-dur-panel) var(--synod-ease), transform var(--synod-dur-panel) var(--synod-ease); }
 .app-toast.is-error { color: var(--synod-err); }

@@ -2,39 +2,93 @@ name: Windows Release Build (MSVC)
 
 on:
   workflow_dispatch:
+    inputs:
+      install_run:
+        description: 'Optional Windows build run ID from this branch for an install-only retest'
+        required: false
+        type: string
   push:
     branches: ['release/**']
 
+permissions:
+  contents: read
+
 jobs:
+  codex-compatibility:
+    if: inputs.install_run == ''
+    name: Restricted Codex on Windows Server 2022
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify restricted Codex capability and OS controls
+        shell: pwsh
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: ./tests/e2e/windows-codex.ps1
+
   package-windows:
+    if: inputs.install_run == ''
     name: Build & Package Windows x64 (MSVC)
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Prepare workspace-drive TEMP for Windows Cargo tests
-        shell: pwsh
-        run: |
-          $tmp = Join-Path "${{ runner.temp }}" "cargo-tmp"
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-          "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install npm dependencies
         run: npm ci --ignore-scripts
+      - name: Verify restricted Codex capability and OS controls
+        id: restricted
+        shell: pwsh
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: ./tests/e2e/windows-codex.ps1
       - name: Run full verification suite (MSVC)
         run: npm run verify
       - name: Build release embedded binary (MSVC)
         run: npm run build:embedded -- --release
       - name: Run embedded web smoke test
         run: node tests/e2e/embedded-web-smoke.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run repository workflow in Edge with a loopback provider
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.66.0
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          $env:SYNOD_BIN = (Resolve-Path .\engine\target\release\synod.exe).Path
+          $env:SYNOD_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'workflow-captures'
+          python tests/e2e/repository-workflows.py
+      - name: Verify the packaged restriction matches the native preflight
+        env:
+          EXPECTED_BLOCK: ${{ steps.restricted.outputs.expected }}
+        shell: pwsh
+        run: |
+          $root = Get-Item (Join-Path $env:ProgramFiles 'Synod-Test-Codex')
+          $env:SYNOD_CODEX_EXE = (Get-ChildItem -LiteralPath $root.FullName -Recurse -Filter codex.exe).FullName
+          python -m pip install --disable-pip-version-check psutil
+          if ($LASTEXITCODE) { throw 'psutil install failed' }
+          $env:SYNOD_BIN = (Resolve-Path .\engine\target\release\synod.exe).Path
+          $env:SYNOD_PHASE4_LIVE = 'codex-api'
+          $env:SYNOD_LIVE_MODEL = 'gpt-5.3-codex'
+          $env:SYNOD_EVIDENCE = Join-Path $root.FullName 'no-key.json'
+          python tests/e2e/phase3-live.py
+          if ($LASTEXITCODE -ne 3) { throw 'Expected the no-credential run to be blocked' }
+          $report = Get-Content -Raw $env:SYNOD_EVIDENCE | ConvertFrom-Json
+          if (!$env:EXPECTED_BLOCK -or $report.blocked -ne $env:EXPECTED_BLOCK) { throw 'Unexpected failure stage' }
+          Write-Output "PASS restricted selection blocked in Edge with $env:EXPECTED_BLOCK"
+          exit 0
       - name: Package Windows ZIP, npm tarball, and checksums
         run: node scripts/package-release.mjs
       - name: Pack the launcher using the verified ZIP
@@ -54,21 +108,75 @@ jobs:
         shell: pwsh
         run: |
           Get-FileHash .\engine\target\release\synod.exe -Algorithm SHA256 | Format-List
-          Get-FileHash .\release\synod-v0.1.0-windows-x64.zip -Algorithm SHA256 | Format-List
-          Get-FileHash .\release\dhyairya1710-synod-0.1.0.tgz -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\synod-v0.1.1-windows-x64.zip -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\dhyairya1710-synod-0.1.1.tgz -Algorithm SHA256 | Format-List
           Get-Content .\release\SHA256SUMS.txt
           Get-Content .\release\NPM_SHA256SUMS.txt
-          Get-FileHash .\release\synod-v0.1.0-windows-x64.msi -Algorithm SHA256 | Format-List
+          Get-FileHash .\release\synod-v0.1.1-windows-x64.msi -Algorithm SHA256 | Format-List
           Get-Content .\release\MSI_SHA256SUMS.txt
       - name: Upload Windows release archives
         uses: actions/upload-artifact@v4
         with:
-          name: synod-v0.1.0-windows-x64
+          name: synod-v0.1.1-windows-x64
           path: |
-            release/synod-v0.1.0-windows-x64.zip
+            release/synod-v0.1.1-windows-x64.zip
             release/SHA256SUMS.txt
-            release/dhyairya1710-synod-0.1.0.tgz
+            release/dhyairya1710-synod-0.1.1.tgz
             release/NPM_SHA256SUMS.txt
-            release/synod-v0.1.0-windows-x64.msi
+            release/synod-v0.1.1-windows-x64.msi
             release/MSI_SHA256SUMS.txt
           if-no-files-found: error
+
+  install-windows:
+    name: Standard-user Windows ${{ matrix.route }}
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
+          (needs.package-windows.result == 'success' || inputs.install_run != '') }}
+    needs: package-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [msi, zip, npm, upgrade]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate package run provenance
+        if: inputs.install_run != ''
+        shell: pwsh
+        env:
+          RUN_ID: ${{ inputs.install_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Expected a numeric run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/release-windows.yml' -or
+              $run.event -ne 'workflow_dispatch' -or $run.head_branch -ne $env:GITHUB_REF_NAME -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              ($run.jobs_url -eq $null)) { throw 'Unexpected artifact source' }
+          $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID/jobs" | ConvertFrom-Json
+          if (!($jobs.jobs | Where-Object { $_.name -eq 'Build & Package Windows x64 (MSVC)' -and $_.conclusion -eq 'success' })) {
+            throw 'Package build did not pass'
+          }
+          "Reusing verified package from $($run.head_sha)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: synod-v0.1.1-windows-x64
+          path: release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.install_run || github.run_id }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare test dependencies
+        run: python -m pip install --disable-pip-version-check playwright==1.66.0 pywin32 psutil
+      - name: Test install in a disposable standard account
+        shell: powershell
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: .\tests\e2e\windows-install.ps1 -Route ${{ matrix.route }}

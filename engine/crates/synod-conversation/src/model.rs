@@ -165,6 +165,9 @@ fn request_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 pub(crate) fn model(s: &str) -> bool {
+    if crate::codex::valid(s) {
+        return true;
+    }
     (1..=120).contains(&s.len())
         && (s.as_bytes()[0].is_ascii_alphanumeric() || s.starts_with('_'))
         && s.bytes()
@@ -326,19 +329,42 @@ pub(crate) struct PromptMessage {
     pub content: String,
 }
 
-pub(crate) fn prompt(messages: &[Message]) -> Vec<PromptMessage> {
+// Approximate the text in UTF-8 with room for role and message framing.
+// The actual tokenizer and any hidden template are provider-specific.
+fn estimated_tokens(content: &str) -> usize {
+    content.len().div_ceil(3) + 8
+}
+
+pub(crate) fn prompt(
+    previous: &[Message],
+    newest: &str,
+    input_tokens: Option<usize>,
+) -> Result<Vec<PromptMessage>> {
     let system = include_str!("system.txt").replace("\r\n", "\n");
-    let mut budget = 96_000 - units(&system);
+    // The output reservation is already removed from input_tokens. Preserve the
+    // existing content limit too, including when there is no model window hint.
+    let mut tokens_left = input_tokens
+        .unwrap_or(usize::MAX)
+        .checked_sub(estimated_tokens(&system) + estimated_tokens(newest))
+        .ok_or(Error::InvalidInput)?;
+    let mut units_left = 96_000usize
+        .checked_sub(units(&system) + units(newest))
+        .ok_or(Error::InvalidInput)?;
     let mut history = Vec::new();
-    for pair in messages.chunks(2).rev() {
+    for pair in previous.as_chunks::<2>().0.iter().rev() {
         if pair.iter().any(|m| m.status != Status::Complete) {
             continue;
         }
         let size = pair.iter().map(|m| units(&m.content)).sum::<usize>();
-        if size > budget {
+        let tokens = pair
+            .iter()
+            .map(|m| estimated_tokens(&m.content))
+            .sum::<usize>();
+        if size > units_left || tokens > tokens_left {
             break;
         }
-        budget -= size;
+        units_left -= size;
+        tokens_left -= tokens;
         for m in pair.iter().rev() {
             history.push(PromptMessage {
                 role: if m.role == Role::User {
@@ -355,7 +381,11 @@ pub(crate) fn prompt(messages: &[Message]) -> Vec<PromptMessage> {
         content: system,
     });
     history.reverse();
-    history
+    history.push(PromptMessage {
+        role: "user",
+        content: newest.to_owned(),
+    });
+    Ok(history)
 }
 
 #[cfg(test)]
@@ -379,7 +409,7 @@ mod tests {
                 Status::Complete
             };
         }
-        let history = prompt(&r.messages[..11]);
+        let history = prompt(&r.messages[..10], &r.messages[10].content, None).unwrap();
         assert_eq!(history.len(), 8);
         assert_eq!(history[0].role, "system");
         assert_eq!(history[1].content, "prompt1");
@@ -387,6 +417,49 @@ mod tests {
         assert_eq!(history[5].content, "prompt4");
         assert_eq!(history[7].content, "prompt5");
         assert!(history.iter().map(|m| units(&m.content)).sum::<usize>() <= 96_000);
+    }
+    #[test]
+    fn window_reserves_system_and_latest_input_before_whole_exchanges() {
+        let mut r = Record::new(None).unwrap();
+        for (key, question, answer) in [
+            ("1", "earliest", "skip"),
+            ("2", "small", "🌿"),
+            ("3", "bad", "stopped"),
+        ] {
+            r.admit(Submission {
+                content: question.into(),
+                model: "chat".into(),
+                request_id: key.into(),
+            })
+            .unwrap();
+            let reply = r.messages.last_mut().unwrap();
+            reply.content = answer.into();
+            reply.status = if key == "3" {
+                Status::Stopped
+            } else {
+                Status::Complete
+            };
+        }
+        let latest = "  new message 🌐\n";
+        let system = include_str!("system.txt").replace("\r\n", "\n");
+        let required = estimated_tokens(&system) + estimated_tokens(latest);
+        let with_pair = required + estimated_tokens("small") + estimated_tokens("🌿");
+        let messages = prompt(&r.messages, latest, Some(with_pair)).unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            [system.as_str(), "small", "🌿", latest]
+        );
+        let messages = prompt(&r.messages, latest, Some(with_pair - 1)).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.last().unwrap().content, latest);
+        assert!(prompt(&r.messages, latest, Some(required)).is_ok());
+        assert!(matches!(
+            prompt(&r.messages, latest, Some(required - 1)),
+            Err(Error::InvalidInput)
+        ));
     }
     #[test]
     fn validates_bounds_and_unicode_titles() {

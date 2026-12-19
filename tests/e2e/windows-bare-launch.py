@@ -78,12 +78,15 @@ def wait_for(handle, pattern, timeout=30):
 
 
 @contextmanager
-def powershell(cwd, restricted):
+def powershell(cwd, restricted, environment=None):
     command = ['powershell.exe']
     if restricted:
         command += ['-ExecutionPolicy', 'Restricted']
-    proc = sp.Popen(command, cwd=cwd, env=user_environment(),
-                    creationflags=sp.CREATE_NEW_CONSOLE)
+    hidden = sp.STARTUPINFO()
+    hidden.dwFlags |= sp.STARTF_USESHOWWINDOW
+    hidden.wShowWindow = sp.SW_HIDE
+    proc = sp.Popen(command, cwd=cwd, env=environment or user_environment(),
+                    creationflags=sp.CREATE_NEW_CONSOLE, startupinfo=hidden)
     try:
         # The shell gets its own console. Never send input or Ctrl+C to a user's window.
         for _ in range(100):

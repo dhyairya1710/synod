@@ -82,8 +82,23 @@ fn launch(
     command: &mut Command,
     before_start: impl FnOnce(&mut ManagedChild),
 ) -> io::Result<ManagedChild> {
+    launch_with_limit(cancel, command, before_start, None)
+}
+
+fn launch_with_limit(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    before_start: impl FnOnce(&mut ManagedChild),
+    limit: Option<ProcessLimit>,
+) -> io::Result<ManagedChild> {
     cancel.check()?;
     let tree = Tree::prepare(command).map_err(ProcessError::Initialize)?;
+    if let Some(_limit) = limit {
+        #[cfg(windows)]
+        tree.limit(_limit as u32)?;
+        #[cfg(not(windows))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let mut retries = 2;
     let child = loop {
         cancel.check()?;
@@ -203,6 +218,98 @@ impl Drop for ManagedChild {
             let _ = self.terminate();
         }
     }
+}
+
+/// Execute a host-selected program with bounded pipes, cancellation and a wall-clock deadline.
+pub fn supervised_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_output(cancel, command, input, timeout, None)
+}
+
+/// Fail closed on platforms lacking atomic child-process restrictions.
+pub fn single_process_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_output(cancel, command, input, timeout, Some(ProcessLimit::Single))
+}
+
+#[derive(Clone, Copy)]
+enum ProcessLimit {
+    Single = 1,
+    PrivateServer = 2,
+}
+
+/// A trusted CLI with one embedded helper process. Both die with the same
+/// job on cancellation, parent exit, timeout, or loss of the host process.
+pub fn private_server_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_output(
+        cancel,
+        command,
+        input,
+        timeout,
+        Some(ProcessLimit::PrivateServer),
+    )
+}
+
+fn capture_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+    limit: Option<ProcessLimit>,
+) -> io::Result<Output> {
+    use std::io::Write;
+    fn capture(mut reader: impl Read) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        reader
+            .by_ref()
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        io::copy(&mut reader, &mut io::sink())?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err(io::Error::other("Command output limit reached"));
+        }
+        Ok(bytes)
+    }
+    let mut child = launch_with_limit(
+        cancel,
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        |_| {},
+        limit,
+    )?;
+    let mut stdin = child.stdin().expect("piped");
+    let stdout = child.stdout().expect("piped");
+    let stderr = child.stderr().expect("piped");
+    std::thread::scope(|scope| {
+        let write = scope.spawn(move || stdin.write_all(input));
+        let out = scope.spawn(|| capture(stdout));
+        let err = scope.spawn(|| capture(stderr));
+        let status = child.wait(cancel, Some(timeout))?;
+        let written = write.join().expect("stdin");
+        if status.success() {
+            written?;
+        }
+        Ok(Output {
+            status,
+            stdout: out.join().expect("stdout")?,
+            stderr: err.join().expect("stderr")?,
+        })
+    })
 }
 
 pub(crate) fn output(cancel: &CancellationToken, command: &mut Command) -> io::Result<Output> {

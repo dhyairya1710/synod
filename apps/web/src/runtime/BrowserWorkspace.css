@@ -1,5 +1,5 @@
 /* The browser uses a single setup dialog, including for new conversations. */
-.browser-chat .web-server, .browser-chat .web-model-status {
+.browser-chat .web-model-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17,7 +17,6 @@
   line-height: 1.5;
   color: var(--synod-text-secondary);
 }
-.browser-chat .chat-shell .composer-chip:not(.folder-choice) { max-width: 48%; }
 .browser-chat .chat-shell .composer-chip.label-choice { order: 0; color: var(--synod-text-secondary); }
 .browser-chat .chat-shell .chat-composer-wrap { max-height: 65dvh; overflow-y: auto; }
 .browser-chat .task-rail :is(.rail-item,.run-row) small {
@@ -25,15 +24,25 @@
   color: var(--synod-text-secondary);
   font-size: var(--synod-label);
 }
-.browser-chat .run-row i { display: none; }
-.browser-chat .rail-slot[data-open=true], .browser-chat .task-rail { width: 256px; }
 .browser-chat .rail-overlay { padding: 0; border: 0; }
 .web-label p { color: var(--synod-text-secondary); margin-block: 16px; }
-.web-model { font-size: var(--synod-body); }
+.web-model { font-size: var(--synod-body); max-height: 92dvh; overflow: auto; }
+.web-model .provider-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 20px 0; }
+.provider-options button {
+  text-align: left; padding: 12px; color: var(--synod-text); font-weight: 600;
+  background:var(--synod-track); border:1px solid var(--synod-border-strong); border-radius:12px;
+}
+.provider-options button[aria-pressed=true] { background: var(--synod-active); border-color: var(--synod-red); }
+.provider-options small { display: block; font-weight: 400; font-size: var(--synod-small); margin-top: 4px; line-height: 1.4; }
+.provider-options button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.web-model-status span { max-width: min(32vw, 340px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) {
+  .web-model .provider-options { grid-template-columns: 1fr; }
+  .web-model .provider-options button { padding: 8px 12px; }
+}
 .web-model label { display: block; font-weight: 600; margin-bottom: 8px; }
 .web-model p { margin-top: 10px; color: var(--synod-text-secondary); line-height: 1.6; }
 .web-model :is(p, summary) { font-size: var(--synod-small); }
-.web-model .dialog-heading p { margin-top: 6px; }
 .web-model select { margin-bottom: 12px; text-overflow: ellipsis; }
 .web-model details { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--synod-border-strong); }
 .web-model summary { cursor: pointer; line-height: 32px; }
@@ -42,31 +51,12 @@
 .web-model code { color: var(--synod-text); font-size: var(--synod-small); overflow-wrap: anywhere; }
 .web-model p[role=alert], .web-delete button:last-child { color: var(--synod-err); }
 .web-delete button + button { margin-left: 8px; }
-@container studio (max-width: 959px) {
-  .browser-chat .studio .window-bar {
-    flex-wrap: wrap;
-    min-height: 82px;
-    height: auto;
-    padding: 8px 10px 4px;
-    gap: 4px;
-  }
-  .browser-chat .studio-status {
-    display: flex;
-    order: 1;
-    width: 100%;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0;
-    padding: 0;
-  }
-}
 @container chat (max-width: 540px) {
   .browser-chat .chat-shell .composer-chip.label-choice { max-width: 32px; padding-inline: 8px; }
   .browser-chat .chat-shell .composer-chip.label-choice span { display: none; }
 }
 @media (max-width: 500px) {
   .browser-chat .chat-header-title-wrap { flex: 1 1 130px; }
-  .browser-chat .web-server svg { display: none; }
   .browser-chat .web-model-status { padding-inline: 2px; }
   .web-model-actions .synod-button { padding-inline: 8px; }
 }

@@ -33,14 +33,22 @@ impl Tree {
             job,
             assigned: false,
         };
-        tree.configure(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        tree.configure(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)?;
         command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
         Ok(tree)
     }
 
-    fn configure(&self, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+    pub(super) fn limit(&self, active: u32) -> io::Result<()> {
+        self.configure(
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            active,
+        )
+    }
+
+    fn configure(&self, flags: JOB_OBJECT_LIMIT, active: u32) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = flags;
+        limits.BasicLimitInformation.ActiveProcessLimit = active;
         // SAFETY: the job is live and the initialized limits match the class
         // and byte count. Windows copies them during this call.
         let ok = unsafe {
@@ -111,7 +119,7 @@ impl Tree {
 
     pub(super) fn release(&self, child: &mut Child) -> io::Result<ExitStatus> {
         let status = child.wait()?;
-        self.configure(0)?;
+        self.configure(0, 0)?;
         Ok(status)
     }
 
@@ -141,7 +149,10 @@ impl Tree {
     #[cfg(test)]
     pub(super) fn deny_assignment(&self) {
         // A zero active-process quota forces a real OS assignment failure.
-        self.configure(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
-            .unwrap();
+        self.configure(
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            0,
+        )
+        .unwrap();
     }
 }

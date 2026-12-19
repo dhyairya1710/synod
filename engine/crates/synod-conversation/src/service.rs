@@ -145,7 +145,7 @@ impl Service {
         }
     }
     pub async fn check_model(&self, selected: &str) -> Result<ModelCheck> {
-        if !selected.is_empty() && !model::model(selected) {
+        if !selected.is_empty() && selected != "@codex" && !model::model(selected) {
             return Err(Error::UnsupportedModel);
         }
         Ok(self.provider.check(selected).await)
@@ -168,6 +168,19 @@ impl Service {
         input: String,
         emit: impl FnMut(&str),
     ) -> Result<()> {
+        self.generate_isolated_with_usage(model, system, input, emit)
+            .await
+            .map(|_| ())
+    }
+
+    /// Same tool-free handoff, returning usage only when supplied by the model host.
+    pub async fn generate_isolated_with_usage(
+        &self,
+        model: &str,
+        system: &str,
+        input: String,
+        emit: impl FnMut(&str),
+    ) -> Result<Option<Usage>> {
         if !model::model(model) {
             return Err(Error::UnsupportedModel);
         }
@@ -185,7 +198,12 @@ impl Service {
             },
         ];
         self.provider
-            .generate(self.provider.client()?, model.to_owned(), messages, emit)
+            .generate(
+                self.provider.client(model)?,
+                model.to_owned(),
+                messages,
+                emit,
+            )
             .await
     }
 
@@ -301,12 +319,18 @@ impl Service {
             if s.jobs.len() >= MAX_JOBS {
                 return Err(Error::Capacity);
             }
-            let client = service.provider.client()?;
+            // An oversized new turn must not reserve an idempotency key,
+            // change the title, or dispatch a generation without a user message.
+            let messages = prompt(
+                &record.messages,
+                &input.content,
+                service.provider.input_budget(),
+            )?;
+            let client = service.provider.client(&input.model)?;
             let model = input.model.clone();
             let index = record.requests.len();
             record.admit(input)?;
             let reply = record.messages[2 * index + 1].clone();
-            let messages = prompt(&record.messages[..2 * index + 1]);
             let (cancel, signal) = watch::channel(false);
             let (finish, done) = watch::channel(None);
             let (events, _) = broadcast::channel(64);
@@ -395,7 +419,7 @@ impl Generation {
                 biased;
                 _ = self.signal.changed() => Ok(()),
                 result = timeout(Duration::from_secs(120), generate) => {
-                    result.unwrap_or(Err(Error::DeliveryUnknown))
+                    result.unwrap_or(Err(Error::DeliveryUnknown)).map(|_|())
                 }
                 _ = checkpoint => unreachable!(),
             }

@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bootstrap, createRuntime } from './createRuntime';
-import { RuntimeProvider } from './RuntimeProvider';
+import { BrowserRoot } from './BrowserRoot';
 import { WebStatusView } from './WebStatus';
 import { webRuntime, type WebTransport } from './webRuntime';
 
@@ -34,7 +34,7 @@ describe('web discovery and isolation', () => {
     const initial = bootstrap();
     if (initial.state !== 'web') throw Error('Missing web connection');
     const html = renderToStaticMarkup(
-      <StrictMode><RuntimeProvider initial={initial}>workspace</RuntimeProvider></StrictMode>,
+      <StrictMode><BrowserRoot initial={initial} /></StrictMode>,
     );
     expect(html).toContain('Connecting to Synod');
     expect(html).not.toContain('workspace');
@@ -52,12 +52,12 @@ describe('web discovery and isolation', () => {
     vi.stubGlobal('window', { location: { hash: '' }, document: { querySelector: () => ({}) } });
     const missing = bootstrap();
     expect(missing).toEqual({ state: 'error', kind: 'web', reason: 'missing' });
-    const markup = renderToStaticMarkup(<RuntimeProvider initial={missing}>workspace</RuntimeProvider>);
+    const markup = renderToStaticMarkup(<BrowserRoot initial={missing} />);
     expect(markup).toContain('new launch link');
     expect(markup).not.toMatch(/Open demo|workspace|Retry connection/);
     const standalone = createRuntime(browser);
     expect(standalone.state).toBe('unavailable');
-    const standaloneHtml = renderToStaticMarkup(<RuntimeProvider initial={standalone}>workspace</RuntimeProvider>);
+    const standaloneHtml = renderToStaticMarkup(<BrowserRoot initial={standalone} />);
     expect(standaloneHtml).toContain('Local server unavailable');
     expect(standaloneHtml).not.toMatch(/Open demo|Open simulated demo|desktop app/);
   });
@@ -80,7 +80,7 @@ describe('web discovery and isolation', () => {
     expect(status).toEqual({ state: 'connected', capabilities: { ...capabilities, conversation: true } });
     const html = renderToStaticMarkup(<WebStatusView status={status} />);
     expect(html).toContain('Synod local server connected');
-    expect(html).toContain('Awaiting browser support');
+    expect(html).toContain('This server did not provide a chat session');
     expect(html).not.toMatch(/textarea|<input|private|Open demo|<button/);
     off();
   });

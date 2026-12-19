@@ -1,14 +1,44 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionStatus, ModelDialog } from './ModelSetup';
+import { finding } from './runnerStatus';
+import { defaults, parseDiscovery, validateConfig } from '../adapters/webTasks';
 import { modelFeedback } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 
 describe('browser setup', () => {
+  it('rejects mixed roles, other models and non-guided restricted tasks', () => {
+    const c = defaults(['codex-api']);
+    expect(validateConfig(c,['codex-api'])).toBe('');
+    expect(validateConfig({...c, planner:'codex'},['codex-api','codex'])).toContain('every role');
+    expect(validateConfig({...c, model:'other'},['codex-api'])).toContain('gpt-5.3-codex');
+    expect(validateConfig({...c, mode:'ask'},['codex-api'])).toContain('Guided');
+  });
+  it('requires actual generation and distinguishes sign-in, quota and model errors', () => {
+    const data = {version:1, windows:true, states:{codex:'detected','codex-api':'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
+    const info = parseDiscovery(data);
+    expect(finding('codex-api',info,'agent_api_key').detail).toContain('Synod/OpenAI');
+    expect(finding('codex-api',info,'agent_scratch_home').label).toBe('Unavailable');
+    expect(finding('codex-api',info,'agent_isolation').label).toBe('Setup needed');
+    expect(finding('codex-api',info).label).toBe('Detected');
+    expect(finding('codex', info).label).toBe('Detected');
+    expect(finding('codex', info, 'agent_login')).toMatchObject({label:'Setup needed'});
+    expect(finding('codex', info, 'unverified' ).label).toBe('Availability unverified');
+    expect(finding('codex', info, 'verified').label).toBe('Ready');
+    expect(finding('codex', info, 'agent_quota').detail).toContain('Usage limit');
+    expect(finding('codex', info, 'agent_model').detail).toContain('Model rejected');
+    expect(finding('codex', info, 'available').label).toBe('Availability unverified');
+    expect(finding('local',info).label).toBe('Availability unverified');
+    expect(finding('agy',info).detail).toContain('SYNOD_AGY_EXE');
+    expect(finding('claude',info).detail).toMatch(/shim/);
+    expect(finding('opencode',info).label).toBe('Setup needed');
+    expect(() => parseDiscovery({...data,states:{...data.states,codex:'ready'}})).toThrow();
+  });
+
   it('separates Synod from provider reachability, metadata and completed generation', () => {
     const status = (model: string, state?: Parameters<typeof ConnectionStatus>[0]['status']) =>
       renderToStaticMarkup(<ConnectionStatus model={model} status={state} open={vi.fn()} />);
-    expect(status('')).toContain('Synod server · Connected');
+    expect(status('')).toContain('Setup');
     expect(status('')).toContain('Chat model · Not set');
     expect(status('model')).toContain('Chat model · Not checked');
     expect(status('model', 'reachable')).toContain('Provider reachable');
@@ -37,6 +67,8 @@ describe('browser setup', () => {
       save={vi.fn()} close={vi.fn()} />);
     const [main, advanced] = html.split('<details>');
     expect(main).toContain('Model ID');
+    expect(main).toContain('OpenAI Codex');
+    expect(main).toContain('Local server');
     expect(main).toContain('Test connection');
     expect(main).not.toMatch(/SYNOD_CHAT|11434|demo|sample project|password/i);
     expect(advanced).toContain('Advanced setup');

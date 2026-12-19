@@ -3,21 +3,19 @@ name: synod-ui
 description: Interaction, typography, color and accessibility standards for the SYNOD workspace. Read before editing apps/ or packages/ui/.
 ---
 
-# SYNOD desktop UI
+# Synod browser and desktop UI
 
-## Workspace
+## Browser workspace
 
-- Keep the sidebar at 256px. Collapse it into a top-left toggle. Below 960px use a light-dismiss dialog for task navigation. Keep New task, search, recent goals, Terminal and Settings reachable. Mark window chrome draggable and all controls, sheets and dialogs no-drag.
-- Flow and Simple are the defaults. Show the prompt, human-readable phases, live answers, file counts and approval in a centered reading column up to 760px. Keep feedback and step selection in a single bottom composer. Retain drafts per task and step during async updates.
-- New tasks enter the Boss interview, confirm the brief and wait for separate boundary approval before Plan. Existing engine runs retain their own step controls. Approve & continue approves exactly the selected step and runs eligible work. Honor dependency and review gates. Undo changes reviews an available snapshot command. Never claim a rollback before the engine confirms it.
-- Mount Graph on demand. Preserve selection and zoom when switching views. Show readable status text and keep badges visible for long identifiers.
-- Simple uses Plan, Build, Verify, Done, Ready for your review and Needs attention. Dev exposes agent picks, concurrency, shell checks, revisions, retries, raw events and Rollback. Keep technical metadata out of Simple.
-- Open Output, Changes or Stream in a right sheet around 42% of the viewport. Cover the reader on narrow screens. Remember scroll and diff page per step and revision. Mount at most 150 diff lines per page. Keep Stop accessible during streaming.
-- Preserve the existing terminal session when hidden. Ctrl/Cmd + backtick toggles the drawer from home, Flow and Graph. Keep workspace shortcuts out of the terminal. Never simulate shell access in the browser preview.
+- Read PRODUCT.md and DESIGN.md. Use one chat-first workspace. Keep project access, new tasks, chat history, settings and stop controls reachable. Keep the sidebar at 256px. Below 960px use a light-dismiss navigation dialog.
+- Use the centered reader up to 760px wide and one composer per active task. Retain drafts through async updates and navigation. Distinguish a project grant from a chat label.
+- Show scope, check commands and the selected autonomy mode before execution. Preserve the host's approval and revision gates. Separate single-file checks from actual project test evidence. Never claim publication or rollback before the host confirms it.
+- Open Plan, Activity, Changes and Usage in a right sheet around 42% of the viewport. Allow a full-width diff. Cover the reader on narrow screens. Track diff position per revision and mount at most 150 lines per page. Keep Stop accessible.
+- Use #101112 canvas, #151617 navigation, #1C1D1F surfaces, #2B2D30 dividers, #F1F1EF primary text, #A6A8AC secondary text and #F28B64 accent. Pair statuses with words. Use 8–12px control corners and a 20px composer. Coalesce streams to one render per animation frame.
 
-## Monochrome
+## Legacy Electron and demo
 
-Use #000000 for canvas, #111111 for surfaces, #262626 for dividers, #FFFFFF for primary text, actions and focus rings, and #A3A3A3 for muted text. Pair statuses with text. Use 16–20px corners for elevated surfaces and 22px for the composer. Follow boss/templates/AGENTS.md for the interaction contract. Coalesce streams to one render per animation frame.
+Mark window chrome draggable and controls no-drag. Keep the existing terminal session when hidden. Keep workspace shortcuts out of the terminal. Preserve the Boss interview and distinct boundary approval. Mount Graph on demand and preserve selection and zoom. Never simulate shell access in a live browser session. Keep demo activity clearly labeled.
 
 ## Typography
 
@@ -28,7 +26,7 @@ Use local @fontsource-variable packages through packages/ui/styles/fonts.ts. Kee
 The sidebar and sheet enter from their respective edges so users can track what opened.
 Reading, keyboard actions, live data and tab changes remain still.
 
-- Use only transform or opacity for animation. Use 180–240ms cubic-bezier(0.22,1,0.36,1) for drawers. Resolve keyboard interactions and reduced motion immediately. Restrict hover to fine pointers. No continuous decorative loops.
+- Use only transform or opacity for animation. Use 180â€“240ms cubic-bezier(0.22,1,0.36,1) for drawers. Resolve keyboard interactions and reduced motion immediately. Restrict hover to fine pointers. No continuous decorative loops.
 - Prefer native controls, labeled dialogs with closedby="any", focus restoration and inset #FFFFFF focus-visible rings. Keep targets at least 32px and text contrast at least 4.5:1. Use a polite status for phase changes without announcing every chunk.
-- Verify Enter, Shift+Enter, Escape, Ctrl/Cmd+N, Ctrl/Cmd+K, Ctrl/Cmd+backtick, graph arrows, step actions and keyboard resize. Exercise narrow and wide windows from 360 to 1920px, long IDs, oversized diffs, locked defaults, empty histories, running and failed tasks.
-- Review captured home, Flow with Changes, Graph and narrow screens. Run npx tsc -b, npx vitest run, npm run lint and npm run build. Check the file preview and desktop renderer for errors.
+- Verify Enter, Shift+Enter, Escape and the shortcuts advertised on each surface. Exercise narrow and wide windows from 360 to 1920px, long IDs, oversized diffs, empty histories, missing tools, running and failed tasks.
+- Inspect chat, plan, activity, diff, recovery and narrow-screen captures. Run npm run typecheck, npm test, npm run lint and npm run build. Use the embedded browser workflow for real project testing.

@@ -2,37 +2,24 @@
 <!-- impeccable:product-schema 1 -->
 
 ## Platform
-Windows-first Electron desktop workspace with a separate, offline browser preview. The preview can be opened from the project index.
-
-## Stack
-React, TypeScript, Vite and Electron. The desktop host owns workspace access and task checkpoints. Existing engine runs use Rust and SQLite.
+Synod is a Windows-first local workspace served by a Rust executable in the user's browser. The [public developer preview](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0) supports chat and one-file review. Repository tasks are in development. Keep preview and development claims distinct.
 
 ## Users
-People directing AI-assisted project work, from first-time users copying a goal to developers reviewing changes and diagnosing failed runs.
+Developers who want one place to discuss a change, direct their coding tools and decide what enters a project. People without a configured model should be able to explore the interface and understand what they need.
 
-## Product Purpose
-Help a user take an idea through clarification, planning, file review and verification. Users should be able to predict each disk write and understand what evidence supports the result.
+## Product purpose
+Help users take a goal through scope, plan, implementation, checks and review. Make every consequential action explicit. Keep progress, failures and next steps visible without requiring knowledge of internal services.
 
-## Positioning
-A local-first workspace for directing AI work with explicit control over scope and model handoffs.
+## Operating context
+The Rust host owns project grants, the task journal, command execution and Git operations. The browser owns presentation and typed requests. Chat can work without a project. Electron remains for compatibility and the Orbit walkthrough uses simulated data only.
 
-## Operating Context
-Tasks can span app restarts. Some users work in narrow windows, navigate by keyboard, or have no model server. Setup must be optional, resumable and safe to explore.
+## Principles
+- Start with the conversation. Show task state, access, the selected runner and usage where the user makes decisions.
+- Clarify which paths and context an agent can receive. Make optional roles and additional requests visible.
+- Separate checking saved file contents from testing a project. Show command, evidence and status. Never infer correctness from a generated claim.
+- Protect local edits. A repository task works from committed HEAD and creates a local branch only after explicit approval. The older one-file route writes in place after approval.
+- Preserve drafts and failed-task evidence. Never replay work silently after a disconnect.
+- Keep Synod's ring mark, quiet graphite surfaces, warm accent and readable spacing. Expose technical detail on demand.
 
-## Capabilities and Constraints
-- Desktop supports manual handoffs and named models through a configured endpoint. The preview simulates work in memory.
-- Defaults apply to future tasks. Existing interviews and approved tasks retain their decisions.
-- The setup exercise must never access project files or send prompts. Choosing a default directory saves only a preference.
-- Confirming a live brief writes AGENTS.md. Separate approval starts planning. Users review proposed content before applying it.
-
-## Brand Commitments
-Keep the Synod name, interlocking ring mark, monochrome identity and quiet focus on the task.
-
-## Evidence on Hand
-The product brief, Boss workflow contract, Electron adapters, renderer, README and verification tests define current behavior.
-
-## Product Principles
-Make the first useful action obvious. Separate practice from real work. Protect edits during recovery. Keep common keyboard paths immediate and expose advanced controls on demand.
-
-## Accessibility & Inclusion
-Provide keyboard access, visible focus, persistent labels, reduced motion and textual status alongside symbols. Support 360px-wide windows, large text, long project paths and missing preference storage.
+## Accessibility
+Use text alongside status colors, persistent input labels, visible keyboard focus and reduced motion. Keep navigation, check output, diff review and stopping a task usable at 360px and with large text. See [design standards](DESIGN.md).

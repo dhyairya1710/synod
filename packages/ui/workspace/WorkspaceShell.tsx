@@ -46,6 +46,7 @@ type Props = {
   status: ReactNode;
   tools?: ReactNode;
   controls?: ReactNode;
+  brand?: ReactNode;
   notice?: ReactNode;
   streaming: boolean;
   stop(): void;
@@ -56,7 +57,7 @@ type Props = {
 export function WorkspaceShell({
   view: { mode, change }, active = true, compact, toggleRail, navigation, newChat,
   search, settings, settingsDisabled, browserShortcuts, commands, repo, chooseFolder, review, files, workflows,
-  status, tools, controls, notice, streaming, stop, chat, children,
+  status, tools, controls, brand, notice, streaming, stop, chat, children,
 }: Props) {
   const hasIde = children != null;
   const ide = hasIde && mode === 'ide';
@@ -79,17 +80,17 @@ export function WorkspaceShell({
   const actions: Command[] = [
     { label: 'New chat', run: newChat },
     { label: 'Search history', run: search },
-    { label: ide ? 'Switch to Chat' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode, disabled: !hasIde },
+    { label: ide ? 'Switch to Chat' : brand ? 'Files' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode, disabled: !hasIde },
     ...(review ? [{ label: 'Review Centre', run: review }] : []),
     ...(files ? [{ label: 'Files', run: files }] : []),
-    { label: 'Settings', run: settings, disabled: settingsDisabled },
+    { label: brand ? 'Setup' : 'Settings', run: settings, disabled: settingsDisabled },
     ...commands,
   ].filter(item => !item.disabled && item.label.toLowerCase().includes(query.trim().toLowerCase()));
   const selected = Math.min(index, actions.length - 1);
 
   function switchMode() {
     change(ide ? 'chat' : 'ide');
-    requestAnimationFrame(() => bar.current?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus());
+    requestAnimationFrame(() => bar.current?.querySelector<HTMLButtonElement>(brand ? 'button:not([hidden])' : '[aria-pressed=true]')?.focus());
   }
   function openCommands() {
     if (palette.current) {
@@ -135,7 +136,7 @@ export function WorkspaceShell({
       <header className="window-bar">
         <ActionButton className="synod-icon-button open-sidebar" aria-label={compact ? 'Show sidebar' : 'Hide sidebar'}
           aria-expanded={!compact} onClick={toggleRail}><PanelLeft size={17} /></ActionButton>
-        <Wordmark />
+        {brand ?? <Wordmark />}
         {chooseFolder && <ActionButton className="repo-chip" onClick={chooseFolder}
           aria-label={repo ? 'Workspace ' + repo : 'Choose workspace'} title={repo || 'Choose workspace'}>
           <Folder size={15}/><span className="truncated">{repo ? folderName(repo) : 'Workspace'}</span><ChevronDown size={13}/>
@@ -151,10 +152,10 @@ export function WorkspaceShell({
           aria-label={panel ? 'Hide conversation panel' : 'Show conversation panel'}
           onClick={() => showPanel(!panel)}><PanelRight size={16}/></ActionButton>}
         {hasIde && <nav className="mode-switch" aria-label="Workspace mode" aria-keyshortcuts="Alt+Shift+M" ref={bar}>
-          <ActionButton aria-pressed={!ide} onClick={() => change('chat')} title="Chat (Alt Shift M)">
+          <ActionButton hidden={!!brand && !ide} aria-pressed={!ide} onClick={() => change('chat')} title="Chat (Alt Shift M)">
             <MessageSquare size={14}/>Chat</ActionButton>
-          <ActionButton aria-pressed={ide} onClick={() => change('ide')} title="IDE (Alt Shift M)">
-            <CodeXml size={16}/>IDE</ActionButton>
+          <ActionButton hidden={!!brand && ide} aria-pressed={ide} onClick={() => change('ide')} title={brand ? 'Files (Alt Shift M)' : 'IDE (Alt Shift M)'}>
+            <CodeXml size={16}/>{brand ? 'Files' : 'IDE'}</ActionButton>
         </nav>}
         {controls}
       </header>
@@ -167,7 +168,7 @@ export function WorkspaceShell({
           {workflows && <ActionButton aria-label="Workflows" onClick={workflows}><Workflow/></ActionButton>}
           {review && <ActionButton aria-label="Review Centre" onClick={review}><ListChecks/></ActionButton>}
           {files && <ActionButton aria-label="Files" onClick={files}><Files/></ActionButton>}
-          <ActionButton aria-label="Settings" disabled={settingsDisabled} onClick={settings}><Settings/></ActionButton>
+          {!brand && <ActionButton aria-label="Settings" disabled={settingsDisabled} onClick={settings}><Settings/></ActionButton>}
         </nav>}
         <main className="workspace-center">
           {notice}

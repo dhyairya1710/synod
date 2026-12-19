@@ -15,7 +15,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 let root: string, repo: string, data: string, host: BossHost, brief: Brief;
 const provider = vi.fn(async (_route: string, _system: string, _input: string) => '');
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), 'synod-boss-'));
+  // Windows runners can expose TEMP using an 8.3 alias. Match the host's
+  // realpath before comparing the destination of the interrupted rename.
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'synod-boss-')));
   repo = path.join(root, 'project');
   data = path.join(root, 'state');
   await fs.mkdir(repo);

@@ -16,8 +16,10 @@ pub(crate) struct Context {
     pub origin: String,
     pub session: Session,
     pub chat: synod_conversation::Service,
-    pub workspace: Option<Arc<workspace::Workspace>>,
-    pub workflows: Option<Arc<workflows::Workflows>>,
+    pub workflows: std::sync::OnceLock<Arc<workflows::Workflows>>,
+    pub profile: Option<std::path::PathBuf>,
+    pub probing: std::sync::Arc<tokio::sync::Semaphore>,
+    pub picking: tokio::sync::Mutex<()>,
     pub streams: Arc<tokio::sync::Semaphore>,
 }
 
@@ -38,9 +40,9 @@ pub(crate) fn router(ctx: Arc<Context>) -> Router {
                 Json(json!({
                     "version": 1,
                     "embeddedFrontend": cfg!(feature = "embed-ui"),
-                    "conversation": true, "workflows": ctx.workflows.is_some(), "streaming": true,
+                    "conversation": true, "workflows": ctx.workflows.get().is_some(), "streaming": true,
                     "provider": ctx.chat.provider_status(),
-                    "terminal": false, "fileModification": cfg!(windows) && ctx.workflows.is_some(), "workspaceInspection": ctx.workspace.is_some()
+                    "terminal": false, "fileModification": cfg!(windows) && ctx.workflows.get().is_some(), "workspaceInspection": ctx.workflows.get().is_some()
                 }))
             }),
         )

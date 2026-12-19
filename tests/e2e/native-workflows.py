@@ -3,34 +3,22 @@ Set SYNOD_BIN to a trusted embedded build and SYNOD_SCREENSHOTS to a private
 output directory. The default uses an ephemeral loopback fixture. Set SYNOD_TEST_MODEL to run
 the real-model walkthrough on 127.0.0.1:11434 with a supported local chat model.
 """
-import ctypes
 import json
-import msvcrt
 import os
 import re
-import signal
 import subprocess as sp
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-if len(sys.argv) == 1:
-    # A dedicated, non-visible console keeps the one-use link out of logs.
-    info = sp.STARTUPINFO()
-    info.dwFlags |= sp.STARTF_USESHOWWINDOW
-    info.wShowWindow = sp.SW_HIDE
-    result = sp.run([sys.executable, __file__, 'private'], timeout=900,
-                    creationflags=sp.CREATE_NEW_CONSOLE, startupinfo=info,
-                    stdout=sp.PIPE, stderr=sp.PIPE)
-    print(result.stdout.decode(errors='replace'))
-    sys.exit(result.returncode)
+from private_console import private_console, serve, secret
+private_console()
 
 from playwright.sync_api import sync_playwright
 
@@ -38,7 +26,7 @@ binary = Path(os.environ['SYNOD_BIN']).resolve(strict=True)
 outdir = Path(os.environ['SYNOD_SCREENSHOTS'])
 outdir.mkdir(parents=True, exist_ok=True)
 edge = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft/Edge/Application/msedge.exe'
-previous, calls, errors, requests = set(), [], [], []
+calls, errors, requests = [], [], []
 hold = threading.Event()
 cancelled = threading.Event()
 model = 'fixture/editor'
@@ -46,7 +34,6 @@ original = '{\n  "title": "Field notes",\n  "pageSize": 10,\n  "showDates": true
 proposed = original.replace('10,', '24,')
 task = 'Show 24 entries per page and keep the other settings unchanged.'
 reply = 'Select the settings file and review the proposed change before applying it.'
-secret = re.compile(r'#bootstrap=|Bearer [A-Za-z0-9]+|fixture-key-only')
 stage = 'start'
 
 
@@ -109,40 +96,8 @@ class Provider(BaseHTTPRequestHandler):
             errors.append(type(exc).__name__)
 
 
-@contextmanager
 def server(kill=False):
-    output = os.open('CONOUT$', os.O_RDWR | os.O_BINARY)
-    console = ctypes.c_void_p(msvcrt.get_osfhandle(output))
-    proc = sp.Popen([str(binary), 'ui', '--no-open', '--workspace', str(root)],
-                    creationflags=sp.CREATE_NEW_PROCESS_GROUP, cwd=root, env=env,
-                    stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=output)
-    try:
-        public = proc.stdout.readline().decode()
-        assert not secret.search(public)
-        origin = re.search(r'http://127\.0\.0\.1:\d+/', public).group()
-        buf, count = ctypes.create_unicode_buffer(30000), ctypes.c_ulong()
-        for _ in range(250):
-            assert ctypes.windll.kernel32.ReadConsoleOutputCharacterW(
-                console, buf, 29999, 0, ctypes.byref(count))
-            tickets = re.findall(r'#bootstrap=([a-f0-9]{64})', buf.value)
-            if tickets and tickets[-1] not in previous:
-                break
-            time.sleep(0.05)
-        ticket = tickets[-1]
-        assert ticket not in previous
-        previous.add(ticket)
-        yield origin, origin + '#bootstrap=' + ticket
-        if kill:
-            proc.kill()
-            proc.wait(timeout=15)
-        else:
-            proc.send_signal(signal.CTRL_BREAK_EVENT)
-            assert proc.wait(timeout=15) == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
-        os.close(output)
+    return serve(binary, root, env, kill)
 
 
 def button(name):
@@ -163,7 +118,7 @@ def shot(name):
 
 def launch(link):
     page.goto(link, wait_until='load', timeout=85000)
-    button('IDE').wait_for()
+    button('Files').wait_for()
     assert '#' not in page.url
     assert not page.evaluate('Boolean(window.electronAPI)')
     assert not page.locator('.demo-indicator').count()
@@ -245,8 +200,8 @@ def guidance():
             assert snapshot['after'] == approved_rules
             assert os.environ.get('SYNOD_APPROVED_TEST_DIFFS') == '1'
             button('Approve and apply').click()
-            button('Verify changes').click()
-            visible('File verification passed')
+            button('Check saved file').click()
+            visible('Saved file matches')
             assert rules.read_bytes() == approved_rules.encode()
             shot('live-guidance-verified')
 
@@ -270,7 +225,7 @@ def agents_run():
     stage = 'create project specialists'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         field = page.get_by_label('Project-relative file path')
         field.fill('src/settings.json')
         field.press('Enter')
@@ -303,7 +258,7 @@ def agents_run():
     stage = 'consult persisted specialists'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         field = page.get_by_label('Project-relative file path')
         field.fill('src/settings.json')
         field.press('Enter')
@@ -344,7 +299,7 @@ def live_run():
         assert content() == original
         assert not [p for m, p in requests if m == 'POST' and ('workflows' in p or 'workspace' in p)]
         shot('live-chat')
-        button('IDE').click()
+        button('Files').click()
         guidance()
         stage = 'real cancellation'
         select_file()
@@ -375,7 +330,7 @@ def live_run():
     stage = 'restore proposal'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         inspect_review()
         stage = 'live approval'
         assert content() == original
@@ -386,10 +341,10 @@ def live_run():
         assert snapshot['before'] == original and snapshot['after'] == proposed
         assert os.environ.get('SYNOD_APPROVED_TEST_DIFFS') == '1'
         button('Approve and apply').click()
-        button('Verify changes').wait_for()
+        button('Check saved file').wait_for()
         assert content() == proposed
-        button('Verify changes').click()
-        visible('File verification passed')
+        button('Check saved file').click()
+        visible('Saved file matches')
         assert 'JSON parsed successfully' in page.locator('.native-progress').inner_text()
         assert json.loads(content()) == {'pageSize': 24}
         shot('live-verified')
@@ -433,7 +388,7 @@ def run():
         shot('01-chat')
         stage = 'inspect'
         field.fill(task)
-        button('Boss AI').click()
+        button('Single file').click()
         button('src').wait_for()
         assert page.get_by_role('textbox', name='Development task').input_value() == task
         assert calls == ['Chat']
@@ -462,7 +417,12 @@ def run():
         ctx.set_offline(False)
         if button('Retry connection').is_visible():
             button('Retry connection').click()
-        button('IDE').click()
+        # Reconnecting preserves Files. The mode switch only shows the other view.
+        button('Chat').wait_for()
+        inspect_review()
+        button('Chat').click()
+        button('Review Centre').click()
+        page.locator('.review-queue .run-row').first.click()
         inspect_review()
         assert calls.count('Reconnect') == 1
         shot('05-unified')
@@ -502,17 +462,17 @@ def run():
     stage = 'restart'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         inspect_review()
         assert len(calls) == 6
         stage = 'approve'
         button('Approve and apply').click()
-        button('Verify changes').wait_for()
+        button('Check saved file').wait_for()
         assert content() == proposed
         shot('11-applied')
         stage = 'verify'
-        button('Verify changes').click()
-        visible('File verification passed')
+        button('Check saved file').click()
+        visible('Saved file matches')
         assert 'JSON parsed successfully' in page.locator('.native-progress').inner_text()
         shot('12-verified')
         button('View saved proposal').click()
@@ -525,14 +485,14 @@ def run():
         assert len(calls) == 6
         stage = 'verify later edit'
         target.write_bytes(original.encode())
-        button('IDE').click()
-        button('Verify again').click()
-        visible('Verification failed')
+        button('Files').click()
+        button('Check again').click()
+        visible('File check failed')
         assert content() == original
     stage = 'interrupted execution'
     with server(kill=True) as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         page.locator('select[aria-label="Workflow history"] option').nth(1).wait_for(state='attached')
         button('New workflow').wait_for()
         select_file()
@@ -540,7 +500,7 @@ def run():
         visible('Implementer · Received 8 bytes from the model')
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         visible('Interrupted')
         assert content() == original and len(calls) == 7
         shot('13-recovered')

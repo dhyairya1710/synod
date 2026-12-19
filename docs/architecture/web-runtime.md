@@ -28,7 +28,7 @@ sequenceDiagram
   WebSrv-->>Browser: 200 {"version":1,"token":"<bearer>"}
   Note over Browser: Bearer stays inside JS closure (window.synodWeb)
   Browser->>WebSrv: GET /api/v1/health, /session, /capabilities (Bearer)
-  WebSrv-->>Browser: Capabilities (conversation:true, streaming:true, workflows:false)
+  WebSrv-->>Browser: Capabilities (conversation, streaming, project grant, provider)
   Browser->>WebSrv: POST /api/v1/conversations/{id}/messages (Bearer, Origin)
   WebSrv->>Chat: Admit user + streaming placeholder, spawn upstream SSE
   Chat-->>Browser: text/event-stream deltas + terminal persisted message
@@ -46,5 +46,5 @@ sequenceDiagram
 ## Current Limitations
 
 - **Refresh invalidates the tab session:** Because the bearer lives only in a closure and bootstrap tickets are single-use, reloading the page requires restarting `synod ui` for a new launch link (`reauthorization` is documented as unimplemented in [`web-runtime-v1.md`](../contracts/web-runtime-v1.md)).
-- **Chat-only capability surface:** `/api/v1/capabilities` reports `workflows: false`, `terminal: false`, `fileModification: false`, and `workspaceInspection: false`. Switching to the **IDE** mode in [`BrowserWorkspace.tsx`](../../apps/web/src/runtime/BrowserWorkspace.tsx) displays a truthful `Chat-only session` notice rather than simulating local files or workflows.
+- **Project grant** — conversation labels never grant access. The Windows folder picker or the launch argument can authorize a workspace. Project tasks use the [repository task contract](../contracts/repository-tasks.md). There is no unrestricted terminal API.
 - **Per-profile SQLite lock:** [`synod-conversation/src/store.rs`](../../engine/crates/synod-conversation/src/store.rs) holds an exclusive SQLite lock (`conversations.sqlite3` under `%LOCALAPPDATA%/synod/chat-v1` on Windows or `$XDG_DATA_HOME`/`~/.local/share` on Unix), rejecting concurrent `synod ui` instances on the same profile with `409 store_busy`.
