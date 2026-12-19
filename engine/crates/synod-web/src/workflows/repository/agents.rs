@@ -83,7 +83,7 @@ pub(crate) fn discovery(chat: &synod_conversation::Service) -> Value {
 // Admission here is separate from detection. A native adapter also has
 // to pass its version gate before it can receive a probe or task input.
 pub(super) fn supported(id: &str) -> bool {
-    id == "local" || (cfg!(windows) && matches!(id, "codex" | "claude"))
+    id == "local" || (cfg!(windows) && matches!(id, "codex" | "claude" | "agy"))
 }
 
 pub(super) fn available(host: &Workflows) -> Vec<&'static str> {
@@ -190,7 +190,18 @@ fn decode(runner: &str, bytes: &[u8]) -> Result<Reply> {
                 out.text = event["result"].as_str().unwrap_or_default().into();
                 out.report(&event["usage"], true);
             }
-            "agy" if event["event"] == "result" && event["result"]["status"] == "SUCCESS" => {
+            "agy"
+                if event["event"] == "step_update"
+                    && event["step_update"]["tool_name"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty()) =>
+            {
+                return Err("agent_tool");
+            }
+            "agy" if event["event"] == "result" => {
+                if event["result"]["status"] != "SUCCESS" || finished {
+                    return Err("agent_failed");
+                }
                 finished = true;
                 out.text = event["result"]["response"]
                     .as_str()
@@ -242,6 +253,7 @@ fn failure_code(stdout: &[u8], stderr: &[u8]) -> &'static str {
                 "agent_model",
                 &[
                     "unrecognized_model",
+                    "invalid model selection",
                     "selected model",
                     "model not found",
                     "model_not_found",
@@ -358,6 +370,7 @@ fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
     let v = match runner {
         "codex" => value.strip_prefix("codex-cli ")?,
         "claude" => value.strip_suffix(" (Claude Code)")?,
+        "agy" => value,
         _ => return None,
     };
     (v.len() <= 32
@@ -484,14 +497,26 @@ fn invoke(
             ]);
         }
         "agy" => {
+            if trace.version != "1.6.1" {
+                return Err("agent_version");
+            }
+            runner_env(&mut cmd, &[]);
+            // Deny rules are per invocation. Embedded mode keeps the turn
+            // within the job and never contacts the shared CLI daemon.
+            let settings = json!({"permissions":{"deny":[
+                "read_file(*)","write_file(*)","command(*)","read_url(*)",
+                "execute_url(*)","mcp(*)"
+            ]}});
             cmd.args([
+                "--no-server",
+                "--disable-slash-commands",
                 "--input-format",
                 "stream-json",
                 "--output-format",
                 "stream-json",
-                "--mode",
-                "default",
                 "--sandbox",
+                "--settings",
+                &settings.to_string(),
             ]);
             data = format!("{}\n", json!({"event":"user","message":{"content":prompt}}));
         }
@@ -783,6 +808,23 @@ mod tests {
                 .extend(bad.as_object().unwrap().clone());
             assert!(decode("claude", &serde_json::to_vec(&event).unwrap()).is_err());
         }
+    }
+    #[test]
+    fn agy_disallows_tools_and_terminal_errors_even_after_a_text_result() {
+        assert_eq!(parse_version("agy", b"1.6.1\n").as_deref(), Some("1.6.1"));
+        let ok = r#"{"event":"result","result":{"status":"SUCCESS","response":"ok"}}"#;
+        let denied = r#"{"event":"step_update","step_update":{"tool_name":"read_file"}}"#;
+        let error =
+            r#"{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}"#;
+        assert_eq!(
+            decode("agy", format!("{denied}{ok}").as_bytes()).err(),
+            Some("agent_tool")
+        );
+        assert_eq!(
+            decode("agy", format!("{ok}{error}").as_bytes()).err(),
+            Some("agent_failed")
+        );
+        assert_eq!(failure_code(error.as_bytes(), b""), "agent_model");
     }
     #[test]
     fn version_trace_never_contains_arbitrary_cli_output() {
