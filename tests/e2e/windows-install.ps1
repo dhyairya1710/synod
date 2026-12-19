@@ -43,8 +43,25 @@ if ($Route -eq 'upgrade') {
 }
 $name = "SynodCI$testId"
 $pw = ConvertTo-SecureString (([Guid]::NewGuid().ToString('N')) + 'S!1a') -AsPlainText -Force
+$policy = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+$provisioned = $false
 $account = New-LocalUser -Name $name -Password $pw
 try {
+    if ($Route -in 'msi','upgrade') {
+        # This ephemeral Server image rejects unmanaged per-user MSI packages
+        # (1625). Model a desktop that permits them. Never change an explicit
+        # policy, elevate the install, or use this fixture on a developer PC.
+        $setting = Get-ItemProperty -LiteralPath $policy -ErrorAction SilentlyContinue
+        if ($setting.AlwaysInstallElevated -eq 1) { throw 'Unexpected elevated install policy' }
+        if ($null -eq $setting.DisableMSI) {
+            if (!(Test-Path -LiteralPath $policy)) { New-Item -Path $policy | Out-Null }
+            New-ItemProperty -LiteralPath $policy -Name DisableMSI -PropertyType DWord -Value 0 | Out-Null
+            $provisioned = $true
+            Write-Output 'Disposable Server image provisioned for unmanaged MSI. Standard user, no elevation.'
+        } elseif ($setting.DisableMSI -ne 0) {
+            throw 'Explicit installer policy blocks this scenario'
+        }
+    }
     $users = Get-LocalGroup -SID 'S-1-5-32-545'
     if ($account.SID.Value -notin (Get-LocalGroupMember $users).SID.Value) {
         Add-LocalGroupMember -Group $users -Member $account
@@ -66,6 +83,7 @@ try {
         throw "Standard-user $Route check failed with $($proc.ExitCode)"
     }
 } finally {
+    if ($provisioned) { Remove-ItemProperty -LiteralPath $policy -Name DisableMSI }
     Remove-LocalUser -SID $account.SID
     $pw.Dispose()
 }
