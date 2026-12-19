@@ -12,7 +12,7 @@ use synod_core::{
 };
 
 pub use cancellation::{CancellationToken, Cancelled};
-pub use process::{ProcessError, single_process_output, supervised_output};
+pub use process::{ProcessError, private_server_output, single_process_output, supervised_output};
 pub use runner::RunnerError;
 use runner::{GitSnapshot, rollback_git_snapshot};
 use workspace::WorkspaceGuard;

@@ -38,10 +38,10 @@ impl Tree {
         Ok(tree)
     }
 
-    pub(super) fn single_process(&self) -> io::Result<()> {
+    pub(super) fn limit(&self, active: u32) -> io::Result<()> {
         self.configure(
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-            1,
+            active,
         )
     }
 

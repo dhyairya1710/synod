@@ -82,20 +82,20 @@ fn launch(
     command: &mut Command,
     before_start: impl FnOnce(&mut ManagedChild),
 ) -> io::Result<ManagedChild> {
-    launch_with_limit(cancel, command, before_start, false)
+    launch_with_limit(cancel, command, before_start, None)
 }
 
 fn launch_with_limit(
     cancel: &CancellationToken,
     command: &mut Command,
     before_start: impl FnOnce(&mut ManagedChild),
-    single: bool,
+    limit: Option<ProcessLimit>,
 ) -> io::Result<ManagedChild> {
     cancel.check()?;
     let tree = Tree::prepare(command).map_err(ProcessError::Initialize)?;
-    if single {
+    if let Some(_limit) = limit {
         #[cfg(windows)]
-        tree.single_process()?;
+        tree.limit(_limit as u32)?;
         #[cfg(not(windows))]
         return Err(io::ErrorKind::Unsupported.into());
     }
@@ -227,7 +227,7 @@ pub fn supervised_output(
     input: &[u8],
     timeout: Duration,
 ) -> io::Result<Output> {
-    capture_output(cancel, command, input, timeout, false)
+    capture_output(cancel, command, input, timeout, None)
 }
 
 /// Fail closed on platforms lacking atomic child-process restrictions.
@@ -237,7 +237,30 @@ pub fn single_process_output(
     input: &[u8],
     timeout: Duration,
 ) -> io::Result<Output> {
-    capture_output(cancel, command, input, timeout, true)
+    capture_output(cancel, command, input, timeout, Some(ProcessLimit::Single))
+}
+
+#[derive(Clone, Copy)]
+enum ProcessLimit {
+    Single = 1,
+    PrivateServer = 2,
+}
+
+/// A trusted CLI with one embedded helper process. Both die with the same
+/// job on cancellation, parent exit, timeout, or loss of the host process.
+pub fn private_server_output(
+    cancel: &CancellationToken,
+    command: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_output(
+        cancel,
+        command,
+        input,
+        timeout,
+        Some(ProcessLimit::PrivateServer),
+    )
 }
 
 fn capture_output(
@@ -245,7 +268,7 @@ fn capture_output(
     command: &mut Command,
     input: &[u8],
     timeout: Duration,
-    single: bool,
+    limit: Option<ProcessLimit>,
 ) -> io::Result<Output> {
     use std::io::Write;
     fn capture(mut reader: impl Read) -> io::Result<Vec<u8>> {
@@ -267,7 +290,7 @@ fn capture_output(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
         |_| {},
-        single,
+        limit,
     )?;
     let mut stdin = child.stdin().expect("piped");
     let stdout = child.stdout().expect("piped");

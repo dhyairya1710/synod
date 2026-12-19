@@ -40,6 +40,14 @@ fn helper(mode: &str) {
         return;
     }
     #[cfg(windows)]
+    if mode == "private-server" {
+        let out = command_at(&root, "single").output().unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("child blocked"));
+        println!("server limited");
+        return;
+    }
+    #[cfg(windows)]
     if mode == "single" {
         let attempt = command_at(&root, "immediate").status();
         assert!(
@@ -331,6 +339,20 @@ fn cancellation_during_startup_and_spawn_errors_are_distinct() {
     assert!(!case.root.join("parent").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn private_server_job_allows_one_child_but_denies_grandchildren() {
+    let case = Fixture::new();
+    let output = private_server_output(
+        &CancellationToken::new(),
+        &mut case.command("private-server"),
+        &[],
+        LIMIT,
+    )
+    .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("server limited"));
+}
 #[cfg(windows)]
 #[test]
 fn single_process_job_denies_second_executable_and_enforces_deadline() {

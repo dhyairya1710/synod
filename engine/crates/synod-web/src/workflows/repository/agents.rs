@@ -83,7 +83,7 @@ pub(crate) fn discovery(chat: &synod_conversation::Service) -> Value {
 // Admission here is separate from detection. A native adapter also has
 // to pass its version gate before it can receive a probe or task input.
 pub(super) fn supported(id: &str) -> bool {
-    id == "local" || (cfg!(windows) && matches!(id, "codex" | "claude" | "agy"))
+    id == "local" || (cfg!(windows) && RUNNERS.contains(&id))
 }
 
 pub(super) fn available(host: &Workflows) -> Vec<&'static str> {
@@ -214,7 +214,12 @@ fn decode(runner: &str, bytes: &[u8]) -> Result<Reply> {
                 "text" => out
                     .text
                     .push_str(event["part"]["text"].as_str().unwrap_or_default()),
+                "tool_use" | "tool_call" | "tool_result" => return Err("agent_tool"),
+                "step_start" if finished => return Err("invalid_response"),
                 "step_finish" => {
+                    if event["part"]["reason"] != "stop" || finished {
+                        return Err("invalid_response");
+                    }
                     finished = true;
                     let t = &event["part"]["tokens"];
                     let cached = count(&t["cache"]["read"]);
@@ -371,6 +376,7 @@ fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
         "codex" => value.strip_prefix("codex-cli ")?,
         "claude" => value.strip_suffix(" (Claude Code)")?,
         "agy" => value,
+        "opencode" => value.strip_prefix("opencode v")?,
         _ => return None,
     };
     (v.len() <= 32
@@ -521,14 +527,30 @@ fn invoke(
             data = format!("{}\n", json!({"event":"user","message":{"content":prompt}}));
         }
         "opencode" => {
-            cmd.args(["run", "--standalone", "--format", "json"]);
-            cmd.env(
-                "OPENCODE_CONFIG_CONTENT",
-                r#"{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}"#,
-            );
-            std::fs::write(dir.path().join("request.txt"), prompt).map_err(|_| STORAGE)?;
-            cmd.args(["--file","request.txt","Follow the instructions in the attached request. Respond only in the requested format."]);
-            data.clear();
+            if trace.version != "2.6.4" {
+                return Err("agent_version");
+            }
+            runner_env(&mut cmd, &["OPENCODE_CONFIG", "SYNOD_LOCAL_TOKEN"]);
+            // OpenCode v2 applies agent rules last. Use a fresh primary
+            // agent with a deny-all rule at both levels. No shell or --auto.
+            let deny = json!([{"action":"*","resource":"*","effect":"deny"}]);
+            let config = json!({"permissions":deny,"agents":{"synod-text":{
+                "description":"Text-only proposal writer","mode":"primary",
+                "system":"Use only the supplied input. Return the requested output without tools or commentary.",
+                "permissions":deny
+            }}});
+            std::fs::write(dir.path().join("opencode.json"), config.to_string())
+                .map_err(|_| STORAGE)?;
+            cmd.env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+                .env("XDG_CONFIG_HOME", dir.path().join("config"))
+                .args([
+                    "run",
+                    "--standalone",
+                    "--format",
+                    "json",
+                    "--agent",
+                    "synod-text",
+                ]);
         }
         _ => return Err("agent_unavailable"),
     }
@@ -538,8 +560,13 @@ fn invoke(
     if runner == "codex" {
         cmd.arg("-");
     }
-    let output = single_process_output(cancel, &mut cmd, data.as_bytes(), Duration::from_secs(180))
-        .map_err(|e| {
+    let execute = if runner == "opencode" {
+        synod_runtime::private_server_output
+    } else {
+        single_process_output
+    };
+    let output =
+        execute(cancel, &mut cmd, data.as_bytes(), Duration::from_secs(180)).map_err(|e| {
             if cancel.is_cancelled() {
                 "cancelled"
             } else if e.kind() == std::io::ErrorKind::TimedOut {
@@ -778,7 +805,7 @@ mod tests {
             (
                 "opencode",
                 r#"{"type":"text","part":{"text":"done"}}
-{"type":"step_finish","part":{"tokens":{"input":5,"output":2,"cache":{"read":5}}}}"#,
+{"type":"step_finish","part":{"reason":"stop","tokens":{"input":5,"output":2,"cache":{"read":5}}}}"#,
             ),
         ];
         for (id, raw) in inputs {
@@ -825,6 +852,22 @@ mod tests {
             Some("agent_failed")
         );
         assert_eq!(failure_code(error.as_bytes(), b""), "agent_model");
+    }
+    #[test]
+    fn opencode_requires_stop_without_tool_use() {
+        assert_eq!(
+            parse_version("opencode", b"opencode v2.6.4").as_deref(),
+            Some("2.6.4")
+        );
+        let text = r#"{"type":"text","part":{"text":"ok"}}"#;
+        let stop = r#"{"type":"step_finish","part":{"reason":"stop"}}"#;
+        for bad in [
+            r#"{"type":"tool_use"}"#,
+            r#"{"type":"error"}"#,
+            r#"{"type":"step_finish","part":{"reason":"length"}}"#,
+        ] {
+            assert!(decode("opencode", format!("{text}{bad}{stop}").as_bytes()).is_err());
+        }
     }
     #[test]
     fn version_trace_never_contains_arbitrary_cli_output() {
