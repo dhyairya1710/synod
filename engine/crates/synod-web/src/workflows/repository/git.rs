@@ -396,6 +396,16 @@ impl Repo<'_> {
         if code != 0 && !text.lines().any(|s| s.starts_with("# tests ")) {
             return Err("check_failed");
         }
+        // Node's ESM loader searches ancestor directories if there is no
+        // package boundary. Even a loader denial can produce a TAP summary.
+        // Do not upload the user's profile path or spend a repair on it.
+        if code != 0
+            && text.contains("ERR_INVALID_PACKAGE_CONFIG")
+            && text.contains("Cannot read package config")
+            && text.contains("operation not permitted")
+        {
+            return Err("check_package_boundary");
+        }
         let text = text.replace(&*dir.to_string_lossy(), "<candidate>");
         let offset = text.char_indices().rev().nth(8000).map_or(0, |(i, _)| i);
         let log = format!(

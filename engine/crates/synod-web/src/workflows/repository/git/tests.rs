@@ -163,10 +163,34 @@ fn test_program_cannot_change_checked_files_and_report_success() {
 
 #[cfg(windows)]
 #[test]
+fn denied_package_lookup_never_becomes_a_model_repair() {
+    let tmp = setup(
+        r#"require('node:test')('loader', () => {
+            const e = new Error('Cannot read package config outside: operation not permitted.');
+            e.code = 'ERR_INVALID_PACKAGE_CONFIG';
+            throw e;
+        });"#,
+    );
+    let repo = Repo {
+        root: tmp.path(),
+        cancel: &CancellationToken::new(),
+    };
+    let mut task = task(&repo);
+    (task.tree, task.diff) = repo
+        .candidate(&task, vec![edit(SOURCE, "10", "20")])
+        .unwrap();
+    assert_eq!(repo.verify(&task), Err("check_package_boundary"));
+}
+
+#[cfg(windows)]
+#[test]
 fn restricted_check_cannot_access_user_files_or_spawn() {
     let outside = tempfile::tempdir().unwrap();
     let marker = outside.path().join("private");
     fs::write(&marker, "private").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
     let tmp = setup(&format!(
         r#"
 const fs = require('node:fs'), assert = require('node:assert/strict');
@@ -177,6 +201,14 @@ require('node:test')('isolated', () => {{
     assert.throws(()=>fs.writeFileSync('extra','changed'));
     assert.throws(()=>require('node:child_process').execFileSync(process.execPath,['--version']));
     assert.equal(process.env.PATH,undefined);
+}});
+require('node:test')('no connection to a live host listener', async () => {{
+    await assert.rejects(new Promise((resolve, reject) => {{
+        const s = require('node:net').connect({port}, '127.0.0.1');
+        s.setTimeout(3000, () => s.destroy(new Error('timeout without denial')));
+        s.once('connect', () => {{ s.destroy(); resolve(); }});
+        s.once('error', reject);
+    }}), e => ['ERR_ACCESS_DENIED', 'EPERM', 'EACCES'].includes(e.code));
 }});
 "#,
         json!(marker)
@@ -192,6 +224,10 @@ require('node:test')('isolated', () => {{
     let (code, log) = repo.verify(&task).unwrap();
     assert_eq!(code, 0, "{log}");
     assert_eq!(fs::read_to_string(marker).unwrap(), "private");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

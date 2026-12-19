@@ -115,6 +115,7 @@ const messages: Record<string,string> = {
   agent_version: 'This CLI version has not passed the Windows isolation checks. See Setup → Coding agents for tested versions.',
   isolation_unavailable: 'This task requires a supported Windows sandbox. Start a new Guided task with Node 24 or newer, or choose Ask for a plan only.',
   check_failed: 'The test process could not finish. Check its dependencies and runtime.',
+  check_package_boundary: 'Node could not read a package manifest inside the sandbox. Commit a package.json at the project root with the correct module type and start a new task.',
   no_tests: 'The check found no tests. Choose a command that exercises the change.',
   budget_limit: 'Task budget reached. Start a new task with more tokens or a smaller scope.',
   context_limit: 'This context exceeds the limit. Remove pinned paths or increase the context window.',
