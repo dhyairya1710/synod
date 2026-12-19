@@ -45,6 +45,12 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build:web
       - run: cargo test --locked --workspace --manifest-path engine/Cargo.toml
+      - name: Repeat parallel listener shutdown checks
+        if: runner.os == 'Linux'
+        run: |
+          for pass in 1 2 3 4 5; do
+            cargo test --locked --manifest-path engine/Cargo.toml -p synod-web 'tests::' -- --test-threads=8 || exit 1
+          done
       - run: cargo clippy --locked --workspace --all-targets --manifest-path engine/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path engine/Cargo.toml -p synod-web --features embed-ui
       - run: cargo build --locked --release --manifest-path engine/Cargo.toml -p synod-cli --features embed-ui

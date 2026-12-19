@@ -95,7 +95,10 @@ impl Live {
         // Another parallel test can bind the same ephemeral port while
         // shutdown drains. Check this exact listener, not its former address.
         // The dedicated rebind and incomplete-request tests exercise TCP.
-        assert!(self.listener.upgrade().is_none(), "listener survived shutdown");
+        assert!(
+            self.listener.upgrade().is_none(),
+            "listener survived shutdown"
+        );
     }
 }
 
