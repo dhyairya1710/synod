@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { defaults, parseTask, validateConfig, webTasks, type Task } from '../adapters/webTasks';
+import { defaults, parseDiscovery, parseTask, validateConfig, webTasks, type Task } from '../adapters/webTasks';
 import { TaskDiff, TaskThread } from './TaskThread';
-import { taskCheck } from './runnerStatus';
+import { taskCheck, runnerResult } from './runnerStatus';
 import { TaskComposer } from './TaskComposer';
 
 const run: Task = {
@@ -19,6 +19,19 @@ describe('project tasks', () => {
     expect(taskCheck({...run,config:{...run.config,profile:'custom'}})).toBeUndefined();
     expect(taskCheck(run)).toBe('verified');
     expect(taskCheck({...run,status:'failed',error:'agent_login'})).toBe('agent_login');
+  });
+
+  it('separates project support from discovery and model readiness', () => {
+    const info = { version:1, windows:true, project:['claude','agy','opencode'],
+      states:{claude:'detected',agy:'detected',opencode:'detected',local:'unsupported',codex:'missing'} };
+    expect(parseDiscovery(info).project).toEqual(info.project);
+    expect(() => parseDiscovery({...info,project:['shell']})).toThrow();
+    for (const id of ['claude','agy','opencode'] as const) {
+      expect(runnerResult(id).label).toBe('Detected');
+      expect(runnerResult(id,'agent_version').label).toBe('Setup needed');
+      expect(runnerResult(id,'agent_tool').label).toBe('Setup needed');
+      expect(runnerResult(id,'verified').label).toBe('Ready');
+    }
   });
 
   it('keeps permissions explicit and validates the selected local roles', () => {

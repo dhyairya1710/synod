@@ -4,6 +4,12 @@ import type { RunnerChecks } from './runnerStatus';
 import { runners, type Discovery, type Runner } from '../adapters/webTasks';
 import type { WebChat } from './webRuntime';
 
+const tested: Partial<Record<Runner, string>> = {
+  claude: '2.1.353 · Safe mode, built-in tools disabled. A gateway reply does not verify Anthropic login.',
+  agy: '1.6.1 · Embedded session with deny rules. Allow room for the CLI’s instructions in the context limit.',
+  opencode: '2.6.4 · Private server with tool access denied. Set provider/model in Task settings. Only local Qwen JSON tasks tested.',
+};
+
 export interface TaskSetup {
   checks: RunnerChecks;
   project?: string;
@@ -38,7 +44,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       <button className="synod-button" type="button" aria-expanded={roles} onClick={() => showRoles(!roles)}>Project roles · Single file</button>
       {roles && <><p>Saved for this project. For repository tasks use Task settings → Custom to assign a planner, implementer and reviewer.</p>{setup.roles}</>}
     </>}
-    <p>Tests send a fixed prompt and may use paid tokens. Synod includes no files or chat history. Test-only agents cannot receive project tasks until Synod can restrict their tools.</p>
+    <p>Tests send a fixed prompt without project files or chat history and may use paid tokens. Ready confirms a reply for this selection. Experimental adapters require the exact CLI version shown.</p>
     {error ? <p role="alert">Could not verify runners. Reconnect and refresh discovery.</p> :
       !info ? <p role="status">Looking for native executables…</p> :
       (Object.keys(runners) as Runner[]).map(id => {
@@ -57,6 +63,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
             aria-label={'Test ' + runners[id]} onClick={() => void test(id)}>Test</button>}
           <p>{enabled && missing ? 'Choose a local chat model or enter a model ID in Task settings.' :
             <>{enabled && <>{model(id) || 'Default model'} · </>}{result.detail}</>}</p>
+          {!restricted && tested[id] && <p>Experimental · {tested[id]}</p>}
         </div>;
       })}
 

@@ -60,7 +60,7 @@ function Options({ initial, agents, apply, close }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      <p>Use trusted native CLIs or a local model. Assigned providers receive task context. Role overrides apply to this task and stay in its history.</p>
+      <p>Use trusted native CLIs or a local model. Assigned providers receive task context. Roles stay in this session and in each task’s history. Single-file roles are saved separately per project.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
       {value.profile === 'custom' && role('reviewer','Reviewer','reviewerModel')}
@@ -71,6 +71,8 @@ function Options({ initial, agents, apply, close }: {
           onChange={e => set({ ...value,budget:Number(e.target.value) })}/></label>
       </div>
       <p>Synod estimates usage before each request. Agents may use additional tokens.</p>
+      {[value.runner,value.planner,value.reviewer].includes('agy') && <p>Antigravity adds a large instruction prefix. The Windows walkthrough used 65,536 tokens per request and a 240,000 token task budget.</p>}
+      {value.runner === 'opencode' && <p>Tested with synod-local and model ID synod/qwen2.5-coder:1.5b. For compact, flat JSON files this model can update one existing value per file. Other edits are unverified.</p>}
       <label>Automatic repairs<select value={value.retries} onChange={e => set({ ...value,retries:Number(e.target.value) })}>
         {[0,1,2,3].map(n => <option key={n} value={n}>{n || 'Off'}</option>)}</select></label>
       <label>Pin paths to the plan<textarea rows={2} value={pins} onChange={e => setPins(e.target.value)}
@@ -102,6 +104,7 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
   for (const id of agents) {
     const result = readiness.status(id, id === c.runner ? c.model : undefined);
     names[id] += ' · ' + runnerResult(id,result).label;
+    if (id !== 'codex' && id !== 'local') names[id] += ' · Experimental';
   }
   const problem = !git ? 'Install Git to start a project task.' :
     c.mode !== 'ask' && library.isolatedNode === false ? 'Isolated checks need Windows and Node 24 or newer. Choose Ask for a plan only.' :
