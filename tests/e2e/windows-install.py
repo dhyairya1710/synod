@@ -196,23 +196,16 @@ def check():
         require(launch(r'.\synod.exe', portable / 'synod.exe', portable, clean()), 'ZIP blocked')
     elif route == 'npm':
         npm = node.with_name('npm.cmd')
-        def global_prefix():
-            return Path(run(npm, 'prefix', '-g', env=fresh(), cwd=folder)).resolve()
-
-        prefix = global_prefix()
-        home = Path(env['USERPROFILE']).resolve()
-        if not prefix.is_relative_to(home):
-            log('Preinstalled Node has a non-user prefix. Setting a user npm prefix before install.')
-            target = Path(env['APPDATA']) / 'npm'
-            run(npm, 'config', 'set', 'prefix', str(target), '--location=user', env=fresh(), cwd=folder)
-            prefix = global_prefix()
-            require(prefix == target.resolve(), 'user npm prefix not effective')
-        require(prefix.is_relative_to(home), 'not a per-user npm installation')
+        # The hosted Node install has a machine prefix. Set the standard
+        # per-user location before installing and confirm npm honors it.
+        prefix = Path(env['APPDATA']) / 'npm'
+        require(prefix.is_relative_to(Path(env['USERPROFILE'])), 'expected per-user prefix')
         # Provision the Node prerequisite for this disposable account before
         # installing Synod. Launch with Windows' actual fresh logon environment.
         import winreg
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, 'Environment', 0,
                             winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, 'NPM_CONFIG_PREFIX', 0, winreg.REG_SZ, str(prefix))
             try:
                 old, kind = winreg.QueryValueEx(key, 'Path')
             except FileNotFoundError:
@@ -222,8 +215,10 @@ def check():
             if missing:
                 winreg.SetValueEx(key, 'Path', 0, kind, ';'.join([*missing, old]))
                 log('Provisioned Node user PATH before install')
-        require(prefix in [Path(p).resolve() for p in fresh()['Path'].split(';') if p],
+        require(prefix in [Path(p) for p in fresh()['Path'].split(';') if p],
                 'Windows logon PATH lacks the Node global bin')
+        actual = run(npm, 'prefix', '-g', env=fresh(), cwd=folder)
+        require(Path(actual.splitlines()[-1]) == prefix, 'user prefix not effective')
         require(not shutil.which('synod', path=fresh()['Path']), 'older launcher found')
         log('Node ' + run(node, '--version') + ' with global npm prefix ' + str(prefix))
         run(npm, 'install', '-g', '--offline', '--no-audit', '--no-fund', here / 'candidate.tgz',
