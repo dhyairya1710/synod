@@ -51,7 +51,12 @@ jobs:
             throw 'Unexpected Codex binary'
           }
           cargo test --locked --manifest-path engine/Cargo.toml -p synod-web sandbox:: -- --include-ignored --nocapture --test-threads=1
-          if ($LASTEXITCODE) { throw 'Restricted runner checks failed' }
+          if ($LASTEXITCODE) {
+            # Isolate a path-resolution failure without weakening any ACL or accepting a retry.
+            $env:TMP = $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $root.FullName 'probe')).FullName
+            cargo test --locked --manifest-path engine/Cargo.toml -p synod-web installed_codex_offline -- --ignored
+            throw 'Restricted runner checks failed'
+          }
       - name: Run full verification suite (MSVC)
         run: npm run verify
       - name: Build release embedded binary (MSVC)

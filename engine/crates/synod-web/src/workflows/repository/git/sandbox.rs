@@ -92,6 +92,11 @@ impl Sid {
         {
             return Err(io::Error::other("Sandbox directory inaccessible"));
         }
+        if matches!(mode, Mode::Offline) {
+            // Codex canonicalizes its home. Make its immediate parent the
+            // ACL-granted scratch, never the host's temp or profile directory.
+            std::fs::create_dir(dir.join("codex-home"))?;
+        }
         Ok(sid)
     }
 }
@@ -149,6 +154,7 @@ fn launch(
         let value = match (key, run.mode) {
             ("CI", _) => "1".into(),
             ("SystemRoot" | "windir", _) => system_root()?,
+            ("CODEX_HOME", Mode::Offline) => run.dir.join("codex-home").into_os_string(),
             (_, Mode::Offline) => run.dir.as_os_str().to_owned(),
             ("APPDATA" | "CODEX_HOME" | "HOME", Mode::Verifier) => continue,
             (_, Mode::Verifier) => std::env::var_os(key).unwrap_or_default(),
@@ -388,61 +394,14 @@ fn installed_codex_offline() {
     if !login.contains("not logged in") {
         // Fixed diagnostic vocabulary only. No paths, account details, free
         // text, environment variables, or provider payloads go into CI logs.
-        let flags: Vec<_> = [
-            "warning",
-            "error",
-            "access is denied",
-            "permission denied",
-            "path",
-            "config",
-            "credential",
-            "keyring",
-            "home",
-            "temporary",
-            "canonical",
-            "directory",
-            "profile",
-            "panicked",
-            "could not update",
-            "cannot find",
-            "refusing",
-            "failed to load",
-            "failed to create",
-            "failed to read",
-            "failed to initialize",
-            "unable to",
-            "argument",
-            "parse",
-            "registry",
-            "executable",
-            "current",
-            "spawn",
-            "forbidden",
-            "sqlite",
-            "sandbox",
-            "too long",
-            "not found",
-            "network",
-            "file",
-            "windows",
-            "os error 2)",
-            "os error 3)",
-            "os error 5)",
-            "os error 32)",
-            "os error 87)",
-            "log",
-            "system",
-            "user",
-            "invalid",
-            "policy",
-            "denied",
-            "workspace",
-            "layer",
-        ]
-        .into_iter()
-        .filter(|s| login.contains(s))
-        .collect();
-        panic!("offline login probe exit {code}, diagnostic categories {flags:?}");
+        let stage = if login.contains("canonicalize codex_home") {
+            "resolve scratch home"
+        } else if login.contains("access is denied") {
+            "access denied"
+        } else {
+            "unexpected login result"
+        };
+        panic!("offline login probe exit {code}, stage {stage}");
     }
     scratch.close().unwrap();
 }
@@ -479,7 +438,8 @@ const other = {};
 const port = {};
 assert.equal(process.env.PATH, undefined);
 assert.equal(process.env.SYNOD_CHAT_KEY, undefined);
-assert.equal(process.env.CODEX_HOME, process.cwd());
+assert.equal(process.env.CODEX_HOME, require('node:path').join(process.cwd(),'codex-home'));
+assert(fs.statSync(process.env.CODEX_HOME).isDirectory());
 assert.equal(fs.readFileSync(0).length, 0);
 fs.writeFileSync('result', 'scratch');
 assert.equal(fs.readFileSync('result','utf8'), 'scratch');
