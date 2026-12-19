@@ -76,6 +76,11 @@ export function webTasks(wire?: ProjectTransport) {
   if (!wire?.tasks) return;
   const tasks = wire.tasks;
   return {
+    probe: wire.probe ? async (runner: Runner, model: string) => {
+      const {status} = response(await wire.probe!(runner,model));
+      check(typeof status === 'string');
+      return status;
+    } : undefined,
     discover: wire.agents ? async () => parseDiscovery(await wire.agents!()) : undefined,
     async list(): Promise<Library> {
       const { history, agents, git } = response(await tasks());
@@ -96,6 +101,9 @@ const messages: Record<string,string> = {
   commit_required: 'Commit a starting revision before running a task.',
   git_failed: 'Git could not read or prepare this revision. Check repository access and try again.',
   linked_files_unsupported: 'This repository contains links or submodules. Choose a project with regular files.',
+  agent_login: 'Sign in to the CLI in PowerShell, then test it in Setup → Coding agents.',
+  agent_model: 'The provider rejected the model. Check the CLI default or set a supported model ID in Task settings.',
+  agent_quota: 'The provider reported a usage limit. Wait for it to reset or change the model or provider.',
   agent_failed: 'The agent could not complete its request. Check its sign-in and model settings.',
   invalid_agent_path: 'Invalid coding agent executable path. Open Setup → Coding agents for the required filename and restart Synod.',
   agent_shim: 'Only a script shim was found. Open Setup → Coding agents to configure the native executable.',

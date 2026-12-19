@@ -6,7 +6,7 @@ import type { WebChat } from './webRuntime';
 export type TaskCommand = Parameters<TaskAPI['request']>[0];
 type Grant = { project: ProjectAPI; workflows?: WorkflowsAPI };
 
-export function useProjectTasks(chat: WebChat, online: boolean, project?: ProjectAPI) {
+export function useProjectTasks(chat: WebChat, online: boolean, project: ProjectAPI | undefined, completed: (task:Task) => void) {
   const [grant, setGrant] = useState<Grant>();
   const [name, setName] = useState('');
   const [library, setLibrary] = useState<Library>();
@@ -55,7 +55,7 @@ export function useProjectTasks(chat: WebChat, online: boolean, project?: Projec
         const value = await read({ action: 'get', id });
         if (!live || epoch !== request.current) return;
         snapshot(value, true);
-        if (value.status !== 'running') return;
+        if (value.status !== 'running') { completed(value); return; }
       } catch (reason) {
         if (!live) return;
         setError(taskMessage(reason));
@@ -64,7 +64,7 @@ export function useProjectTasks(chat: WebChat, online: boolean, project?: Projec
     }
     timer = setTimeout(poll, 900);
     return () => { live = false; clearTimeout(timer); };
-  }, [api, online, busy, runningId, snapshot]);
+  }, [api, online, busy, runningId, snapshot, completed]);
 
   async function act(command: TaskCommand) {
     if (!api || !active || locked.current || !online) return;

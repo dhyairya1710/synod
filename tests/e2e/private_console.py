@@ -26,7 +26,7 @@ def private_console():
 
 
 @contextmanager
-def serve(binary, root, env, kill=False, grant=True):
+def serve(binary, root, env, kill=False, grant=True, on_launch=None):
     output = os.open('CONOUT$', os.O_RDWR | os.O_BINARY)
     console = ctypes.c_void_p(msvcrt.get_osfhandle(output))
     args = ['--workspace', str(root)] if grant else []
@@ -48,6 +48,8 @@ def serve(binary, root, env, kill=False, grant=True):
         ticket = tickets[-1]
         assert ticket not in previous
         previous.add(ticket)
+        if on_launch:
+            on_launch(proc.pid)
         yield origin, origin + '#bootstrap=' + ticket
         if kill:
             proc.kill()

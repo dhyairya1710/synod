@@ -70,6 +70,7 @@ impl Server {
             session: Session::new()?,
             workflows: workflows.map(std::sync::OnceLock::from).unwrap_or_default(),
             profile: profile.map(|p| p.to_owned()),
+            probing: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             picking: tokio::sync::Mutex::new(()),
             chat,
             streams: Arc::new(tokio::sync::Semaphore::new(12)),
@@ -119,10 +120,10 @@ impl Server {
                         let stream = tokio::sync::Notify::new();
                         let signal = &stream;
                         let handler = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                            let picker = req.uri().path() == "/api/v1/workspace/open" && req.method() == hyper::Method::POST;
+                            let extended = matches!(req.uri().path(), "/api/v1/workspace/open" | "/api/v1/workspace/agents/check") && req.method() == hyper::Method::POST;
                             let response = service.call(req);
                             async move {
-                                if picker { signal.notify_one(); }
+                                if extended { signal.notify_one(); }
                                 let result = response.await?;
                                 if result.extensions().get::<crate::conversations::Streaming>().is_some() {
                                     signal.notify_one();

@@ -1,5 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ShieldCheck, X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { ActionButton, InputField, SelectField } from '@synod/ui/components/Controls';
 import { chatError, modelFeedback, validModel, type ModelCheck } from '../adapters/webConversation';
 import type { ModelStatus } from './chatSession';
@@ -26,13 +26,10 @@ export function ConnectionStatus({ model, status, open }: {
 }) {
   const label = status && (model || ['unreachable', 'configuration', 'authentication'].includes(status))
     ? labels[status] : model ? 'Not checked' : 'Not set';
-  return <>
-    <span className="web-server"><ShieldCheck size={14} />Synod server · Connected</span>
-    <ActionButton className="web-model-status" onClick={open} aria-haspopup="dialog"
+  return <ActionButton className="web-model-status" onClick={open} aria-haspopup="dialog"
       title="Setup · Chat model and coding agents">
       <b>Setup</b><span aria-live="polite">Chat model · {label}{model ? ' · ' + (isCodex(model) ? 'Codex · ' : '') + display(model) : ' · Local or Codex'}</span><ChevronDown size={13} />
-    </ActionButton>
-  </>;
+    </ActionButton>;
 }
 
 export function ModelDialog({ chat, selected, checked, save, close, setup, startAgents = false }: {
@@ -92,12 +89,13 @@ export function ModelDialog({ chat, selected, checked, save, close, setup, start
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
-    input.current?.focus();
+    if (startAgents) dialog.querySelector<HTMLButtonElement>('.setup-tabs [aria-pressed="true"]')?.focus();
+    else input.current?.focus();
     let live = true;
     // A discarded StrictMode mount must not issue a duplicate provider request.
     queueMicrotask(() => { if (live) discover(); });
     return () => { live = false; dialog.close(); };
-  }, []);
+  }, [startAgents]);
 
   async function submit() {
     if (saving || (!model && !selected) || (hosted && model && !listed)) return;

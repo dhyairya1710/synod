@@ -1,7 +1,51 @@
-import type { Discovery, Runner } from '../adapters/webTasks';
-import type { ModelCheck } from '../adapters/webConversation';
+import { useCallback, useState } from 'react';
+import type { Config, Discovery, Runner, Task, TaskAPI } from '../adapters/webTasks';
 
-export function finding(id: Runner, info?: Discovery, check?: ModelCheck) {
+const signIn = {
+  codex:'Run codex login.', claude:'Run claude auth login.', agy:'Run agy login.',
+  opencode:'Run opencode auth login.', local:'Check the local server key.',
+};
+
+// Only a fresh result from a single-provider task can attest to that provider.
+// Saved journals and locally constructed plans are never proof of a current login.
+export function taskCheck(task:Task) {
+  const c = task.config;
+  if (!task.calls || c.profile !== 'efficient' || c.planner !== c.runner ||
+      (c.plannerModel && c.plannerModel !== c.model)) return;
+  if (['review','answered','planned'].includes(task.status)) return 'verified';
+  if (task.status === 'failed' && /^(agent_|provider_|timeout|invalid_response)/.test(task.error)) return task.error;
+}
+
+export function useRunnerChecks(api:TaskAPI | undefined, config:Config | undefined, local:string) {
+  const [pending,setPending] = useState<Runner>();
+  const [results,setResults] = useState<Partial<Record<Runner,{model:string; status:string}>>>({});
+  const completed = useCallback((task:Task) => {
+    const result = taskCheck(task);
+    if (!result) return;
+    const {runner,model} = task.config;
+    setResults(old => ({...old,[runner]:{model,status:result}}));
+  },[]);
+  function model(id:Runner) {
+    if (config?.runner === id && config.model) return config.model;
+    return id === 'local' && !local.startsWith('@') ? local : '';
+  }
+  function status(id:Runner, selected = model(id)) {
+    const last = results[id];
+    return last?.model === selected ? last.status : undefined;
+  }
+  async function test(id:Runner) {
+    if (!api?.probe || pending) return;
+    setPending(id);
+    const selected = model(id);
+    const result = await api.probe(id,selected).catch(() => 'unverified');
+    setResults(old => ({...old,[id]:{model:selected,status:result}}));
+    setPending(undefined);
+  }
+  return {pending, model, status, completed, test:api?.probe && test, clear:() => setResults({})};
+}
+export type RunnerChecks = ReturnType<typeof useRunnerChecks>;
+
+export function finding(id: Runner, info?: Discovery, check?: string) {
   const state = info?.states[id];
   const variable = 'SYNOD_' + id.toUpperCase() + '_EXE';
   const binary = id + (info?.windows ? '.exe' : '');
@@ -11,12 +55,16 @@ export function finding(id: Runner, info?: Discovery, check?: ModelCheck) {
   if (state === 'shim') return needed('Only a script shim was found. Set ' + variable + ' to the native ' + binary + ' and restart Synod.');
   if (state === 'missing') return needed('Install ' + binary + ' on PATH or set ' + variable + ' and restart Synod.');
   if (state === 'unsupported') return needed('Local tasks require a loopback server at /v1/chat/completions.');
-  if (check?.status === 'authentication') return needed(id === 'codex' ? 'Run codex login and check again.' : 'Check the local server key.');
-  if (check?.status === 'configuration') return needed(id === 'codex' ? 'Check SYNOD_CODEX_EXE and restart Synod.' : 'Check SYNOD_CHAT_URL.');
-  if (check && ['reachable','available'].includes(check.status) && check.models.length) {
-    return {label:'Ready', detail:(id === 'codex' ? 'Signed in. ' : '') + check.models.length + (check.models.length === 1 ? ' model listed.' : ' models listed.') + ' Generation untested.'};
-  }
-  if (check || state === 'unverified') return {label:'Availability unverified', detail:check
-    ? 'No model list confirmed. Check the connection and retry.' : 'Check the local server for models.'};
-  return {label:'Detected', detail:'Native executable found. Sign-in and generation unverified.'};
+  return runnerResult(id,check);
+}
+
+export function runnerResult(id:Runner, check?:string) {
+  const needed = (detail:string) => ({ label:'Setup needed', detail });
+  if (check === 'verified') return {label:'Ready', detail:'Provider returned the expected reply this session.'};
+  if (check === 'agent_login' || check === 'provider_authentication') return needed(signIn[id] + ' Then test again.');
+  if (check === 'agent_quota' || check === 'provider_rate_limited') return needed('Usage limit reached. Wait for a reset or connect another provider. ' + (id === 'opencode' ? signIn[id] : ''));
+  if (check === 'agent_model' || check === 'provider_rejected') return needed('Model rejected. Check the CLI default or change the model ID in Task settings.');
+  if (check || id === 'local') return {label:'Availability unverified', detail:check
+    ? 'No valid test reply. Check the provider and model, then retry.' : 'Test a local model to verify generation.'};
+  return {label:'Detected', detail:'Sign-in and generation unverified.'};
 }

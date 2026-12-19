@@ -80,10 +80,10 @@ export function WorkspaceShell({
   const actions: Command[] = [
     { label: 'New chat', run: newChat },
     { label: 'Search history', run: search },
-    { label: ide ? 'Switch to Chat' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode, disabled: !hasIde },
+    { label: ide ? 'Switch to Chat' : brand ? 'Files' : 'Switch to IDE', detail: 'Alt Shift M', run: switchMode, disabled: !hasIde },
     ...(review ? [{ label: 'Review Centre', run: review }] : []),
     ...(files ? [{ label: 'Files', run: files }] : []),
-    { label: 'Settings', run: settings, disabled: settingsDisabled },
+    { label: brand ? 'Setup' : 'Settings', run: settings, disabled: settingsDisabled },
     ...commands,
   ].filter(item => !item.disabled && item.label.toLowerCase().includes(query.trim().toLowerCase()));
   const selected = Math.min(index, actions.length - 1);
@@ -154,7 +154,7 @@ export function WorkspaceShell({
         {hasIde && <nav className="mode-switch" aria-label="Workspace mode" aria-keyshortcuts="Alt+Shift+M" ref={bar}>
           <ActionButton hidden={!!brand && !ide} aria-pressed={!ide} onClick={() => change('chat')} title="Chat (Alt Shift M)">
             <MessageSquare size={14}/>Chat</ActionButton>
-          <ActionButton hidden={!!brand && ide} aria-pressed={ide} aria-label={brand ? 'IDE' : undefined} onClick={() => change('ide')} title="IDE (Alt Shift M)">
+          <ActionButton hidden={!!brand && ide} aria-pressed={ide} onClick={() => change('ide')} title={brand ? 'Files (Alt Shift M)' : 'IDE (Alt Shift M)'}>
             <CodeXml size={16}/>{brand ? 'Files' : 'IDE'}</ActionButton>
         </nav>}
         {controls}
@@ -168,7 +168,7 @@ export function WorkspaceShell({
           {workflows && <ActionButton aria-label="Workflows" onClick={workflows}><Workflow/></ActionButton>}
           {review && <ActionButton aria-label="Review Centre" onClick={review}><ListChecks/></ActionButton>}
           {files && <ActionButton aria-label="Files" onClick={files}><Files/></ActionButton>}
-          <ActionButton aria-label="Settings" disabled={settingsDisabled} onClick={settings}><Settings/></ActionButton>
+          {!brand && <ActionButton aria-label="Settings" disabled={settingsDisabled} onClick={settings}><Settings/></ActionButton>}
         </nav>}
         <main className="workspace-center">
           {notice}

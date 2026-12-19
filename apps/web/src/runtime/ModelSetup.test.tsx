@@ -7,13 +7,16 @@ import { modelFeedback } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 
 describe('browser setup', () => {
-  it('distinguishes discovery from a successful metadata check', () => {
+  it('requires actual generation and distinguishes sign-in, quota and model errors', () => {
     const data = {version:1, windows:true, states:{codex:'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
     const info = parseDiscovery(data);
     expect(finding('codex', info).label).toBe('Detected');
-    expect(finding('codex', info, {status:'authentication',models:[]})).toMatchObject({label:'Setup needed'});
-    expect(finding('codex', info, {status:'reachable',models:[]} ).label).toBe('Availability unverified');
-    expect(finding('codex', info, {status:'reachable',models:['@codex/x']}).label).toBe('Ready');
+    expect(finding('codex', info, 'agent_login')).toMatchObject({label:'Setup needed'});
+    expect(finding('codex', info, 'unverified' ).label).toBe('Availability unverified');
+    expect(finding('codex', info, 'verified').label).toBe('Ready');
+    expect(finding('codex', info, 'agent_quota').detail).toContain('Usage limit');
+    expect(finding('codex', info, 'agent_model').detail).toContain('Model rejected');
+    expect(finding('codex', info, 'available').label).toBe('Availability unverified');
     expect(finding('local',info).label).toBe('Availability unverified');
     expect(finding('agy',info).detail).toContain('SYNOD_AGY_EXE');
     expect(finding('claude',info).detail).toMatch(/shim/);
@@ -24,7 +27,7 @@ describe('browser setup', () => {
   it('separates Synod from provider reachability, metadata and completed generation', () => {
     const status = (model: string, state?: Parameters<typeof ConnectionStatus>[0]['status']) =>
       renderToStaticMarkup(<ConnectionStatus model={model} status={state} open={vi.fn()} />);
-    expect(status('')).toContain('Synod server · Connected');
+    expect(status('')).toContain('Setup');
     expect(status('')).toContain('Chat model · Not set');
     expect(status('model')).toContain('Chat model · Not checked');
     expect(status('model', 'reachable')).toContain('Provider reachable');

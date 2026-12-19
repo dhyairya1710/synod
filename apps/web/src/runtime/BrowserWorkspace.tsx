@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { FolderOpen, GitBranch, PanelLeft, Plus, Search, Settings, SquarePen, X } from 'lucide-react';
+import { FolderOpen, GitBranch, PanelLeft, Plus, Search, ListChecks, SquarePen, X } from 'lucide-react';
 import { ChatWorkspace } from '@synod/ui/chat/ChatWorkspace';
 import { ActionButton, InputField } from '@synod/ui/components/Controls';
 import { CONVERSATION_LIMITS } from '@synod/shared/conversation/validation';
@@ -17,12 +17,16 @@ import { validModel } from '../adapters/webConversation';
 import { ConnectionStatus, ModelDialog } from './ModelSetup';
 import type { WebChat } from './webRuntime';
 import { SynodMark } from '@synod/ui/components/SynodMark';
+import { useRunnerChecks } from './runnerStatus';
 import { TaskComposer } from './TaskComposer';
 import { TaskThread } from './TaskThread';
 import { useProjectTasks } from './useProjectTasks';
 import { stages, type Config } from '../adapters/webTasks';
 import './BrowserWorkspace.css';
 import './Tasks.css';
+
+const noFiles = () => () => {};
+const noSnapshot = () => undefined;
 
 export function BrowserWorkspace({ chat, online, children, project, workflows }: {
   project?: ProjectAPI;
@@ -31,18 +35,22 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   online: boolean;
   children?: ReactNode;
 }) {
-  const tasks = useProjectTasks(chat, online, project);
+  const [config, saveConfig] = useState<Config>();
+  const [session] = useState(() => chatSession(chat));
+  const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { active, data, model } = state;
+  const checks = useRunnerChecks(chat.tasks, config, model);
+  const tasks = useProjectTasks(chat, online, project, checks.completed);
   const fileAPI = tasks.grant?.workflows ?? workflows;
   const runs = useMemo(() => fileAPI && workflowSession(fileAPI), [fileAPI]);
+  const reviews = useRef<HTMLDialogElement>(null);
+  const [review,setReview] = useState({id:'', revision:0});
+  const files = useSyncExternalStore(runs?.subscribe ?? noFiles, runs?.getSnapshot ?? noSnapshot, noSnapshot);
   const [drafts, setDrafts] = useState<Record<string,string>>({});
-  const [config, saveConfig] = useState<Config>();
   const draft = drafts[tasks.selected ?? ''] ?? '';
   function change(value: string) {
     setDrafts(old => ({ ...old, [tasks.selected ?? '']:value }));
   }
-  const [session] = useState(() => chatSession(chat));
-  const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const { active, data, model } = state;
   const [query, setQuery] = useState('');
   const view = useWorkspaceMode('web', false);
   const [sidebar, setSidebar] = useState(() => {
@@ -79,7 +87,12 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     return () => window.removeEventListener('resize', resize);
   }, []);
 
-  function showTask(id: string) {
+  function reviewCentre() {
+    mobile.current?.close();
+    reviews.current?.showModal();
+  }
+  function showTask(id: string, changes = false) {
+    setReview(old => ({id:changes ? id : '', revision:changes ? old.revision+1 : old.revision}));
     mobile.current?.close();
     setQuery('');
     view.change('chat');
@@ -125,6 +138,8 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const matches = tasks.library?.history.filter(item => item.goal.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
   const groups = groupConversationsByRecency(data.summaries.filter(item =>
     item.title.toLowerCase().includes(query.trim().toLowerCase())));
+  const proposals = tasks.library?.history.filter(t => t.status === 'review' || t.status === 'blocked') ?? [];
+  const fileReviews = files?.history.filter(r => ['review','recovery','conflict'].includes(r.status)) ?? [];
   const rail = (
     <aside className="task-rail grain" aria-label="Chat sidebar">
       <header className="rail-brand" hidden={!narrow}>
@@ -178,11 +193,12 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
         {!groups.length && !state.historyError && <p>{state.initializing ? 'Loading history…'
           : query ? 'No matching conversations' : 'No chats yet'}</p>}
       </nav>
-      <footer>
-        <ActionButton className="rail-item" onClick={openSettings}>
-          <Settings size={17} />Setup
+      {tasks.active && <footer>
+        <ActionButton className="rail-item" aria-label="Review Centre" onClick={reviewCentre} aria-haspopup="dialog">
+          <ListChecks size={17} />Review Centre
+          {!!(proposals.length + fileReviews.length) && <small>{proposals.length + fileReviews.length}</small>}
         </ActionButton>
-      </footer>
+      </footer>}
     </aside>
   );
   const thread = active ? data.threads[active] : null;
@@ -193,9 +209,9 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const streaming = isConversationStreaming(data, active);
   const taskView = tasks.selected !== undefined;
   const current = tasks.task;
-  const body = current ? <TaskThread key={current.id} task={current} busy={tasks.busy} act={tasks.act}
+  const body = current ? <TaskThread key={current.id + review.revision} changes={review.id === current.id} task={current} busy={tasks.busy} act={tasks.act}
       draft={draft} change={change} fresh={() => void newTask()} />
-    : tasks.selected === '' && tasks.library ? <TaskComposer library={tasks.library}
+    : tasks.selected === '' && tasks.library ? <TaskComposer library={tasks.library} readiness={checks}
       draft={draft} change={change} settings={config} save={saveConfig} back={() => tasks.select()}
       setup={() => setSettings('agents')} retry={tasks.retry} select={showTask} busy={tasks.busy}
       start={c => void tasks.act({action:'start',goal:draft.trim(),config:c}).then(value => { if(value) change(''); })} />
@@ -209,12 +225,12 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
         {narrow ? <dialog className="rail-overlay" aria-label="Conversations" ref={mobile} closedby="any">{rail}</dialog>
           : <div className="rail-slot" data-open={sidebar} inert={!sidebar}>{rail}</div>}
         </>}
-        tools={tasks.active && <button type="button" className="task-project" title={projectName}
-          onClick={() => void newTask()} disabled={tasks.busy}><FolderOpen size={15}/><span className="truncated">{projectName}</span></button>}
+        tools={tasks.active && <span className="task-project" title={projectName}>
+          <FolderOpen size={15}/><span className="truncated">{projectName}</span></span>}
         status={taskView ? <ActionButton className="web-model-status" onClick={openSettings} aria-haspopup="dialog">
           <b>Setup</b><span>Coding agents</span></ActionButton> : <ConnectionStatus model={model} open={openSettings}
           status={configured ? state.modelStatus : 'configuration'} />}
-        files={tasks.active ? () => view.change('ide') : undefined}
+        review={tasks.active ? reviewCentre : undefined}
         search={() => showSidebar(true)} settings={openSettings} newChat={() => choose(null)}
         streaming={streaming} stop={() => void session.stop()}
         commands={[
@@ -244,7 +260,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
               projectAction={taskEnabled && <button type="button" className="chat-project" disabled={tasks.busy || tasks.picking}
                 onClick={() => void newTask(state.drafts[active ?? '']?.trim())}>
                 {tasks.active ? <GitBranch size={15}/> : <FolderOpen size={15}/>}
-                {tasks.active ? 'New task' : 'Open project'}
+                {tasks.active ? 'Use draft in task' : 'Open project with draft'}
               </button>}
               onStartWorkflow={runs && (seed => { runs.compose(seed); view.change('ide'); })}
               onOpenSettings={openSettings}
@@ -262,6 +278,24 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
         {tasks.active ? <ProjectStudio project={tasks.active} active={view.mode === 'ide'} runs={runs}
           /> : null}
       </WorkspaceShell>
+      <dialog className="synod-dialog review-queue" ref={reviews} aria-labelledby="review-title" closedby="any">
+        <div className="dialog-heading">
+          <h2 id="review-title">Review Centre</h2>
+          <ActionButton className="synod-icon-button" aria-label="Close reviews" onClick={() => reviews.current?.close()}><X size={16}/></ActionButton>
+        </div>
+        {tasks.error || files?.problem ? <p role="alert">Some reviews could not be loaded. Check the project connection.</p>
+          : !tasks.library || files?.busy === 'loading' ? <p role="status">Loading reviews…</p>
+          : !proposals.length && !fileReviews.length && <p>No project changes are waiting for review.</p>}
+        {proposals.map(t => <ActionButton className="run-row" key={t.id} disabled={tasks.busy}
+          onClick={() => { reviews.current?.close(); showTask(t.id,true); }}>
+          <span className="truncated">{t.goal}</span><small>Project task · {stages[t.status]}</small>
+        </ActionButton>)}
+        {fileReviews.map(r => <ActionButton className="run-row" key={r.id}
+          disabled={!!files?.busy || files?.current?.status === 'running'}
+          onClick={() => { reviews.current?.close(); void runs?.refresh(r.id); view.change('ide'); }}>
+          <span className="truncated">{r.task}</span><small>Single file · {r.path} · {r.status}</small>
+        </ActionButton>)}
+      </dialog>
       <dialog className="synod-dialog web-label" closedby="any" ref={labelDialog} aria-label="Chat label">
         <form method="dialog" onSubmit={() => setLabel(labelDraft.trim())}>
           <div className="dialog-heading">
@@ -276,6 +310,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
         </form>
       </dialog>
       {settings && <ModelDialog startAgents={settings === 'agents'} setup={{
+          checks,
           project: tasks.active ? projectName : undefined,
           launch: taskEnabled && !tasks.busy && !tasks.picking ? () => {
             setSettings(undefined);

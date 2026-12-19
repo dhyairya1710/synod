@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { defaults, parseTask, validateConfig, webTasks, type Task } from '../adapters/webTasks';
 import { TaskDiff, TaskThread } from './TaskThread';
+import { taskCheck } from './runnerStatus';
 import { TaskComposer } from './TaskComposer';
 
 const run: Task = {
@@ -13,6 +14,13 @@ const run: Task = {
 };
 
 describe('project tasks', () => {
+  it('does not infer successful execution from local plans or ambiguous roles', () => {
+    expect(taskCheck({...run,calls:0})).toBeUndefined();
+    expect(taskCheck({...run,config:{...run.config,profile:'custom'}})).toBeUndefined();
+    expect(taskCheck(run)).toBe('verified');
+    expect(taskCheck({...run,status:'failed',error:'agent_login'})).toBe('agent_login');
+  });
+
   it('keeps permissions explicit and validates the selected local roles', () => {
     expect(run.config).toMatchObject({runner:'codex',model:'',mode:'guided',profile:'efficient'});
     const local = defaults(['local']);
@@ -45,8 +53,10 @@ describe('project tasks', () => {
     expect(thread(run)).not.toContain('Create local branch');
     expect(thread({...run,status:'blocked'})).not.toContain('Create local branch');
     expect(thread({...run,status:'review',exit:0,tree:'b'.repeat(40),diff:'patch'})).toContain('Create local branch');
-    const composer = renderToStaticMarkup(<TaskComposer library={{agents:['codex'],git:true,history:[]}} settings={{...run.config,mode:'autonomous'}}
+    const composer = renderToStaticMarkup(<TaskComposer readiness={{model:()=>'', status:()=>'verified'}} library={{agents:['codex'],git:true,history:[]}} settings={{...run.config,mode:'autonomous'}}
       busy={false} draft="" change={vi.fn()} save={vi.fn()} start={vi.fn()} retry={vi.fn()} select={vi.fn()} back={vi.fn()}/>);
+    expect(composer).toContain('Codex · Ready');
+    expect(composer).not.toContain('Recent tasks');
     expect(composer).toContain('OS permissions');
     expect(composer).toContain('Run task');
   });

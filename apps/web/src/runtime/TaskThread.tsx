@@ -120,11 +120,12 @@ function StageInfo({ task:t, tab, page, move }: {task: Task;tab:Tab;page:number;
   </>;
 }
 
-export function TaskThread({ task:t, busy, act, draft, change, fresh }: {
+export function TaskThread({ task:t, busy, act, draft, change, fresh, changes }: {
+  changes?: boolean;
   task:Task; busy:boolean; act(command: TaskCommand):Promise<Task | undefined>;
   draft:string; change(value:string):void; fresh():void;
 }) {
-  const [tab,show] = useState<Tab>();
+  const [tab,show] = useState<Tab | undefined>(changes ? 'Changes' : undefined);
   const [wide,expand] = useState(false);
   const [narrow,resize] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1120);
   const modal = useRef<HTMLDialogElement>(null);

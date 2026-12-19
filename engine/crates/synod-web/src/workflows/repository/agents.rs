@@ -177,6 +177,100 @@ fn decode(runner: &str, bytes: &[u8]) -> Result<Reply> {
     Ok(out)
 }
 
+// Never return CLI output, endpoint URLs or credentials across the browser boundary.
+fn failure_code(stdout: &[u8], stderr: &[u8]) -> &'static str {
+    for stream in [stdout, stderr] {
+        let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
+        for (code, markers) in [
+            (
+                "agent_quota",
+                &[
+                    "provider.free-limit",
+                    "rate limit",
+                    "usage limit",
+                    "quota exceeded",
+                    "resource_exhausted",
+                    "\"status\":429",
+                ][..],
+            ),
+            (
+                "agent_model",
+                &[
+                    "unrecognized_model",
+                    "selected model",
+                    "model not found",
+                    "model_not_found",
+                ],
+            ),
+            (
+                "agent_login",
+                &[
+                    "not logged in",
+                    "unauthenticated",
+                    "authentication required",
+                    "please sign in",
+                    "please log in",
+                    "invalid api key",
+                    "\"status\":401",
+                ],
+            ),
+        ] {
+            if markers.iter().any(|s| text.contains(s)) {
+                return code;
+            }
+        }
+    }
+    "agent_failed"
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Probe {
+    runner: String,
+    model: String,
+}
+
+pub(super) fn invalid_model(m: &str) -> bool {
+    m.len() > 120 || m.starts_with('-') || m.chars().any(char::is_control)
+}
+
+// Use the same isolated adapters as a task. No user prompt, project or chat history.
+pub(crate) fn probe(
+    chat: &synod_conversation::Service,
+    input: Probe,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let Probe { runner, model } = input;
+    if invalid_model(&model) {
+        return Err("agent_model");
+    }
+    let prompt = "Return only the word OK. Do not use any tools.";
+    let text = if runner == "local" {
+        if model.is_empty() || model.starts_with('@') || chat.workflow_origin().is_none() {
+            return Err("agent_model");
+        }
+        tokio::runtime::Handle::current()
+            .block_on(agent::complete_with_usage(
+                chat,
+                &model,
+                "Follow the user's instructions precisely.",
+                prompt.into(),
+                cancel,
+                &|_| {},
+            ))?
+            .0
+    } else if RUNNERS.contains(&runner.as_str()) {
+        invoke(&runner, &model, prompt, cancel)?.text
+    } else {
+        return Err("agent_unavailable");
+    };
+    if text.trim() == "OK" {
+        Ok(())
+    } else {
+        Err("invalid_response")
+    }
+}
+
 fn invoke(runner: &str, model: &str, prompt: &str, cancel: &CancellationToken) -> Result<Reply> {
     let mut cmd = Command::new(executable(runner).ok_or_else(|| match issue(runner) {
         "invalid_path" => "invalid_agent_path",
@@ -206,6 +300,9 @@ fn invoke(runner: &str, model: &str, prompt: &str, cancel: &CancellationToken) -
                 "-p",
                 "--output-format",
                 "json",
+                // The default interactive instructions expect tools that Synod explicitly disables.
+                "--system-prompt",
+                "You are a text-only coding assistant. Follow the requested output format exactly. Never use tools or read files. Only use the supplied input.",
                 "--tools",
                 "",
                 "--no-session-persistence",
@@ -250,9 +347,14 @@ fn invoke(runner: &str, model: &str, prompt: &str, cancel: &CancellationToken) -
             }
         })?;
     if !output.status.success() {
-        return Err("agent_failed");
+        return Err(failure_code(&output.stdout, &output.stderr));
     }
-    decode(runner, &output.stdout)
+    decode(runner, &output.stdout).map_err(|err| {
+        match failure_code(&output.stdout, &output.stderr) {
+            "agent_failed" => err,
+            classified => classified,
+        }
+    })
 }
 
 // A conservative proxy for text when an adapter does not report token counts.
@@ -461,6 +563,24 @@ mod tests {
             );
             assert!(decode(id, br#"{"type":"error"}"#).is_err());
         }
+    }
+    #[test]
+    fn classifies_runner_failures_without_forwarding_diagnostics() {
+        assert_eq!(
+            failure_code(br#"{"error":{"type":"provider.free-limit"}}"#, b""),
+            "agent_quota"
+        );
+        assert_eq!(
+            failure_code(b"", b"[claude-code:unrecognized_model]"),
+            "agent_model"
+        );
+        assert_eq!(
+            failure_code(b"Not logged in. Please run /login", b""),
+            "agent_login"
+        );
+        assert_eq!(failure_code(b"unknown", b"private details"), "agent_failed");
+        assert!(invalid_model("--dangerous-option"));
+        assert!(invalid_model("x\ny"));
     }
     #[test]
     fn rejects_unfinished_codex_turn() {

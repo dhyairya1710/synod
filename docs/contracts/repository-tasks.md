@@ -6,7 +6,16 @@ The [Windows v0.1.0 download](https://github.com/dhyairya1710/synod/releases/tag
 
 **Chat model** saves the model used for ordinary messages. **Coding agents** checks which tools the host can see without opening any folder. Choose **Open project → New task → Coding agent** to use a CLI runner. Repository tasks keep their own selection. Under **Task settings**, choose the **Custom** execution profile for separate planner, implementer and reviewer assignments. **Project roles · Single file** edits the existing saved Boss, Implementer and specialist settings for that project's single-file workflow.
 
-**Detected** means Synod found a native executable. **Ready** means a metadata check listed models and, for Codex, confirmed a signed-in account. A successful check does not guarantee generation. **Setup needed** identifies a missing or invalid installation or a configuration issue. **Availability unverified** means Synod has no confirmed model list. Checks send no task prompt. A CLI can still contact its configured services.
+| Status | Evidence |
+| --- | --- |
+| Detected | Synod found a native executable. Sign-in and execution are untested. |
+| Ready | This tab received the expected test reply for that runner and model or observed a successful single-provider call in an Efficient task. A hosted reply proves access to the configured provider at that time. A local or free endpoint can work without a login. |
+| Setup needed | Missing binary, script shim, invalid override, incompatible endpoint or a reported login, model or usage problem. |
+| Availability unverified | No valid generation result. Check the model and connection before retrying. |
+
+Discovery uses authenticated `GET /api/v1/workspace/agents`. It never starts a CLI. **Test** sends an authenticated `POST /api/v1/workspace/agents/check` with the runner name and model ID. The host chooses a fixed prompt, runs one isolated adapter at a time and returns only a status. CLI startup and test generation may consume paid tokens. Synod sends no project contents or conversation history in this test. An account check or model listing alone cannot earn Ready. Successful generation does not guarantee a valid plan, applicable edits or a passing test. Use **Refresh discovery** after changing your login or provider.
+
+For CLI authentication use `codex login`, `claude auth login`, `agy login` or `opencode auth login` in a terminal. If a custom provider overrides the default model, check its configuration first. To isolate an existing Claude gateway on Windows, set `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-synod"`, then run `claude auth login` and `synod` from that same shell.
 
 On Windows, run `Get-Command codex -All` in PowerShell. If the result is a .ps1 or .cmd shim, locate the native executable in the installation. Synod does not run script shims. In the same PowerShell session, set the corresponding executable variable below and relaunch Synod. An invalid override takes precedence over automatic discovery. For example, `Remove-Item Env:SYNOD_CODEX_EXE` clears the override for the current shell.
 
@@ -60,6 +69,8 @@ All routes use the [authenticated loopback boundary](web-runtime-v1.md). Request
 | `approve`, `reject` | `id`, `version` of the viewed task |
 | `revise` | `id`, `version`, `feedback` |
 | `publish` | `id`, `version` and the exact candidate `tree` |
+
+Open **Review Centre** in the project sidebar or search for it with **Alt+Shift+K**. Repository proposals open in Changes. Single-file proposals, conflicts and interrupted writes open in Files. Each retains its own approval and recovery checks.
 
 Poll running tasks by ID. Cancellation is a request until a terminal status arrives. On interruption, read saved history and check the proposed branch before starting anything new. Never automatically replay an operation after a lost acknowledgement. A revision invalidates the prior check. Inspect the fresh diff and result before branch creation.
 

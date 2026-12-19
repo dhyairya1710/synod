@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { BrowserWorkspace } from './BrowserWorkspace';
-import { Activity, Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { SynodMark } from '@synod/ui/components/SynodMark';
 import type { WebRuntime, WebStatus } from './webRuntime';
 import './WebStatus.css';
 
 const messages = {
   initializing: ['Connecting to Synod…', 'Checking the local server and your browser session.'],
-  connected: ['Synod local server connected', 'This tab can check server status. It has no project access.'],
+  connected: ['Synod local server connected', 'This server did not provide a chat session. Check that your browser and server versions match.'],
   disconnected: ['Connection lost', 'Check that Synod is still running, then retry in this tab.'],
   unavailable: ['Local server unavailable', 'This page has no connection to Synod. Run synod ui in a terminal and open the printed URL.'],
   missing: ['A new launch link is required', 'A refresh or a copied page address cannot restore this private session.'],
@@ -44,17 +44,6 @@ export function WebStatusView({ status, retry }: {
           <h1>{title}</h1>
           <p>{description}</p>
         </header>
-        {status.state === 'connected' && (
-          <section className="web-capabilities" aria-label="Available capabilities">
-            <dl>
-              <div><dt><Activity />Server health</dt><dd>Healthy</dd></div>
-              <div><dt><ShieldCheck />Browser session</dt><dd>Authenticated</dd></div>
-              <div><dt><Monitor />Interface</dt><dd>{status.capabilities.embeddedFrontend ? 'Embedded' : 'Standalone'}</dd></div>
-            </dl>
-            <h2>Awaiting browser support</h2>
-            <p>Conversations, streaming, workflows, the terminal, project inspection and file changes.</p>
-          </section>
-        )}
         {status.state === 'disconnected' && (
           <button className="synod-button synod-primary" onClick={retry}>
             <RefreshCw size={15} /> Retry connection

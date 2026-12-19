@@ -384,11 +384,10 @@ export function ChatWorkspace({
           <ChevronDown size={13}/>
         </ActionButton>}
 
-        {projectAction}
+        {!!draft.trim() && projectAction}
         {onStartWorkflow && <ActionButton
           type="button"
           className="chat-workflow-btn"
-          aria-label={onEditLabel ? 'Boss AI' : undefined}
           disabled={workflowDisabled || isStreaming || isCreating}
           onClick={() => onStartWorkflow(draft.trim() || undefined)}
           title={onEditLabel ? 'Edit a single file with Boss AI' : 'Open staged file-editing workflow (requires explicit approval)'}

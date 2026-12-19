@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, FlaskConical, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { SynodMark } from '@synod/ui/components/SynodMark';
+import { runnerResult, type RunnerChecks } from './runnerStatus';
 import { defaults, validateConfig } from '../adapters/webTasks';
-import { checks, modes, profiles, runners, stages, type Config, type Library, type Runner } from '../adapters/webTasks';
+import { checks, modes, profiles, runners, type Config, type Library, type Runner } from '../adapters/webTasks';
 
 const descriptions = {
   efficient: 'One agent plans and edits. Synod runs your selected check.',
@@ -23,8 +24,7 @@ function Picker<K extends string>({ label, options, value, onChange, available }
   </select>;
 }
 
-function Options({ initial, agents, apply, close, setup }: {
-  setup?(): void;
+function Options({ initial, agents, apply, close }: {
   initial: Config; agents: Runner[]; apply(next: Config): void; close(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -60,7 +60,6 @@ function Options({ initial, agents, apply, close, setup }: {
       <label>Execution profile<Picker label="Execution profile" options={profiles} value={value.profile}
         onChange={profile => set({ ...value, profile })}/></label>
       <p>{descriptions[value.profile]} {value.profile !== 'custom' && 'Choose Custom to assign each task role.'}</p>
-      {setup && <button type="button" className="task-link" onClick={() => { close(); setup(); }}>Coding agents &amp; project roles</button>}
       <p>Detection only checks installation. Each CLI uses its own settings and credentials. Your selected providers receive task context.</p>
       {value.profile === 'custom' && role('planner','Planner','plannerModel')}
       {role('runner',value.profile === 'custom' ? 'Implementer' : 'Primary agent','model')}
@@ -86,7 +85,8 @@ function Options({ initial, agents, apply, close, setup }: {
   </dialog>;
 }
 
-export function TaskComposer({ library, draft, change, settings, save, busy, start, retry, select, back, setup }: {
+export function TaskComposer({ library, draft, change, settings, save, busy, start, retry, select, back, setup, readiness }: {
+  readiness: Pick<RunnerChecks, 'model' | 'status'>;
   setup?(): void;
   library: Library; draft: string; change(text: string): void;
   settings?: Config; save(c: Config): void; busy: boolean;
@@ -94,7 +94,13 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
 }) {
   const [options,configure] = useState(false);
   const { agents, git, history } = library;
-  const c = settings ?? defaults(agents);
+  const initial = defaults(agents);
+  const c = settings ?? {...initial, model:initial.runner === 'local' ? readiness.model('local') : ''};
+  const names = {...runners};
+  for (const id of agents) {
+    const result = readiness.status(id, id === c.runner ? c.model : undefined);
+    names[id] += ' · ' + runnerResult(id,result).label;
+  }
   const problem = !git ? 'Install Git to start a project task.' : validateConfig(c,agents);
   const bytes = new TextEncoder().encode(draft).length;
   const running = history.find(row => row.status === 'running');
@@ -116,8 +122,8 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
             }
           }} />
         <div className="task-tools">
-          <div className="task-pick agent-pick"><span>Coding agent</span><Picker label="Coding agent" options={runners} available={agents}
-            value={c.runner} onChange={runner => save({ ...c, runner, model: '',
+          <div className="task-pick agent-pick"><span>Coding agent</span><Picker label="Coding agent" options={names} available={agents}
+            value={c.runner} onChange={runner => save({ ...c, runner, model: runner === 'local' ? readiness.model(runner) : '',
               ...(c.profile !== 'custom' && { planner:runner, reviewer:runner }) })}/><ChevronDown size={13}/></div>
           <div className="task-pick"><ShieldCheck size={15}/><Picker label="Autonomy" options={modes} value={c.mode}
             onChange={mode => { save({ ...c, mode, limitToPins: false }); if (mode === 'custom') configure(true); }}/><ChevronDown size={13}/></div>
@@ -131,7 +137,6 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
       </form>
       {running ? <button type="button" className="synod-button" onClick={() => select(running.id)}>View running task</button>
         : problem ? <div className="task-warning"><p>{problem}</p>
-          <button type="button" onClick={() => configure(true)}>Configure</button>
           <button type="button" onClick={retry}>Refresh</button></div>
         : bytes > 8000 ? <p role="alert">Shorten the goal to 8,000 UTF-8 bytes.</p>
         : <p className="task-explain">{c.limitToPins && <>Restricted to {c.pins.length} pinned {c.pins.length === 1 ? 'path' : 'paths'}. </>}{automatic ?
@@ -139,14 +144,10 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
           pinnedPlan ? 'Synod builds this plan locally. Your agent receives the pinned files after approval.' :
           <>Shares your goal and {c.limitToPins ? 'pinned' : 'repository'} paths with {runners[c.planner]}. {readOnly ? 'Stops after the plan.' : 'You approve source access and tests before any edits.'}</>}</p>}
       <div className="task-shortcuts">
-        <button className="task-link" type="button" onClick={() => configure(true)}>{profiles[c.profile]} · Task roles</button>
         {setup && <button className="task-link" type="button" onClick={setup}>Coding agents &amp; project roles</button>}
       </div>
       <button className="task-link" type="button" onClick={back}>Back to chat</button>
-      {history.length > 0 && <div className="task-recents"><h2>Recent tasks</h2>
-        {history.slice(0,3).map(item => <button type="button" key={item.id} onClick={() => select(item.id)}>
-          <span className="truncated">{item.goal}</span><small>{stages[item.status]}</small></button>)}</div>}
     </div>
-    {options && <Options setup={setup} initial={c} agents={agents} close={() => configure(false)} apply={save}/>}
+    {options && <Options initial={c} agents={agents} close={() => configure(false)} apply={save}/>}
   </section>;
 }

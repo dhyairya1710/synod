@@ -118,7 +118,7 @@ def shot(name):
 
 def launch(link):
     page.goto(link, wait_until='load', timeout=85000)
-    button('IDE').wait_for()
+    button('Files').wait_for()
     assert '#' not in page.url
     assert not page.evaluate('Boolean(window.electronAPI)')
     assert not page.locator('.demo-indicator').count()
@@ -225,7 +225,7 @@ def agents_run():
     stage = 'create project specialists'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         field = page.get_by_label('Project-relative file path')
         field.fill('src/settings.json')
         field.press('Enter')
@@ -258,7 +258,7 @@ def agents_run():
     stage = 'consult persisted specialists'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         field = page.get_by_label('Project-relative file path')
         field.fill('src/settings.json')
         field.press('Enter')
@@ -299,7 +299,7 @@ def live_run():
         assert content() == original
         assert not [p for m, p in requests if m == 'POST' and ('workflows' in p or 'workspace' in p)]
         shot('live-chat')
-        button('IDE').click()
+        button('Files').click()
         guidance()
         stage = 'real cancellation'
         select_file()
@@ -330,7 +330,7 @@ def live_run():
     stage = 'restore proposal'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         inspect_review()
         stage = 'live approval'
         assert content() == original
@@ -388,7 +388,7 @@ def run():
         shot('01-chat')
         stage = 'inspect'
         field.fill(task)
-        button('Boss AI').click()
+        button('Single file').click()
         button('src').wait_for()
         assert page.get_by_role('textbox', name='Development task').input_value() == task
         assert calls == ['Chat']
@@ -419,6 +419,10 @@ def run():
             button('Retry connection').click()
         # Reconnecting preserves Files. The mode switch only shows the other view.
         button('Chat').wait_for()
+        inspect_review()
+        button('Chat').click()
+        button('Review Centre').click()
+        page.locator('.review-queue .run-row').first.click()
         inspect_review()
         assert calls.count('Reconnect') == 1
         shot('05-unified')
@@ -458,7 +462,7 @@ def run():
     stage = 'restart'
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         inspect_review()
         assert len(calls) == 6
         stage = 'approve'
@@ -481,14 +485,14 @@ def run():
         assert len(calls) == 6
         stage = 'verify later edit'
         target.write_bytes(original.encode())
-        button('IDE').click()
+        button('Files').click()
         button('Check again').click()
         visible('File check failed')
         assert content() == original
     stage = 'interrupted execution'
     with server(kill=True) as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         page.locator('select[aria-label="Workflow history"] option').nth(1).wait_for(state='attached')
         button('New workflow').wait_for()
         select_file()
@@ -496,7 +500,7 @@ def run():
         visible('Implementer · Received 8 bytes from the model')
     with server() as (_, link):
         launch(link)
-        button('IDE').click()
+        button('Files').click()
         visible('Interrupted')
         assert content() == original and len(calls) == 7
         shot('13-recovered')

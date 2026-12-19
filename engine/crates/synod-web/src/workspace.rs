@@ -41,7 +41,7 @@ pub(crate) fn limit(req: &Request) -> usize {
     if req.method() == Method::POST
         && matches!(
             req.uri().path(),
-            "/api/v1/workspace/list" | "/api/v1/workspace/read"
+            "/api/v1/workspace/list" | "/api/v1/workspace/read" | "/api/v1/workspace/agents/check"
         )
     {
         8192
@@ -86,6 +86,35 @@ pub(crate) fn failure(code: &str) -> Response {
 }
 
 pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Response> {
+    if req.uri().path() == "/api/v1/workspace/agents/check" && req.method() == Method::POST {
+        use synod_runtime::CancellationToken;
+        struct Stop(CancellationToken);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let max = limit(&req);
+        let input = parse_json(req, max).await?;
+        let permit = ctx
+            .probing
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| failure("workspace_busy"))?;
+        let chat = ctx.chat.clone();
+        let stop = Stop(CancellationToken::new());
+        let token = stop.0.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::workflows::repository::agents::probe(&chat, input, &token)
+        });
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(110), job).await {
+            Ok(Ok(Ok(()))) => "verified",
+            Ok(Ok(Err(code))) => code,
+            _ => "unverified",
+        };
+        return Ok(reply(serde_json::json!({"status":status})));
+    }
     if req.uri().path() == "/api/v1/workspace/agents" && req.method() == Method::GET {
         let chat = ctx.chat.clone();
         return tokio::task::spawn_blocking(move || {

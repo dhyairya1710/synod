@@ -119,7 +119,7 @@ impl Task {
             || goal.len() > 8000
             || [&config.model, &config.planner_model, &config.reviewer_model]
                 .iter()
-                .any(|m| m.len() > 120 || m.starts_with('-') || m.chars().any(char::is_control))
+                .any(|m| agents::invalid_model(m))
             || !(2048..=2_000_000).contains(&config.budget)
             || !(8192..=2_000_000).contains(&config.window)
             || config.retries > 3
@@ -367,7 +367,7 @@ impl Task {
                 )?;
                 request["advice"] = json!(advice);
             }
-            let raw=self.ask(host,cancel,"implement",r#"Return a JSON array only: [{"path":"path","find":"exact unique source substring","replace":"new text"}]. One replacement per affected file. Use the smallest unambiguous span covering the edits. Use an empty find only for empty or new files. Do not change unrelated code or weaken tests. No tools."#,request)?;
+            let raw=self.ask(host,cancel,"implement",r#"Return a JSON array only: [{"path":"path","find":"exact unique source substring","replace":"new text"}]. One replacement per affected file. For example, changing port from 80 to 81 in server.json: [{"path":"server.json","find":"80","replace":"81"}]. Use the smallest unambiguous span covering the edits. Use an empty find only for empty or new files. Do not change unrelated code or weaken tests. No tools."#,request)?;
             let edits: Vec<Edit> = agents::parse(&raw)?;
             ensure_grant(host)?;
             self.set_candidate(repo.candidate(self, edits)?);

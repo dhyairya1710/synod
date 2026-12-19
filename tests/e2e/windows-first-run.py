@@ -149,7 +149,7 @@ def walk(profile):
                 setup.wait_for()
                 assert 'Connect a chat model' in page.locator('body').inner_text()
                 assert 'SYNOD_CHAT_URL' not in page.locator('body').inner_text()
-                assert not button('IDE').count()
+                assert not button('Files').count()
                 check('01-first-run')
                 stage = 'keyboard and focus'
                 setup.focus()
@@ -260,7 +260,7 @@ def codex_walk(profile):
                 page.get_by_text('Signed in', exact=False).first.wait_for(timeout=30000)
                 assert page.locator('#codex-model').input_value()==key
                 page.keyboard.press('Escape')
-                button('IDE').click()
+                button('Files').click()
                 button('settings.json').click()
                 page.locator('.project-preview pre').wait_for()
                 provider = page.get_by_label('Team provider', exact=True)

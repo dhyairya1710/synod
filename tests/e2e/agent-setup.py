@@ -1,5 +1,5 @@
 """Windows Edge integration. Requires SYNOD_BIN, SYNOD_TEST_MODEL on localhost:11434,
-and a signed-in Codex installation. Checks Codex metadata without sending a prompt.
+and a signed-in Codex installation. Sends fixed test prompts to Codex and the local model.
 Uses temporary profiles and a disposable Git project.
 """
 import os
@@ -43,9 +43,11 @@ def walk(page, temp):
     with serve(binary,root,env,grant=False) as (origin,link):
         page.goto(link)
         assert page.request.get(origin+'api/v1/workspace/agents').status == 401
+        assert page.request.post(origin+'api/v1/workspace/agents/check',headers={'Origin':origin.rstrip('/')},data={'runner':'codex','model':''}).status == 401
         button('Set up model').click()
         page.locator('#offered-models').select_option(model)
         button('Save model').click()
+        page.locator('.web-model').wait_for(state='hidden')
         field = page.get_by_role('textbox', name='Message Synod')
         question = 'What is 2 + 2? Answer in one short sentence.'
         field.fill(question)
@@ -58,10 +60,10 @@ def walk(page, temp):
         agents()
         codex = page.locator('.agent-line').filter(has_text='Codex').first
         expect(codex).to_contain_text('Detected')
-        button('Check Codex').click()
-        expect(codex).to_contain_text('Ready', timeout=35000)
-        button('Check local model').click()
-        expect(page.locator('.agent-line').filter(has_text='Local model')).to_contain_text('Ready')
+        codex.get_by_role('button',name='Test Codex',exact=False).click()
+        expect(codex).to_contain_text('Ready', timeout=120000)
+        page.get_by_role('button',name='Test Local model',exact=False).click()
+        expect(page.locator('.agent-line').filter(has_text='Local model')).to_contain_text('Ready', timeout=120000)
         assert not page.evaluate("window.synodWeb.read('capabilities').then(c=>c.workspaceInspection)")
         expect(page.locator('.agent-setup')).to_contain_text('Open project')
         shot('agents')
@@ -70,7 +72,7 @@ def walk(page, temp):
         assert page.locator('.web-model').evaluate('el=>el.scrollWidth<=el.clientWidth')
         page.set_viewport_size({'width':1440,'height':900})
         page.keyboard.press('Escape')
-        print('PASS chat generation, Codex account and model list, local catalog, no folder grant',flush=True)
+        print('PASS chat generation, Codex and local isolated test replies, no folder grant',flush=True)
     for first in [True,False]:
         with serve(binary,root,env) as (_,link):
             page.goto(link)

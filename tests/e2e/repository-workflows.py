@@ -1,6 +1,8 @@
 """Windows + Edge. Exercise a real Git project against a deterministic local model.
 SYNOD_LIVE_RUNNER=codex|claude|agy|opencode opts into running an installed CLI on
 synthetic files only. Add SYNOD_LIVE_EDIT=1 for an edit restricted to JSON data.
+SYNOD_LIVE_MODEL overrides the CLI default. SYNOD_TEST_PICKER=1 opts into
+the Windows folder dialog and a paid test prompt for default live runners.
 Only the fixed, locally authored test runs during the live-agent check.
 """
 import json
@@ -24,7 +26,10 @@ live = os.environ.get('SYNOD_LIVE_RUNNER')
 edit = bool(live) and os.environ.get('SYNOD_LIVE_EDIT') == '1'
 goal = 'Set the page size to 24 in settings.json and update the expected value in settings.test.cjs.'
 if edit:
-    goal = 'Change only settings.json. Set pageSize from 10 to 24. Preserve all other bytes.'
+    goal = 'In settings.json, replace the literal digits 10 with 24. Use only the number strings as the find and replace fields. Keep the pageSize key and all other bytes unchanged.'
+pick = os.environ.get('SYNOD_TEST_PICKER') == '1'
+cancelled = threading.Event()
+arrived = threading.Event()
 calls = []
 errors = []
 
@@ -45,6 +50,10 @@ class Fixture(BaseHTTPRequestHandler):
             prompt = json.loads(payload['messages'][1]['content'])
             assert payload['model'] == 'example'
             assert 'private sentinel' not in json.dumps(prompt)
+            if prompt.get('task') == 'Cancel this task':
+                arrived.set()
+                cancelled.wait(30)
+                return
             calls.append(prompt)
             if 'rankedPaths' in prompt:
                 assert 'settings.test.cjs' in prompt['rankedPaths']
@@ -109,16 +118,47 @@ def exercise(page, tmp):
             page.screenshot(path=out / (name + '.png'), animations='disabled')
 
     def status(text):
-        expect(page.locator('.task-thread h2[role=status]')).to_have_text(text, timeout=210000 if live else 65000)
+        if live:
+            page.wait_for_function("""expected => {
+                const status = document.querySelector('.task-thread h2[role=status]')?.textContent;
+                return [expected,'Task failed','Needs attention','Interrupted'].includes(status);
+            }""", arg=text, timeout=210000)
+            if page.locator('.task-thread h2[role=status]').inner_text() != text:
+                print('Runner failure', live, page.evaluate("""async () => {
+                    const tasks = window.synodWeb.workspace.tasks;
+                    const t = (await tasks({action:'get',id:(await tasks()).history[0].id})).task;
+                    return {status:t.status,code:t.error,calls:t.calls};
+                }"""), flush=True)
+        expect(page.locator('.task-thread h2[role=status]')).to_have_text(text, timeout=5000 if live else 65000)
 
-    with serve(binary, root, env) as (_, link):
+    server = []
+    with serve(binary, root, env, grant=not pick, on_launch=server.append) as (_, link):
         page.goto(link)
-        button('New task').wait_for()
+        button('Open project' if pick else 'New task').wait_for()
         shot('01-chat')
+        if pick:
+            from windows_picker import choose_project
+            assert not page.evaluate("window.synodWeb.read('capabilities').then(c=>c.workspaceInspection)")
+            if live and not os.environ.get('SYNOD_LIVE_MODEL'):
+                page.locator('.web-model-status').click()
+                button('Coding agents').click()
+                name = {'codex':'Codex','claude':'Claude Code','agy':'Antigravity','opencode':'OpenCode'}[live]
+                row = page.locator('.agent-line').filter(has_text=name).first
+                row.get_by_role('button').click()
+                expect(row.get_by_role('status')).to_have_text('Ready', timeout=120000)
+                shot('01-verified')
+                page.keyboard.press('Escape')
+            button('Open project').click()
+            choose_project(page,server[0],root)
+            print('PASS native folder authorization, task composer without restart',flush=True)
         button('New task').click()
+        if pick and live and not os.environ.get('SYNOD_LIVE_MODEL'):
+            expect(page.locator('select[aria-label="Coding agent"] option[value="'+live+'"]')).to_contain_text('Ready')
         page.get_by_label('Coding agent', exact=True).select_option(live or 'local')
         if edit:
             page.get_by_label('Autonomy', exact=True).select_option('custom')
+            if os.environ.get('SYNOD_LIVE_MODEL'):
+                page.get_by_label('Primary agent model', exact=True).fill(os.environ['SYNOD_LIVE_MODEL'])
             page.get_by_placeholder('One relative path per line, up to eight').fill('settings.json')
             page.get_by_label('Restrict discovery and edits to pinned paths').check()
             button('Save settings').click()
@@ -126,6 +166,17 @@ def exercise(page, tmp):
             button('Task settings').click()
             page.get_by_label('Primary agent model', exact=True).fill('example')
             button('Save settings').click()
+        if not live:
+            page.get_by_role('textbox', name='Project task', exact=True).fill('Cancel this task')
+            button('Create plan').click()
+            assert arrived.wait(20)
+            button('Stop task').click()
+            status('Cancelled')
+            cancelled.set()
+            assert git('rev-parse', 'HEAD') == base and git('status', '--porcelain') == dirty
+            shot('02-cancelled')
+            button('New task').click()
+            print('PASS cancelled running project task without checkout changes',flush=True)
         page.get_by_role('textbox', name='Project task', exact=True).fill(goal)
         shot('02-task')
         button('Create plan').click()
@@ -182,8 +233,13 @@ def exercise(page, tmp):
         assert not git('branch', '--list', 'synod/*')
     with serve(binary, root, env) as (_, link):
         page.goto(link)
-        page.locator('.task-row').first.click()
+        page.locator('.task-row').first.wait_for()
+        page.keyboard.press('Alt+Shift+k')
+        page.get_by_label('Search commands').fill('Review Centre')
+        page.keyboard.press('Enter')
+        page.locator('.review-queue .run-row').first.click()
         status('Ready for your review')
+        expect(page.locator('.task-detail')).to_contain_text('settings.test.cjs')
         button('Create local branch').click()
         status('Branch created')
         branch = git('branch', '--list', 'synod/*')
