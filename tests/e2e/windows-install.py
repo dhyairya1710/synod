@@ -34,7 +34,9 @@ def require(condition, detail):
 
 def run(*args, cwd=None, env=None):
     result = sp.run(args, env=env, cwd=cwd, capture_output=True, timeout=120)
-    require(result.returncode == 0, f'{Path(args[0]).name} exit {result.returncode}')
+    if result.returncode:
+        log(f'{Path(args[0]).name} exit {result.returncode}')
+        raise RuntimeError('nonzero exit')
     return result.stdout.decode(errors='replace').strip()
 
 
@@ -105,6 +107,9 @@ def check():
     import win32api
     require(win32api.GetUserName().lower().startswith('synodci'), 'CI test account only')
     route = (here / 'route.txt').read_text().strip()
+    if route == 'upgrade':
+        from private_console import private_console
+        private_console()
     env = fresh()
     os.environ.clear()
     os.environ.update(env)
@@ -133,7 +138,21 @@ def check():
         return block
 
     def msi(arg, package):
-        run(system / 'msiexec.exe', arg, package, '/qn', '/norestart', cwd=folder, env=clean())
+        # Keep verbose MSI output in this disposable account. Extract only
+        # action names and numeric error codes on failure.
+        import re
+        report = work / 'install.log'
+        try:
+            run(system / 'msiexec.exe', arg, package, '/qn', '/norestart', '/l*v', report,
+                cwd=folder, env=clean())
+        except RuntimeError:
+            if report.exists():
+                data = report.read_bytes().replace(b'\x00', b'').decode(errors='ignore')
+                for action in re.findall(r'Action ended [\d:]+: (\w+)\. Return value 3', data):
+                    log('MSI action ' + action)
+                for code in set(re.findall(r'(?:Error |error |Note: 1: )(\d{3,5})', data)):
+                    log('MSI code ' + code)
+            raise
 
     def install():
         msi('/i', here / 'candidate.msi')
@@ -144,8 +163,6 @@ def check():
         return binary
 
     if route == 'upgrade':
-        from private_console import private_console
-        private_console()
         msi('/i', here / 'preview.msi')
         exe = profile / 'bin/synod.exe'
         require(run(exe, '--version').endswith('0.1.0'), 'wrong previous MSI')

@@ -58,9 +58,11 @@ try {
     Start-Service seclogon
     $credential = [PSCredential]::new("$env:COMPUTERNAME\$name", $pw)
     $proc = Start-Process -FilePath $python -Credential $credential -LoadUserProfile -WindowStyle Hidden -PassThru -WorkingDirectory $dir.FullName -ArgumentList "$dir\windows-install.py"
+    # Cache the process handle before it exits (Windows PowerShell 5.1).
+    $null = $proc.Handle
     if (!$proc.WaitForExit(420000)) { throw 'Install test timed out' }
     Get-Content -LiteralPath $report.FullName
-    if ($proc.ExitCode -ne 0 -or (Get-Content -LiteralPath $report.FullName -Tail 1) -ne 'PASS complete') {
+    if (($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) -or (Get-Content -LiteralPath $report.FullName -Tail 1) -ne 'PASS complete') {
         throw "Standard-user $Route check failed with $($proc.ExitCode)"
     }
 } finally {
