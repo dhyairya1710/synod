@@ -189,6 +189,11 @@ fn restricted_check_cannot_access_user_files_or_spawn() {
     let marker = outside.path().join("private");
     fs::write(&marker, "private").unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // Positive control. The same listener must accept a host connection.
+    let control = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, peer) = listener.accept().unwrap();
+    assert_eq!(control.local_addr().unwrap(), peer);
+    drop((control, accepted));
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let tmp = setup(&format!(
@@ -208,7 +213,8 @@ require('node:test')('no connection to a live host listener', async () => {{
         s.setTimeout(3000, () => s.destroy(new Error('timeout without denial')));
         s.once('connect', () => {{ s.destroy(); resolve(); }});
         s.once('error', reject);
-    }}), e => ['ERR_ACCESS_DENIED', 'EPERM', 'EACCES'].includes(e.code));
+    }}), e => ['ERR_ACCESS_DENIED', 'EPERM', 'EACCES'].includes(e.code) ||
+        (e.code === 'ETIMEDOUT' && e.syscall === 'connect' && e.address === '127.0.0.1' && e.port === {port}));
 }});
 "#,
         json!(marker)
