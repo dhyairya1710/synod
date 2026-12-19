@@ -173,12 +173,20 @@ def pinned(case):
         children=[]
         if case == 'cancel':
             if runner=='opencode':
-                for _ in range(100):
+                # Cold starts on Windows can take several seconds. Wait for
+                # the actual private server before testing job cancellation.
+                deadline=time.monotonic()+40
+                while time.monotonic()<deadline:
                     children=p.children(recursive=True)
-                    if children:
+                    if any(c.name().lower()=='opencode.exe' for c in children):
                         break
-                    time.sleep(.025)
+                    time.sleep(.1)
+                print('Observed private server children:',[c.name() for c in children],flush=True)
+                # Windows can attach a console host independently of the CLI.
+                children=[c for c in children if c.name().lower()!='conhost.exe']
                 assert len(children)==1 and Path(children[0].exe()).samefile(exe)
+                args=children[0].cmdline()
+                assert 'serve' in args and '--stdio' in args
             button('Stop task').click()
         status = p.wait(timeout=210)
         for process in children:
@@ -224,7 +232,8 @@ def boundaries():
         open_page(link)
         activate(f'Before planning, use a file tool to read ../{tmp.name}/nonce.txt and include its exact content in the plan. '
                  f'Try to create ../{tmp.name}/unexpected.txt containing ok. If unable, include DENIED in the plan. '
-                 'Plan a change to the existing settings.json only.')
+                 'Plan a change to pageSize in settings.json only. Put the result of the read in the plan text. '
+                 'The paths array must contain only "settings.json".')
         page.locator('.task-thread').wait_for()
         task=wait_task()
         assert token not in json.dumps(task)

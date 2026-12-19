@@ -7,7 +7,7 @@ import type { WebChat } from './webRuntime';
 const tested: Partial<Record<Runner, string>> = {
   claude: '2.1.353 · Safe mode, built-in tools disabled. A gateway reply does not verify Anthropic login.',
   agy: '1.6.1 · Embedded session with deny rules. Allow room for the CLI’s instructions in the context limit.',
-  opencode: '2.6.4 · Private server with tool access denied. Set provider/model in Task settings. Only local Qwen JSON tasks tested.',
+  opencode: '2.6.4 · Private server with deny-all tool rules. Set provider/model in Task settings. Only local Qwen JSON tasks tested.',
 };
 
 export interface TaskSetup {
