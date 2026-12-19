@@ -51,7 +51,10 @@ jobs:
       - name: Verify restricted Codex with a controlled provider and no account
         shell: pwsh
         run: |
-          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'restricted-codex')
+          # Exercise a user-profile installation and user temp volume as on desktop.
+          # The hosted runner redirects both build and runner temp to a separate drive.
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Synod-Test-Codex')
+          $env:TMP = $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
           npm.cmd pack '@openai/codex@0.177.4-win32-x64' --pack-destination $root.FullName --ignore-scripts --silent
           if ($LASTEXITCODE) { throw 'Could not download pinned Codex' }
           $archive = Get-ChildItem -LiteralPath $root.FullName -Filter '*.tgz'

@@ -302,12 +302,18 @@ fn execute(cancel: &CancellationToken, run: Run<'_>) -> io::Result<(i32, String)
     if start.elapsed() >= run.timeout {
         return Err(io::ErrorKind::TimedOut.into());
     }
+    // Only stdout is part of the version protocol. Never parse CLI startup
+    // warnings (or expose their paths in the journal). Login status and the
+    // verifier intentionally consume diagnostics as well.
+    let sink = (run.line == "codex.exe --version")
+        .then(|| std::fs::File::create("NUL"))
+        .transpose()?;
     let (job, process) = launch(
         &run,
         &sid,
         input.as_raw_handle(),
         output.as_raw_handle(),
-        None,
+        sink.as_ref().map(AsRawHandle::as_raw_handle),
     )
     .map_err(|e| io::Error::other(format!("launch {e}")))?;
     drop((input, output));
