@@ -17,7 +17,10 @@ const CONNECTIONS: usize = 64;
 const DRAIN: Duration = Duration::from_secs(2);
 
 pub(crate) struct Server {
+    #[cfg(not(test))]
     listener: TcpListener,
+    #[cfg(test)]
+    pub(crate) listener: Arc<TcpListener>,
     context: Arc<Context>,
 }
 
@@ -75,6 +78,8 @@ impl Server {
             chat,
             streams: Arc::new(tokio::sync::Semaphore::new(12)),
         });
+        #[cfg(test)]
+        let listener = Arc::new(listener);
         Ok(Self { listener, context })
     }
 

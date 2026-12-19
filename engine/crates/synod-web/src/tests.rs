@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 struct Live {
+    listener: std::sync::Weak<tokio::net::TcpListener>,
     authority: String,
     ticket: String,
     stop: oneshot::Sender<()>,
@@ -28,11 +29,13 @@ impl Live {
             .1
             .to_string();
         let (stop, receiver) = oneshot::channel();
+        let listener = std::sync::Arc::downgrade(&server.listener);
         let task = tokio::spawn(server.serve(async {
             let _ = receiver.await;
             Ok(())
         }));
         Self {
+            listener,
             authority,
             ticket,
             stop,
@@ -89,7 +92,10 @@ impl Live {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(TcpStream::connect(self.authority).await.is_err());
+        // Another parallel test can bind the same ephemeral port while
+        // shutdown drains. Check this exact listener, not its former address.
+        // The dedicated rebind and incomplete-request tests exercise TCP.
+        assert!(self.listener.upgrade().is_none(), "listener survived shutdown");
     }
 }
 
