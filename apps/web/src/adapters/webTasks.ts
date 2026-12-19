@@ -112,6 +112,7 @@ const messages: Record<string,string> = {
   check_unavailable: 'Install Node 24 or newer to run isolated tests.',
   agent_tool: 'The agent attempted a tool call. Synod accepts text proposals only.',
   agent_restricted: 'This agent cannot run a repository task under the current restrictions. Choose an available coding agent.',
+  agent_scratch_home: 'Windows denied access to the isolated Codex home. Restricted Codex is unavailable on this host. Use a supported Windows host. No API key was read and no trusted fallback ran.',
   agent_isolation: 'Restricted Codex stopped. Check Windows AppContainer support, Node 24+ and Codex 0.177.4. No trusted fallback ran.',
   agent_api_key: 'Add or update the Synod/OpenAI generic credential in Windows Credential Manager with an OpenAI API key. Then test again. ChatGPT sign-in is separate.',
   agent_broker_network: 'The restricted provider request failed. Check access to api.openai.com and retry.',

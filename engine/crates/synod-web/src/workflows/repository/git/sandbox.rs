@@ -369,41 +369,92 @@ fn execute(cancel: &CancellationToken, run: Run<'_>) -> io::Result<(i32, String)
     })
 }
 
-#[test]
-#[ignore = "requires a trusted Windows Codex install"]
-fn installed_codex_offline() {
-    let exe = executable("codex").unwrap();
-    let (code, result) = codex_version(&CancellationToken::new(), &exe).unwrap();
-    assert_eq!(code, 0);
-    assert!(super::super::agents::parse_version("codex", result.as_bytes()).is_some());
-    let scratch = tempfile::tempdir().unwrap();
-    let (code, login) = execute(
-        &CancellationToken::new(),
+// Some Windows hosts allow I/O but deny GetFinalPathNameByHandle inside
+// AppContainer. Codex canonicalizes CODEX_HOME after --version. Require a
+// working, signed-out isolated home before touching any broker credential.
+pub(in crate::workflows::repository) fn isolated_home(
+    cancel: &CancellationToken,
+    exe: &Path,
+) -> Result<()> {
+    let scratch = tempfile::tempdir().map_err(|_| "agent_isolation")?;
+    let result = execute(
+        cancel,
         Run {
             dir: scratch.path(),
-            exe: &exe,
+            exe,
             line: "codex.exe login status",
             mode: Mode::Offline,
-            timeout: Duration::from_secs(20),
+            timeout: Duration::from_secs(12),
         },
-    )
-    .unwrap();
-    assert_ne!(code, 0);
-    // Never print account output, even on a failed assertion.
-    let login = login.to_ascii_lowercase();
-    if !login.contains("not logged in") {
-        // Fixed diagnostic vocabulary only. No paths, account details, free
-        // text, environment variables, or provider payloads go into CI logs.
-        let stage = if login.contains("canonicalize codex_home") {
-            "resolve scratch home"
-        } else if login.contains("access is denied") {
-            "access denied"
-        } else {
-            "unexpected login result"
-        };
-        panic!("offline login probe exit {code}, stage {stage}");
+    );
+    scratch.close().map_err(|_| "agent_isolation")?;
+    let (code, output) = result.map_err(|e| match (cancel.is_cancelled(), e.kind()) {
+        (true, _) => "cancelled",
+        (_, io::ErrorKind::TimedOut) => "agent_version_timeout",
+        _ => "agent_isolation",
+    })?;
+    home_result(code, &output)
+}
+
+fn home_result(code: i32, output: &str) -> Result<()> {
+    let message = output.to_ascii_lowercase();
+    if code == 1 && message.contains("canonicalize codex_home") && message.contains("os error 5)") {
+        return Err("agent_scratch_home");
     }
-    scratch.close().unwrap();
+    if code == 1
+        && message
+            .lines()
+            .last()
+            .is_some_and(|s| s.trim() == "not logged in")
+    {
+        return Ok(());
+    }
+    Err("agent_isolation")
+}
+
+#[test]
+fn isolated_home_requires_explicit_signed_out_result() {
+    assert_eq!(home_result(1, "Not logged in\r\n"), Ok(()));
+    assert_eq!(
+        home_result(
+            1,
+            "Failed to canonicalize CODEX_HOME: Access is denied. (os error 5)"
+        ),
+        Err("agent_scratch_home")
+    );
+    for (status, line) in [
+        (0, "Logged in"),
+        (0, "Not logged in"),
+        (1, ""),
+        (1, "access denied"),
+    ] {
+        assert_eq!(home_result(status, line), Err("agent_isolation"));
+    }
+}
+
+#[test]
+#[ignore = "classify native Codex support on a disposable Windows image"]
+fn installed_codex_home_capability() {
+    let exe = executable("codex").unwrap();
+    let cancel = CancellationToken::new();
+    let (code, result) = codex_version(&cancel, &exe).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        super::super::agents::parse_version("codex", result.as_bytes()).as_deref(),
+        Some("0.177.4")
+    );
+    match isolated_home(&cancel, &exe) {
+        Ok(()) => eprintln!("ISOLATED_HOME_SIGNED_OUT"),
+        Err("agent_scratch_home") => eprintln!("ISOLATED_HOME_OS_DENIAL"),
+        Err(reason) => panic!("unexpected isolated Codex startup failure: {reason}"),
+    }
+}
+
+#[test]
+#[ignore = "requires a supported Windows Codex install"]
+fn installed_codex_offline() {
+    let exe = executable("codex").unwrap();
+    isolated_home(&CancellationToken::new(), &exe).unwrap();
 }
 
 #[cfg(test)]

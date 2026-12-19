@@ -14,6 +14,22 @@ permissions:
   contents: read
 
 jobs:
+  codex-compatibility:
+    if: inputs.install_run == ''
+    name: Restricted Codex on Windows Server 2022
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify restricted Codex capability and OS controls
+        shell: pwsh
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: ./tests/e2e/windows-codex.ps1
+
   package-windows:
     if: inputs.install_run == ''
     name: Build & Package Windows x64 (MSVC)
@@ -31,32 +47,12 @@ jobs:
           components: clippy
       - name: Install npm dependencies
         run: npm ci --ignore-scripts
-      - name: Verify restricted Codex with a controlled provider
+      - name: Verify restricted Codex capability and OS controls
+        id: restricted
         shell: pwsh
-        run: |
-          # Give Windows a normal, readable application location for the pinned binary.
-          $root = New-Item -ItemType Directory -Path (Join-Path $env:ProgramFiles 'Synod-Test-Codex')
-          $env:TMP = $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
-          npm.cmd pack '@openai/codex@0.177.4-win32-x64' --pack-destination $root.FullName --ignore-scripts --silent
-          if ($LASTEXITCODE) { throw 'Could not download pinned Codex' }
-          $archive = Get-ChildItem -LiteralPath $root.FullName -Filter '*.tgz'
-          $digest = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($archive.FullName)))
-          if ($digest -cne 'DYswDG//5F6E1/a5g16ymZV5lx5/zdhiY0tIMGqj2mYOD2/LO3/ymubqjP/HFdMfYv3Lx30mYrz8Fx/YscL+dg==') {
-            throw 'Unexpected Codex archive'
-          }
-          tar.exe -xf $archive.FullName -C $root.FullName
-          if ($LASTEXITCODE) { throw 'Codex extraction failed' }
-          $env:SYNOD_CODEX_EXE = (Get-ChildItem -LiteralPath $root.FullName -Recurse -Filter codex.exe).FullName
-          if ((Get-FileHash $env:SYNOD_CODEX_EXE).Hash -ne 'A7E945068D6EEE4C2F6FFBAF0E7532FB1F2FBEE787F87C967C0303D81A19B03B') {
-            throw 'Unexpected Codex binary'
-          }
-          cargo test --locked --manifest-path engine/Cargo.toml -p synod-web sandbox:: -- --include-ignored --nocapture --test-threads=1
-          if ($LASTEXITCODE) {
-            # Isolate a path-resolution failure without weakening any ACL or accepting a retry.
-            $env:TMP = $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $root.FullName 'probe')).FullName
-            cargo test --locked --manifest-path engine/Cargo.toml -p synod-web installed_codex_offline -- --ignored
-            throw 'Restricted runner checks failed'
-          }
+        env:
+          SYNOD_HOST: ${{ runner.environment }}
+        run: ./tests/e2e/windows-codex.ps1
       - name: Run full verification suite (MSVC)
         run: npm run verify
       - name: Build release embedded binary (MSVC)
@@ -74,7 +70,9 @@ jobs:
           $env:SYNOD_BIN = (Resolve-Path .\engine\target\release\synod.exe).Path
           $env:SYNOD_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'workflow-captures'
           python tests/e2e/repository-workflows.py
-      - name: Verify missing credentials block the packaged runner
+      - name: Verify the packaged restriction matches the native preflight
+        env:
+          EXPECTED_BLOCK: ${{ steps.restricted.outputs.expected }}
         shell: pwsh
         run: |
           $root = Get-Item (Join-Path $env:ProgramFiles 'Synod-Test-Codex')
@@ -88,8 +86,8 @@ jobs:
           python tests/e2e/phase3-live.py
           if ($LASTEXITCODE -ne 3) { throw 'Expected the no-credential run to be blocked' }
           $report = Get-Content -Raw $env:SYNOD_EVIDENCE | ConvertFrom-Json
-          if ($report.blocked -ne 'agent_api_key') { throw 'Unexpected failure stage' }
-          Write-Output 'PASS restricted selection blocked without credentials in Edge'
+          if (!$env:EXPECTED_BLOCK -or $report.blocked -ne $env:EXPECTED_BLOCK) { throw 'Unexpected failure stage' }
+          Write-Output "PASS restricted selection blocked in Edge with $env:EXPECTED_BLOCK"
           exit 0
       - name: Package Windows ZIP, npm tarball, and checksums
         run: node scripts/package-release.mjs

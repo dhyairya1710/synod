@@ -63,6 +63,7 @@ export function finding(id: Runner, info?: Discovery, check?: string) {
 export function runnerResult(id:Runner, check?:string) {
   const needed = (detail:string) => ({ label:'Setup needed', detail });
   if (check && ['agent_api_key','agent_isolation','agent_broker_model','agent_broker_network','check_unavailable'].includes(check)) return needed(taskMessage(check));
+  if (check === 'agent_scratch_home') return {label:'Unavailable', detail:taskMessage(check)};
   if (id === 'codex-api' && check === 'agent_version') return needed('This restricted path requires Codex CLI 0.177.4.');
   if (check === 'agent_offline_probe') return needed('Codex failed its offline Windows check. Verify the native executable and AppContainer support, then retry.');
   if (check === 'agent_version_timeout' || check === 'timeout') {

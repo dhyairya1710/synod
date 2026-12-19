@@ -285,9 +285,11 @@ def workflow():
         if runner=='codex-api':
             assert any(e.startswith('runner=codex-api version=0.177.4 ') for e in t['events'])
             if t['status']=='failed':
-                assert t['error'] in ['agent_api_key','agent_quota','agent_broker_model','agent_broker_network','agent_isolation','timeout']
+                assert t['error'] in ['agent_api_key','agent_quota','agent_broker_model','agent_broker_network','agent_isolation','agent_scratch_home','timeout']
                 assert not t['tree'] and not git('branch','--list','synod/*')
                 assert all(e.startswith('runner=codex-api ') for e in t['events'] if e.startswith('runner='))
+                if t['error']=='agent_scratch_home':
+                    page.get_by_text('Windows denied access to the isolated Codex home',exact=False).first.wait_for()
                 if t['error']=='agent_api_key':
                     page.get_by_text('Synod/OpenAI',exact=False).first.wait_for()
                 page.screenshot(path=output.with_suffix('.png'), animations='disabled')

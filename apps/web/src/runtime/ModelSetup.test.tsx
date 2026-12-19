@@ -18,6 +18,7 @@ describe('browser setup', () => {
     const data = {version:1, windows:true, states:{codex:'detected','codex-api':'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
     const info = parseDiscovery(data);
     expect(finding('codex-api',info,'agent_api_key').detail).toContain('Synod/OpenAI');
+    expect(finding('codex-api',info,'agent_scratch_home').label).toBe('Unavailable');
     expect(finding('codex-api',info,'agent_isolation').label).toBe('Setup needed');
     expect(finding('codex-api',info).label).toBe('Detected');
     expect(finding('codex', info).label).toBe('Detected');

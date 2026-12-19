@@ -479,8 +479,11 @@ fn version(
             return Err("agent_offline_probe");
         }
         require_version("codex", trace, raw.as_bytes(), &[])?;
-        if runner == "codex-api" && trace.version != "0.177.4" {
-            return Err("agent_version");
+        if runner == "codex-api" {
+            if trace.version != "0.177.4" {
+                return Err("agent_version");
+            }
+            git::sandbox::isolated_home(cancel, Path::new(command.get_program()))?;
         }
         return Ok(());
     }
