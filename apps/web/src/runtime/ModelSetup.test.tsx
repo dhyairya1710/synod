@@ -1,10 +1,26 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionStatus, ModelDialog } from './ModelSetup';
+import { finding } from './runnerStatus';
+import { parseDiscovery } from '../adapters/webTasks';
 import { modelFeedback } from '../adapters/webConversation';
 import type { WebChat } from './webRuntime';
 
 describe('browser setup', () => {
+  it('distinguishes discovery from a successful metadata check', () => {
+    const data = {version:1, windows:true, states:{codex:'detected',claude:'shim',agy:'invalid_path',opencode:'missing',local:'unverified'}};
+    const info = parseDiscovery(data);
+    expect(finding('codex', info).label).toBe('Detected');
+    expect(finding('codex', info, {status:'authentication',models:[]})).toMatchObject({label:'Setup needed'});
+    expect(finding('codex', info, {status:'reachable',models:[]} ).label).toBe('Availability unverified');
+    expect(finding('codex', info, {status:'reachable',models:['@codex/x']}).label).toBe('Ready');
+    expect(finding('local',info).label).toBe('Availability unverified');
+    expect(finding('agy',info).detail).toContain('SYNOD_AGY_EXE');
+    expect(finding('claude',info).detail).toMatch(/shim/);
+    expect(finding('opencode',info).label).toBe('Setup needed');
+    expect(() => parseDiscovery({...data,states:{...data.states,codex:'ready'}})).toThrow();
+  });
+
   it('separates Synod from provider reachability, metadata and completed generation', () => {
     const status = (model: string, state?: Parameters<typeof ConnectionStatus>[0]['status']) =>
       renderToStaticMarkup(<ConnectionStatus model={model} status={state} open={vi.fn()} />);

@@ -15,37 +15,64 @@ pub(super) fn executable(name: &str) -> Option<PathBuf> {
     } else {
         name.to_owned()
     };
-    if RUNNERS.contains(&name) {
-        if let Some(path) = env::var_os(format!("SYNOD_{}_EXE", name.to_uppercase())) {
-            let path = PathBuf::from(path);
-            return (path.is_absolute()
-                && path.is_file()
-                && path.file_name() == Some(native.as_ref()))
-            .then_some(path);
-        }
-        if cfg!(windows)
-            && name == "codex"
-            && let Some(base) = env::var_os("APPDATA")
-        {
-            let root = PathBuf::from(base).join("npm/node_modules/@openai/codex");
-            for vendor in ["node_modules/@openai/codex-win32-x64/vendor", "vendor"] {
-                for dir in ["bin", "codex"] {
-                    let p = root
-                        .join(vendor)
-                        .join("x86_64-pc-windows-msvc")
-                        .join(dir)
-                        .join(&native);
-                    if p.is_absolute() && p.is_file() {
-                        return Some(p);
-                    }
-                }
-            }
-        }
+    if name == "codex" {
+        return synod_conversation::codex_executable().ok();
+    }
+    if RUNNERS.contains(&name)
+        && let Some(path) = env::var_os(format!("SYNOD_{}_EXE", name.to_uppercase()))
+    {
+        let path = PathBuf::from(path);
+        return (path.is_absolute()
+            && path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(&native)))
+        .then_some(path);
     }
     env::split_paths(&env::var_os("PATH")?)
         .filter(|p| p.is_absolute())
         .map(|p| p.join(&native))
         .find(|p| p.is_file())
+}
+
+fn issue(name: &str) -> &'static str {
+    if env::var_os(format!("SYNOD_{}_EXE", name.to_uppercase())).is_some() {
+        return "invalid_path";
+    }
+    if cfg!(windows)
+        && env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .any(|dir| {
+                ["cmd", "ps1", "bat"]
+                    .iter()
+                    .any(|ext| dir.join(format!("{name}.{ext}")).is_file())
+            })
+    {
+        return "shim";
+    }
+    "missing"
+}
+
+// Discovery must never launch a CLI or disclose host paths.
+pub(crate) fn discovery(chat: &synod_conversation::Service) -> Value {
+    let mut states = serde_json::Map::new();
+    for name in RUNNERS {
+        let state = if executable(name).is_some() {
+            "detected"
+        } else {
+            issue(name)
+        };
+        states.insert(name.into(), json!(state));
+    }
+    states.insert(
+        "local".into(),
+        json!(if chat.workflow_origin().is_some() {
+            "unverified"
+        } else {
+            "unsupported"
+        }),
+    );
+    json!({"states":states,"windows":cfg!(windows)})
 }
 
 pub(super) fn available(host: &Workflows) -> Vec<&'static str> {
@@ -151,7 +178,11 @@ fn decode(runner: &str, bytes: &[u8]) -> Result<Reply> {
 }
 
 fn invoke(runner: &str, model: &str, prompt: &str, cancel: &CancellationToken) -> Result<Reply> {
-    let mut cmd = Command::new(executable(runner).ok_or("agent_unavailable")?);
+    let mut cmd = Command::new(executable(runner).ok_or_else(|| match issue(runner) {
+        "invalid_path" => "invalid_agent_path",
+        "shim" => "agent_shim",
+        _ => "agent_unavailable",
+    })?);
     let dir = tempfile::tempdir().map_err(|_| STORAGE)?;
     cmd.current_dir(dir.path())
         .env_remove("SYNOD_CHAT_KEY")

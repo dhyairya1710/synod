@@ -1,5 +1,5 @@
 //! Project-wide tasks. The journal stores the engine state and decisions together.
-mod agents;
+pub(crate) mod agents;
 mod git;
 use super::{Result, STORAGE, State, Workflows, agent};
 use crate::{

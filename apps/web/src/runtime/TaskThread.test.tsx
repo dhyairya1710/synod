@@ -6,7 +6,7 @@ import { TaskComposer } from './TaskComposer';
 
 const run: Task = {
   id: '614815ca-69df-4b4a-8027-63536c2ceacf', goal: 'Add coverage', status:'planned',
-  config: defaults(['codex'],'@codex/model-a'), version:2, base:'a'.repeat(40), tree:'',
+  config: defaults(['codex']), version:2, base:'a'.repeat(40), tree:'',
   plan:'Extend the tests', paths:['src/unit.test.ts'], diff:'', log:'', exit:null,
   events:['Plan ready'], branch:'', error:'', feedback:'', calls:1, estimated:832,
   last_input:712, reported:0, cached:0,
@@ -14,8 +14,8 @@ const run: Task = {
 
 describe('project tasks', () => {
   it('keeps permissions explicit and validates the selected local roles', () => {
-    expect(run.config).toMatchObject({runner:'codex',model:'model-a',mode:'guided',profile:'efficient'});
-    const local = defaults(['local'],'@codex/model-a');
+    expect(run.config).toMatchObject({runner:'codex',model:'',mode:'guided',profile:'efficient'});
+    const local = defaults(['local']);
     expect(local.model).toBe('');
     expect(validateConfig(local,['local'])).toMatch(/local model ID/);
     expect(validateConfig({ ...run.config,reviewer:'local' },['codex'])).toBe('');
@@ -45,7 +45,7 @@ describe('project tasks', () => {
     expect(thread(run)).not.toContain('Create local branch');
     expect(thread({...run,status:'blocked'})).not.toContain('Create local branch');
     expect(thread({...run,status:'review',exit:0,tree:'b'.repeat(40),diff:'patch'})).toContain('Create local branch');
-    const composer = renderToStaticMarkup(<TaskComposer library={{agents:['codex'],git:true,history:[]}} model="" settings={{...run.config,mode:'autonomous'}}
+    const composer = renderToStaticMarkup(<TaskComposer library={{agents:['codex'],git:true,history:[]}} settings={{...run.config,mode:'autonomous'}}
       busy={false} draft="" change={vi.fn()} save={vi.fn()} start={vi.fn()} retry={vi.fn()} select={vi.fn()} back={vi.fn()}/>);
     expect(composer).toContain('OS permissions');
     expect(composer).toContain('Run task');

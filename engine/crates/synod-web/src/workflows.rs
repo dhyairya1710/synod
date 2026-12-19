@@ -1,7 +1,7 @@
 //! Shared project lease and journal for one-file proposals and repository tasks.
 mod agent;
 mod council;
-mod repository;
+pub(crate) mod repository;
 mod review;
 mod routes;
 mod team;

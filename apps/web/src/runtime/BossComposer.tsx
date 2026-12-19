@@ -24,7 +24,8 @@ export function Handoff({ run }: { run: NativeRun }) {
   </div>;
 }
 
-export function BossComposer({ runs, project, file, busy, draft }: {
+export function BossComposer({ runs, project, file, busy, draft, rolesOnly }: {
+  rolesOnly?: boolean;
   runs: WorkflowSession; project: ProjectAPI; file?: ProjectFile; busy: boolean; draft: string;
 }) {
   const [roles, setRoles] = useState<Roles>();
@@ -74,7 +75,7 @@ export function BossComposer({ runs, project, file, busy, draft }: {
     </select></label>;
   return <form className="native-task boss-composer" onSubmit={event => {
     event.preventDefault();
-    if (file && ready && saved && draft.trim() && !locked) void runs.start({
+    if (!rolesOnly && file && ready && saved && draft.trim() && !locked) void runs.start({
       path: file.path, revision: file.revision, task: draft.trim(), team: saved,
       model: rule ? boss : implementer, guidance: rule ? undefined : guide?.revision,
     });
@@ -110,6 +111,7 @@ export function BossComposer({ runs, project, file, busy, draft }: {
     {roles?.provider && <AgentEditor roles={roles} boss={boss} implementer={implementer}
       disabled={locked || !boss || !implementer} save={async team => setRoles(await runs.saveRoles(team))} />}
     {notice && <p role="alert">{notice}</p>}
+    {!rolesOnly && <>
     {file && !rule && <section className="boss-guide">
       <ActionButton type="button" className="synod-button" disabled={locked}
         onClick={() => guide ? setGuide(undefined) : void runAction(async () => setGuide(await project.read('AGENTS.md')))}>
@@ -127,5 +129,6 @@ export function BossComposer({ runs, project, file, busy, draft }: {
         {rule ? 'Propose rule' : 'Ask Boss AI'}
       </ActionButton>
     </div>
+    </>}
   </form>;
 }

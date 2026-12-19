@@ -10,6 +10,7 @@ import {
 } from '@synod/shared/conversation/state';
 import { workflowSession } from './workflowSession';
 import type { ProjectAPI, WorkflowsAPI } from '@synod/shared/contracts/native';
+import { BossComposer } from './BossComposer';
 import { ProjectStudio } from './ProjectStudio';
 import { chatSession } from './chatSession';
 import { validModel } from '../adapters/webConversation';
@@ -59,14 +60,14 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     labelDialog.current?.showModal();
     labelDialog.current?.querySelector('input')?.focus();
   }
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<'chat' | 'agents'>();
   const [removing, setRemoving] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const mobile = useRef<HTMLDialogElement>(null);
   const confirm = useRef<HTMLDialogElement>(null);
   const wasOnline = useRef(online);
-  const openSettings = () => { mobile.current?.close(); setSettings(true); };
+  const openSettings = () => { mobile.current?.close(); setSettings(tasks.selected !== undefined ? 'agents' : 'chat'); };
 
   useEffect(() => {
     if (online && !wasOnline.current) session.reconnect();
@@ -179,7 +180,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
       </nav>
       <footer>
         <ActionButton className="rail-item" onClick={openSettings}>
-          <Settings size={17} />Conversation settings
+          <Settings size={17} />Setup
         </ActionButton>
       </footer>
     </aside>
@@ -194,9 +195,9 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const current = tasks.task;
   const body = current ? <TaskThread key={current.id} task={current} busy={tasks.busy} act={tasks.act}
       draft={draft} change={change} fresh={() => void newTask()} />
-    : tasks.selected === '' && tasks.library ? <TaskComposer library={tasks.library} model={model}
+    : tasks.selected === '' && tasks.library ? <TaskComposer library={tasks.library}
       draft={draft} change={change} settings={config} save={saveConfig} back={() => tasks.select()}
-      retry={tasks.retry} select={showTask} busy={tasks.busy}
+      setup={() => setSettings('agents')} retry={tasks.retry} select={showTask} busy={tasks.busy}
       start={c => void tasks.act({action:'start',goal:draft.trim(),config:c}).then(value => { if(value) change(''); })} />
     : <div className="workspace-loading" role="status">{tasks.error ? 'Task unavailable' : 'Opening project…'}</div>;
 
@@ -210,7 +211,8 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
         </>}
         tools={tasks.active && <button type="button" className="task-project" title={projectName}
           onClick={() => void newTask()} disabled={tasks.busy}><FolderOpen size={15}/><span className="truncated">{projectName}</span></button>}
-        status={<ConnectionStatus model={model} open={openSettings}
+        status={taskView ? <ActionButton className="web-model-status" onClick={openSettings} aria-haspopup="dialog">
+          <b>Setup</b><span>Coding agents</span></ActionButton> : <ConnectionStatus model={model} open={openSettings}
           status={configured ? state.modelStatus : 'configuration'} />}
         files={tasks.active ? () => view.change('ide') : undefined}
         search={() => showSidebar(true)} settings={openSettings} newChat={() => choose(null)}
@@ -242,7 +244,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
               projectAction={taskEnabled && <button type="button" className="chat-project" disabled={tasks.busy || tasks.picking}
                 onClick={() => void newTask(state.drafts[active ?? '']?.trim())}>
                 {tasks.active ? <GitBranch size={15}/> : <FolderOpen size={15}/>}
-                {tasks.active ? 'Project task' : 'Start project task'}
+                {tasks.active ? 'New task' : 'Open project'}
               </button>}
               onStartWorkflow={runs && (seed => { runs.compose(seed); view.change('ide'); })}
               onOpenSettings={openSettings}
@@ -273,9 +275,18 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
           <ActionButton className="synod-button synod-primary dialog-done">Save label</ActionButton>
         </form>
       </dialog>
-      {settings && <ModelDialog selected={model} chat={chat} checked={session.checked} save={session.saveModel}
+      {settings && <ModelDialog startAgents={settings === 'agents'} setup={{
+          project: tasks.active ? projectName : undefined,
+          launch: taskEnabled && !tasks.busy && !tasks.picking ? () => {
+            setSettings(undefined);
+            void newTask();
+          } : undefined,
+          refresh: tasks.retry,
+          roles: tasks.active && runs && <BossComposer rolesOnly runs={runs} project={tasks.active}
+            busy={tasks.busy || !!tasks.running} draft="" />,
+        }} selected={model} chat={chat} checked={session.checked} save={session.saveModel}
         close={saved => {
-          setSettings(false);
+          setSettings(undefined);
           if (saved) requestAnimationFrame(() => input.current?.focus());
         }} />}
       <dialog ref={confirm} className="synod-dialog web-delete" closedby="any" aria-labelledby="delete-heading">

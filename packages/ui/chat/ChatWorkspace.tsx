@@ -376,10 +376,10 @@ export function ChatWorkspace({
           type="button"
           className="composer-chip"
           onClick={onOpenSettings}
-          title="Set up chat model"
+          title={projectAction && providerStatus.model ? "Chat model · " + providerStatus.model : "Set up chat model"}
         >
           <span className="truncated">
-            {providerStatus.available ? providerStatus.model : needsSetup ? 'Set up model' : 'Model unavailable'}
+            {projectAction && 'Chat model · '}{providerStatus.available ? providerStatus.model : needsSetup ? 'Set up model' : 'Model unavailable'}
           </span>
           <ChevronDown size={13}/>
         </ActionButton>}

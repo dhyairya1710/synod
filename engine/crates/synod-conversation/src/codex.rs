@@ -21,32 +21,42 @@ pub fn valid(id: &str) -> bool {
     })
 }
 
-fn executable() -> Result<PathBuf> {
-    let path = if let Some(path) = env::var_os("SYNOD_CODEX_EXE") {
-        PathBuf::from(path)
-    } else {
-        let root = PathBuf::from(env::var_os("APPDATA").ok_or(Error::ProviderConfiguration)?)
-            .join("npm/node_modules/@openai/codex");
-        let vendor = "vendor/x86_64-pc-windows-msvc";
-        let native = root
-            .join("node_modules/@openai/codex-win32-x64")
-            .join(vendor);
-        [
-            native.join("bin/codex.exe"),
-            native.join("codex/codex.exe"),
-            root.join(vendor).join("codex/codex.exe"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or(Error::ProviderConfiguration)?
-    };
-    if !path.is_absolute()
-        || !path.is_file()
-        || path.file_name().and_then(|s| s.to_str()) != Some("codex.exe")
-    {
-        return Err(Error::ProviderConfiguration);
+/// Resolve the same native CLI for chat metadata and repository tasks.
+/// An explicit path takes precedence, including when it is invalid.
+pub fn executable() -> Result<PathBuf> {
+    let native = if cfg!(windows) { "codex.exe" } else { "codex" };
+    if let Some(path) = env::var_os("SYNOD_CODEX_EXE") {
+        let path = PathBuf::from(path);
+        return (path.is_absolute()
+            && path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(native)))
+        .then_some(path)
+        .ok_or(Error::ProviderConfiguration);
     }
-    Ok(path)
+    if cfg!(windows)
+        && let Some(base) = env::var_os("APPDATA")
+    {
+        let root = PathBuf::from(base).join("npm/node_modules/@openai/codex");
+        for vendor in ["node_modules/@openai/codex-win32-x64/vendor", "vendor"] {
+            for dir in ["bin", "codex"] {
+                let path = root
+                    .join(vendor)
+                    .join("x86_64-pc-windows-msvc")
+                    .join(dir)
+                    .join(native);
+                if path.is_absolute() && path.is_file() {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(native))
+        .find(|path| path.is_file())
+        .ok_or(Error::ProviderConfiguration)
 }
 
 struct Session {

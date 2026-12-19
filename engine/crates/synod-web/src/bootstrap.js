@@ -124,6 +124,7 @@
   });
   const workspace = Object.freeze({
     open: async () => (await ready)('workspace/open', 'POST'),
+    agents: async () => (await ready)('workspace/agents', 'GET'),
     tasks: async input => (await ready)('workflows/tasks', input ? 'POST' : 'GET', input),
     info: async () => (await ready)('workspace', 'GET'),
     list: async path => (await ready)('workspace/list', 'POST', { path }),

@@ -72,7 +72,7 @@
 .browser-chat .task-project { max-width: min(25vw,230px); }
 .browser-chat .chat-project { background: var(--synod-active); color: var(--synod-text); }
 .browser-chat .chat-shell .composer-chip { font-size: 13px; font-weight: 480; }
-.browser-chat .chat-shell .composer-chip:not(.folder-choice) { max-width: min(35%,230px); }
+.browser-chat .chat-shell .composer-chip:not(.folder-choice) { max-width: min(42%,310px); }
 .browser-chat .chat-shell .chat-workflow-btn { margin-left: 0; border: none; }
 .browser-chat .chat-shell .chat-workflow-btn + :is(.send-task,.stop-task) { margin-left: auto; }
 .browser-chat .studio .synod-button.synod-primary:enabled { background: var(--synod-red); color: #1b110e; font-weight: 620; }
@@ -202,4 +202,27 @@
 @media (max-width: 390px) {
   .browser-chat .task-project span { display:none; }
   .browser-chat .studio:has(.panel-head:not([hidden])) .synod-brand { display: none; }
+}
+
+.setup-tabs { display: flex; gap: 18px; margin: 14px 0; border-bottom: 1px solid var(--synod-border); }
+.setup-tabs button { color: var(--synod-text-secondary); padding: 8px 0; border-bottom: 2px solid transparent; }
+.setup-tabs [aria-pressed=true] { color: var(--synod-text); border-color: #f28b64; }
+.agent-setup { overflow-wrap: anywhere; }
+.agent-setup .web-model-actions { margin-bottom: 12px; }
+.agent-line { padding: 10px 0; border-bottom: 1px solid var(--synod-border); }
+.agent-line > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.agent-line span { color: var(--synod-text-secondary); font-size: 13px; }
+.agent-line p { margin-top: 3px; }
+.agent-setup > button { margin-block: 10px; }
+.agent-setup .boss-composer select { background: var(--synod-surface); color: var(--synod-text); max-width: 100%; }
+.agent-setup .boss-composer { max-height: none; margin-top: 12px; padding: 12px 0; }
+.agent-setup .boss-heading label { max-width: 100%; }
+.task-pick.agent-pick { display: inline-flex; align-items: center; flex-wrap: wrap; max-width: 100%; }
+.agent-pick span { padding-left: 8px; color: var(--synod-text-secondary); }
+.task-pick.agent-pick select { padding-left: 6px; max-width: 100%; }
+.task-shortcuts { display: flex; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+.browser-chat .web-model-status b { font-weight: 550; color: var(--synod-text); }
+@media (max-width: 600px) {
+  .browser-chat .web-model-status span { display: none; }
+  .task-pick.agent-pick { width: 100%; justify-content: space-between; }
 }

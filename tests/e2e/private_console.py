@@ -26,10 +26,11 @@ def private_console():
 
 
 @contextmanager
-def serve(binary, root, env, kill=False):
+def serve(binary, root, env, kill=False, grant=True):
     output = os.open('CONOUT$', os.O_RDWR | os.O_BINARY)
     console = ctypes.c_void_p(msvcrt.get_osfhandle(output))
-    proc = sp.Popen([str(binary), 'ui', '--no-open', '--workspace', str(root)],
+    args = ['--workspace', str(root)] if grant else []
+    proc = sp.Popen([str(binary), 'ui', '--no-open', *args],
                     creationflags=sp.CREATE_NEW_PROCESS_GROUP, cwd=root, env=env,
                     stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=output)
     try:

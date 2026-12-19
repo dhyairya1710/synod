@@ -2,6 +2,14 @@
 
 The [Windows v0.1.0 download](https://github.com/dhyairya1710/synod/releases/tag/v0.1.0) supports [one-file proposals](workflow-http-v1.md). This document describes the separate repository task implementation in the source tree.
 
+## Setup
+
+**Chat model** saves the model used for ordinary messages. **Coding agents** checks which tools the host can see without opening any folder. Choose **Open project → New task → Coding agent** to use a CLI runner. Repository tasks keep their own selection. Under **Task settings**, choose the **Custom** execution profile for separate planner, implementer and reviewer assignments. **Project roles · Single file** edits the existing saved Boss, Implementer and specialist settings for that project's single-file workflow.
+
+**Detected** means Synod found a native executable. **Ready** means a metadata check listed models and, for Codex, confirmed a signed-in account. A successful check does not guarantee generation. **Setup needed** identifies a missing or invalid installation or a configuration issue. **Availability unverified** means Synod has no confirmed model list. Checks send no task prompt. A CLI can still contact its configured services.
+
+On Windows, run `Get-Command codex -All` in PowerShell. If the result is a .ps1 or .cmd shim, locate the native executable in the installation. Synod does not run script shims. In the same PowerShell session, set the corresponding executable variable below and relaunch Synod. An invalid override takes precedence over automatic discovery. For example, `Remove-Item Env:SYNOD_CODEX_EXE` clears the override for the current shell.
+
 ## First task
 
 Open a trusted Git root using **Open project** in Windows, or launch `synod ui --workspace "C:\Projects\example"`. Choose a project with an existing commit and a small, reproducible test suite. Start with **Guided** and **Efficient**. Describe the behavior and relevant test, then inspect the assigned paths and check command before approving.
@@ -40,6 +48,7 @@ Read the output and confirm the tests exercised your goal. The npm preset instal
 
 All routes use the [authenticated loopback boundary](web-runtime-v1.md). Requests carry the session bearer. POST requires the exact Origin. Do not log the bootstrap link or Authorization headers.
 
+- `GET /api/v1/workspace/agents` returns runner discovery states and a Windows flag without launching agents, returning host paths or granting folder access.
 - `POST /api/v1/workspace/open` requests the native Windows picker without a path in the body. The selected project belongs to the session. Restart to change projects.
 - `GET /api/v1/workflows/tasks` returns the task history, detected agents and Git availability.
 - `POST /api/v1/workflows/tasks` accepts a tagged JSON operation and returns a task snapshot. Use [the typed client](../../apps/web/src/adapters/webTasks.ts) and [the Rust implementation](../../engine/crates/synod-web/src/workflows/repository.rs) for current fields.

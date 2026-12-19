@@ -3,6 +3,7 @@ import { ChevronDown, ShieldCheck, X } from 'lucide-react';
 import { ActionButton, InputField, SelectField } from '@synod/ui/components/Controls';
 import { chatError, modelFeedback, validModel, type ModelCheck } from '../adapters/webConversation';
 import type { ModelStatus } from './chatSession';
+import { AgentSetup, type TaskSetup } from './AgentSetup';
 import type { WebChat } from './webRuntime';
 
 const isCodex = (id: string) => id.startsWith('@codex/');
@@ -28,19 +29,23 @@ export function ConnectionStatus({ model, status, open }: {
   return <>
     <span className="web-server"><ShieldCheck size={14} />Synod server · Connected</span>
     <ActionButton className="web-model-status" onClick={open} aria-haspopup="dialog"
-      title={model ? 'Set up chat model · ' + model : 'Connect a chat model'}>
-      <span aria-live="polite">Chat model · {label}{model ? ' · ' + (isCodex(model) ? 'Codex · ' : '') + display(model) : ' · Local or Codex'}</span><ChevronDown size={13} />
+      title="Setup · Chat model and coding agents">
+      <b>Setup</b><span aria-live="polite">Chat model · {label}{model ? ' · ' + (isCodex(model) ? 'Codex · ' : '') + display(model) : ' · Local or Codex'}</span><ChevronDown size={13} />
     </ActionButton>
   </>;
 }
 
-export function ModelDialog({ chat, selected, checked, save, close }: {
+export function ModelDialog({ chat, selected, checked, save, close, setup, startAgents = false }: {
+  setup?: TaskSetup;
+  startAgents?: boolean;
   chat: WebChat;
   selected: string;
   checked(model: string, status: ModelCheck['status']): void;
   save(model: string, status?: ModelCheck['status']): Promise<void>;
   close(saved?: boolean): void;
 }) {
+  const [agents,showAgents] = useState(startAgents);
+  const [visited,visit] = useState(startAgents);
   const ref = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
@@ -83,7 +88,7 @@ export function ModelDialog({ chat, selected, checked, save, close }: {
     }
   }
 
-  const discover = useEffectEvent(() => void test(selected));
+  const discover = useEffectEvent(() => { if (!startAgents) void test(selected); });
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -135,15 +140,25 @@ export function ModelDialog({ chat, selected, checked, save, close }: {
   return (
     <dialog className="synod-dialog web-model" aria-labelledby="model-heading" closedby="any"
       ref={ref} onClose={event => { if (!event.currentTarget.open) close(); }}>
-      <form onSubmit={event => { event.preventDefault(); void submit(); }}>
+
         <header className="dialog-heading">
           <div>
-            <h2 id="model-heading">Connect a chat model</h2>
-            <p>Choose where to send your messages and chat history.</p>
+            <h2 id="model-heading">Setup</h2>
           </div>
           <ActionButton type="button" className="synod-icon-button" aria-label="Close settings"
             onClick={() => ref.current?.close()}><X size={17} /></ActionButton>
         </header>
+      {setup && <div className="setup-tabs" role="group" aria-label="Setup section">
+        <button type="button" disabled={saving} aria-pressed={!agents} onClick={() => {
+          showAgents(false);
+          if (!result && !testing) void test(model);
+        }}>Chat model</button>
+        <button type="button" disabled={saving} aria-pressed={agents} onClick={() => { visit(true); showAgents(true); }}>Coding agents</button>
+      </div>}
+      {visited && setup && <div hidden={!agents}><AgentSetup setup={setup} chat={chat}/></div>}
+      {!agents &&
+      <form onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <p>Choose where to send ordinary messages and chat history. Project tasks use a separate coding agent.</p>
         <div className="provider-options" role="group" aria-label="Chat provider">
           <button type="button" disabled={saving} aria-pressed={!hosted} onClick={() => pickProvider(false)}>
             {chat.provider.configured ? 'Configured server' : 'Local server'}<small>{chat.provider.configured ? 'OpenAI compatible' : 'Ollama or llama.cpp'}</small>
@@ -186,7 +201,7 @@ export function ModelDialog({ chat, selected, checked, save, close }: {
           </ActionButton>
         </div>
         <p role="status">{testing ? 'Checking provider…' : !hosted ? current && modelFeedback(current, model)
-          : codexStatus === 'configuration' ? 'Codex CLI not found. Install @openai/codex globally with npm, then run codex login.'
+          : codexStatus === 'configuration' ? 'Check the Codex installation. If SYNOD_CODEX_EXE is set, it must point to the native Codex executable using an absolute path (codex.exe on Windows). Restart Synod after changing it.'
           : codexStatus === 'authentication' ? 'Sign in with codex login, then test again.'
           : !models.length ? 'No models available. Check Codex CLI and your connection, then retry.'
           : model && !listed ? 'Saved model unavailable. Choose another model.'
@@ -194,7 +209,7 @@ export function ModelDialog({ chat, selected, checked, save, close }: {
         {problem && <p role="alert" className="dialog-error">{problem}</p>}
         <details>
           <summary>Advanced setup</summary>
-          <p>For Boss AI and project agents, launch <code>synod ui --workspace "C:\Projects\example"</code> with your project folder. Select the team provider separately in IDE.</p>
+
           <p>For a custom Codex installation, set <code>SYNOD_CODEX_EXE</code> to the full path of a trusted <code>codex.exe</code> before launch. Keep credentials in the CLI.</p>
           <p>The default local endpoint is <code>http://127.0.0.1:11434/v1/chat/completions</code>.</p>
           <p>For another OpenAI-compatible provider, set <code>SYNOD_CHAT_URL</code> to its full chat
@@ -202,7 +217,7 @@ export function ModelDialog({ chat, selected, checked, save, close }: {
             {' '}on the host. Restart Synod after changing these settings.</p>
           <p>Your provider receives your messages and may charge for replies.</p>
         </details>
-      </form>
+      </form>}
     </dialog>
   );
 }

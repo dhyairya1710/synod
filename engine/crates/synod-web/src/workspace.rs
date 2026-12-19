@@ -86,6 +86,14 @@ pub(crate) fn failure(code: &str) -> Response {
 }
 
 pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Response> {
+    if req.uri().path() == "/api/v1/workspace/agents" && req.method() == Method::GET {
+        let chat = ctx.chat.clone();
+        return tokio::task::spawn_blocking(move || {
+            reply(crate::workflows::repository::agents::discovery(&chat))
+        })
+        .await
+        .map_err(|_| failure("workspace_unavailable"));
+    }
     if req.uri().path() == "/api/v1/workspace/open" && req.method() == Method::POST {
         let _busy = ctx
             .picking

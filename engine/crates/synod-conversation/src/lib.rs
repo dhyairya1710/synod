@@ -1,6 +1,6 @@
 //! Persistent, cancellable conversations with an OpenAI-compatible HTTP provider.
 mod codex;
-pub use codex::valid as codex_model;
+pub use codex::{executable as codex_executable, valid as codex_model};
 mod model;
 mod provider;
 mod service;

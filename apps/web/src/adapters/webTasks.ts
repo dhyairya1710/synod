@@ -15,6 +15,14 @@ export const stages = {
   cancelled: 'Cancelled', failed: 'Task failed', rejected: 'Rejected', interrupted: 'Interrupted',
 };
 export type Runner = keyof typeof runners;
+const findings = ['detected','unverified','missing','invalid_path','shim','unsupported'] as const;
+export type Discovery = { states: Record<Runner, typeof findings[number]>; windows: boolean };
+export function parseDiscovery(raw: unknown): Discovery {
+  const {states, windows} = response(raw);
+  check(record(states) && typeof windows === 'boolean' &&
+    Object.keys(runners).every(id => findings.some(value => value === states[id])));
+  return {states: states as Discovery['states'], windows};
+}
 export interface Config {
   runner: Runner; planner: Runner; reviewer: Runner;
   model: string; plannerModel?: string; reviewerModel?: string;
@@ -68,6 +76,7 @@ export function webTasks(wire?: ProjectTransport) {
   if (!wire?.tasks) return;
   const tasks = wire.tasks;
   return {
+    discover: wire.agents ? async () => parseDiscovery(await wire.agents!()) : undefined,
     async list(): Promise<Library> {
       const { history, agents, git } = response(await tasks());
       check(Array.isArray(history) && strings(agents) && agents.every(a => known(runners,a)) && typeof git === 'boolean');
@@ -88,6 +97,8 @@ const messages: Record<string,string> = {
   git_failed: 'Git could not read or prepare this revision. Check repository access and try again.',
   linked_files_unsupported: 'This repository contains links or submodules. Choose a project with regular files.',
   agent_failed: 'The agent could not complete its request. Check its sign-in and model settings.',
+  invalid_agent_path: 'Invalid coding agent executable path. Open Setup → Coding agents for the required filename and restart Synod.',
+  agent_shim: 'Only a script shim was found. Open Setup → Coding agents to configure the native executable.',
   agent_unavailable: 'The selected agent is unavailable. Check the installation or choose another agent.',
   check_unavailable: 'The selected test tool is unavailable. Install it or select another check.',
   check_failed: 'The test process could not finish. Check its dependencies and runtime.',
@@ -111,11 +122,9 @@ export function taskMessage(error: unknown) {
   return typeof key === 'string' && Object.hasOwn(messages,key) ? messages[key] : projectMessage({code:key});
 }
 
-export function defaults(agents: Runner[], model: string): Config {
-  const preferred = model.startsWith('@codex/') ? 'codex' : model ? 'local' : undefined;
-  const runner = preferred && agents.includes(preferred) ? preferred : agents[0] ?? 'local';
-  return { runner, planner: runner, reviewer: runner,
-    model: runner === preferred ? model.replace(/^@codex\//,'') : '',
+export function defaults(agents: Runner[]): Config {
+  const runner = agents[0] ?? 'local';
+  return { runner, planner: runner, reviewer: runner, model: '',
     check: 'node', retries: 2, profile: 'efficient', mode: 'guided', pins: [], budget: 120000, window: 32000 };
 }
 
