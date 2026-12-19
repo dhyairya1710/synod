@@ -108,12 +108,12 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
             let _permit = permit;
             crate::workflows::repository::agents::probe(&chat, input, &token)
         });
-        let status = match tokio::time::timeout(std::time::Duration::from_secs(110), job).await {
-            Ok(Ok(Ok(()))) => "verified",
-            Ok(Ok(Err(code))) => code,
-            _ => "unverified",
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(110), job).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => serde_json::json!({"status":"unverified"}),
+            Err(_) => serde_json::json!({"status":"timeout"}),
         };
-        return Ok(reply(serde_json::json!({"status":status})));
+        return Ok(reply(result));
     }
     if req.uri().path() == "/api/v1/workspace/agents" && req.method() == Method::GET {
         let chat = ctx.chat.clone();

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { taskMessage } from '../adapters/webTasks';
 import type { Config, Discovery, Runner, Task, TaskAPI } from '../adapters/webTasks';
 
 const signIn = {
@@ -13,7 +14,7 @@ export function taskCheck(task:Task) {
   if (!task.calls || c.profile !== 'efficient' || c.planner !== c.runner ||
       (c.plannerModel && c.plannerModel !== c.model)) return;
   if (['review','answered','planned'].includes(task.status)) return 'verified';
-  if (task.status === 'failed' && /^(agent_|provider_|timeout|invalid_response)/.test(task.error)) return task.error;
+  if (task.status === 'failed' && /^(agent_|provider_|timeout|invalid_response|invalid_agent_path)/.test(task.error)) return task.error;
 }
 
 export function useRunnerChecks(api:TaskAPI | undefined, config:Config | undefined, local:string) {
@@ -61,7 +62,14 @@ export function finding(id: Runner, info?: Discovery, check?: string) {
 export function runnerResult(id:Runner, check?:string) {
   const needed = (detail:string) => ({ label:'Setup needed', detail });
   if (check === 'agent_offline_probe') return needed('Codex failed its offline Windows check. Verify the native executable and AppContainer support, then retry.');
-  if (check === 'agent_version') return needed('Check the installed CLI version against the tested version.');
+  if (check === 'agent_version_timeout' || check === 'timeout') {
+    const detail = check === 'agent_version_timeout'
+      ? 'Version check timed out. Run ' + id + ' --version in PowerShell, then retry. Sign-in was not tested.'
+      : taskMessage(check);
+    return { label:'Availability unverified', detail };
+  }
+  if (check && ['agent_version', 'agent_launch', 'agent_unavailable', 'invalid_agent_path', 'agent_shim',
+    'agent_version_invalid', 'agent_version_failed'].includes(check)) return needed(taskMessage(check));
   if (check === 'agent_tool') return needed('This runner attempted a tool call. Only text proposals are accepted.');
   if (check === 'verified') return {label:'Ready', detail:'Provider returned the expected reply this session.'};
   if (check === 'agent_login' || check === 'provider_authentication') return needed(signIn[id] + ' Then test again.');

@@ -34,6 +34,21 @@ describe('project tasks', () => {
     }
   });
 
+  it('separates a slow start from unsupported versions, launch and sign-in failures', () => {
+    expect(runnerResult('agy','agent_version_timeout')).toMatchObject({
+      label:'Availability unverified', detail:expect.stringContaining('agy --version'),
+    });
+    expect(runnerResult('agy','timeout').detail).toContain('provider connection');
+    for (const [status,action] of [
+      ['agent_launch','launch permissions'], ['agent_unavailable','installation'],
+      ['agent_version_invalid','unreadable'], ['agent_version_failed','unsuccessfully'],
+      ['agent_version','Unsupported'], ['agent_login','agy login'],
+    ]) {
+      expect(runnerResult('agy',status)).toEqual({label:'Setup needed', detail:expect.stringContaining(action)});
+    }
+    expect(taskCheck({...run, calls:1,status:'failed',error:'agent_version_timeout'})).toBe('agent_version_timeout');
+  });
+
   it('keeps permissions explicit and validates the selected local roles', () => {
     expect(run.config).toMatchObject({runner:'codex',model:'',mode:'guided',profile:'efficient'});
     const local = defaults(['local']);

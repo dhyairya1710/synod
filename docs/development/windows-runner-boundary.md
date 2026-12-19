@@ -23,3 +23,16 @@ cargo test --locked --manifest-path engine/Cargo.toml -p synod-runtime process::
 ```
 
 The fixture runs Node without Node permission flags inside the offline runner container. It writes and reads scratch, checks that stdin is empty, attempts reads and writes against a separate sentinel, and tries a host loopback listener with a successful host-side control. A test timer expiring is a failure. Another fixture holds an open file until cancellation or timeout and checks that scratch can be removed. Runtime tests cover job process limits separately. The optional test runs real Codex version and login status in fresh profiles without retaining account output. These checks establish the tested offline denials only. Job cleanup on process exit is separate from best-effort profile deletion on normal return.
+
+## Antigravity startup regression
+
+The Phase 5 direct harness recorded two version timeouts. The old Synod launcher discarded launch errors, nonzero exits, deadlines and parse failures before the version gate. Its two unknown-version results cannot identify a cause. Preserve the original benchmark and its 12-second control. Repeat the [installed Windows build procedure](phase3-live.md#preparation) on the candidate and run the following from the repository root with Edge, Python Playwright, psutil and the .NET Framework compiler available.
+
+```powershell
+Remove-Item Env:SYNOD_LIVE_PREFLIGHT -ErrorAction SilentlyContinue
+python tests/e2e/runner-startup.py
+```
+
+The controlled fixture uses a disposable native program, a fresh profile, no project grant and no provider. It checks that a slow version can complete after 13 seconds, that an unresponsive process stops and loses its scratch directory, and that invalid or unsupported versions do not reach generation. It also checks UI errors and redaction.
+
+For a paid live readiness probe set `SYNOD_LIVE_PREFLIGHT=agy` in that process and rerun. For a guided task use the existing `phase3-live.py` workflow with `SYNOD_PHASE4_LIVE=agy`, `SYNOD_LIVE_MODEL=gemini-helium-low` and a new `SYNOD_EVIDENCE` path. Repeat for Codex with `codex` and `gpt-6.3-astra`. Use trusted disposable repositories only. These are distinct from controlled regression tests. Keep raw reports local.

@@ -298,14 +298,34 @@ pub(super) fn invalid_model(m: &str) -> bool {
     m.len() > 120 || m.starts_with('-') || m.chars().any(char::is_control)
 }
 
-// Use the same isolated adapters as a task. No user prompt, project or chat history.
+// No user prompt, project or chat history. Only return fixed codes, a
+// parsed version and counters. Even a malformed runner name is untrusted.
 pub(crate) fn probe(
     chat: &synod_conversation::Service,
     input: Probe,
     cancel: &CancellationToken,
+) -> Value {
+    let start = std::time::Instant::now();
+    let mut trace = Trace::default();
+    let status = check_reply(chat, &input, cancel, &mut trace)
+        .err()
+        .unwrap_or("verified");
+    if !RUNNERS.contains(&input.runner.as_str()) {
+        return json!({"status":status});
+    }
+    json!({"status":status, "runner":input.runner, "stage": trace.stage("generation"),
+           "version":trace.version, "elapsedMs":start.elapsed().as_millis(),
+           "versionMs":trace.version_ms, "exit":trace.exit})
+}
+
+fn check_reply(
+    chat: &synod_conversation::Service,
+    input: &Probe,
+    cancel: &CancellationToken,
+    trace: &mut Trace,
 ) -> Result<()> {
     let Probe { runner, model } = input;
-    if invalid_model(&model) {
+    if invalid_model(model) {
         return Err("agent_model");
     }
     let prompt = "Return only the word OK. Do not use any tools.";
@@ -316,7 +336,7 @@ pub(crate) fn probe(
         tokio::runtime::Handle::current()
             .block_on(agent::complete_with_usage(
                 chat,
-                &model,
+                model,
                 "Follow the user's instructions precisely.",
                 prompt.into(),
                 cancel,
@@ -324,7 +344,15 @@ pub(crate) fn probe(
             ))?
             .0
     } else if RUNNERS.contains(&runner.as_str()) {
-        invoke(&runner, &model, prompt, cancel, &mut Trace::default())?.text
+        invoke(
+            runner,
+            model,
+            prompt,
+            cancel,
+            trace,
+            Duration::from_secs(70),
+        )?
+        .text
     } else {
         return Err("agent_unavailable");
     };
@@ -339,6 +367,20 @@ pub(crate) fn probe(
 struct Trace {
     version: String,
     exit: Option<i32>,
+    version_ms: Option<u128>,
+    admitted: bool,
+}
+
+impl Trace {
+    fn stage<'a>(&self, role: &'a str) -> &'a str {
+        if self.admitted {
+            role
+        } else if self.version_ms.is_some() {
+            "version"
+        } else {
+            "setup"
+        }
+    }
 }
 
 // Only pass the host paths, account location and connection settings
@@ -389,27 +431,72 @@ pub(super) fn parse_version(runner: &str, raw: &[u8]) -> Option<String> {
     .then(|| v.into())
 }
 
-fn version(runner: &str, command: &Command, cancel: &CancellationToken) -> String {
+fn launch_error(error: std::io::ErrorKind, cancelled: bool, startup: bool) -> &'static str {
+    use std::io::ErrorKind;
+    match (cancelled, error) {
+        (true, _) => "cancelled",
+        (_, ErrorKind::TimedOut) if startup => "agent_version_timeout",
+        (_, ErrorKind::TimedOut) => "timeout",
+        (_, ErrorKind::NotFound) => "agent_unavailable",
+        _ => "agent_launch",
+    }
+}
+
+fn require_version(runner: &str, trace: &mut Trace, raw: &[u8], stderr: &[u8]) -> Result<()> {
+    trace.version = parse_version(runner, raw)
+        .or_else(|| parse_version(runner, stderr))
+        .ok_or("agent_version_invalid")?;
+    let required = match runner {
+        "claude" => "2.1.353",
+        "agy" => "1.6.1",
+        "opencode" => "2.6.4",
+        "codex" => return Ok(()),
+        _ => return Err("agent_unavailable"),
+    };
+    if trace.version != required {
+        return Err("agent_version");
+    }
+    Ok(())
+}
+
+fn version(
+    runner: &str,
+    command: &Command,
+    cancel: &CancellationToken,
+    trace: &mut Trace,
+) -> Result<()> {
     #[cfg(windows)]
     if runner == "codex" {
-        return git::sandbox::codex_version(cancel, Path::new(command.get_program()))
-            .ok()
-            .filter(|(status, _)| *status == 0)
-            .and_then(|(_, raw)| parse_version(runner, raw.as_bytes()))
-            .unwrap_or_default();
+        let (code, raw) = git::sandbox::codex_version(cancel, Path::new(command.get_program()))
+            .map_err(|e| match (cancel.is_cancelled(), e.kind()) {
+                (true, _) => "cancelled",
+                (_, std::io::ErrorKind::TimedOut) => "agent_version_timeout",
+                _ => "agent_offline_probe",
+            })?;
+        trace.exit = Some(code);
+        if code != 0 {
+            return Err("agent_offline_probe");
+        }
+        return require_version(runner, trace, raw.as_bytes(), &[]);
     }
     let mut probe = Command::new(command.get_program());
     probe
         .arg("--version")
         .current_dir(command.get_current_dir().expect("scratch directory"));
     runner_env(&mut probe, &[]);
-    single_process_output(cancel, &mut probe, &[], Duration::from_secs(12))
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| {
-            parse_version(runner, &out.stdout).or_else(|| parse_version(runner, &out.stderr))
-        })
-        .unwrap_or_default()
+    // Give one cold Antigravity startup more room. Never retry generation,
+    // bypass version admission or reuse a result from another executable.
+    let seconds = if runner == "agy" { 24 } else { 12 };
+    let out = single_process_output(cancel, &mut probe, &[], Duration::from_secs(seconds))
+        .map_err(|e| launch_error(e.kind(), cancel.is_cancelled(), true))?;
+    trace.exit = out.status.code();
+    if !out.status.success() {
+        return Err(match failure_code(&out.stdout, &out.stderr) {
+            "agent_login" => "agent_login",
+            _ => "agent_version_failed",
+        });
+    }
+    require_version(runner, trace, &out.stdout, &out.stderr)
 }
 
 // The host supplies the relevant source and performs every operation. Codex
@@ -436,6 +523,7 @@ fn invoke(
     prompt: &str,
     cancel: &CancellationToken,
     trace: &mut Trace,
+    timeout: Duration,
 ) -> Result<Reply> {
     let mut cmd = Command::new(executable(runner).ok_or_else(|| match issue(runner) {
         "invalid_path" => "invalid_agent_path",
@@ -448,14 +536,16 @@ fn invoke(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
-    trace.version = version(runner, &cmd, cancel);
+    let start = std::time::Instant::now();
+    let admission = version(runner, &cmd, cancel, trace);
+    trace.version_ms = Some(start.elapsed().as_millis());
     cancel.check().map_err(|_| "cancelled")?;
+    admission?;
+    trace.exit = None;
+    trace.admitted = true;
     let mut data = prompt.to_owned();
     match runner {
         "codex" => {
-            if trace.version.is_empty() {
-                return Err("agent_offline_probe");
-            }
             runner_env(&mut cmd, &["CODEX_HOME", "CODEX_CA_CERTIFICATE"]);
             let instructions = codex_instructions(dir.path())?;
             cmd.args([
@@ -503,9 +593,6 @@ fn invoke(
             ]);
         }
         "claude" => {
-            if trace.version != "2.1.353" {
-                return Err("agent_version");
-            }
             // Safe mode retains provider selection and auth. Bare mode drops
             // OAuth. Neither an allowed tool list nor a prompt is a deny rule.
             runner_env(
@@ -538,9 +625,6 @@ fn invoke(
             ]);
         }
         "agy" => {
-            if trace.version != "1.6.1" {
-                return Err("agent_version");
-            }
             runner_env(&mut cmd, &[]);
             // Deny rules are per invocation. Embedded mode keeps the turn
             // within the job and never contacts the shared CLI daemon.
@@ -562,9 +646,6 @@ fn invoke(
             data = format!("{}\n", json!({"event":"user","message":{"content":prompt}}));
         }
         "opencode" => {
-            if trace.version != "2.6.4" {
-                return Err("agent_version");
-            }
             runner_env(&mut cmd, &["OPENCODE_CONFIG", "SYNOD_LOCAL_TOKEN"]);
             // OpenCode v2 applies agent rules last. Use a fresh primary
             // agent with a deny-all rule at both levels. No shell or --auto.
@@ -600,16 +681,8 @@ fn invoke(
     } else {
         single_process_output
     };
-    let output =
-        execute(cancel, &mut cmd, data.as_bytes(), Duration::from_secs(180)).map_err(|e| {
-            if cancel.is_cancelled() {
-                "cancelled"
-            } else if e.kind() == std::io::ErrorKind::TimedOut {
-                "timeout"
-            } else {
-                "agent_failed"
-            }
-        })?;
+    let output = execute(cancel, &mut cmd, data.as_bytes(), timeout)
+        .map_err(|e| launch_error(e.kind(), cancel.is_cancelled(), false))?;
     trace.exit = output.status.code();
     if !output.status.success() {
         return Err(failure_code(&output.stdout, &output.stderr));
@@ -748,7 +821,14 @@ impl Task {
             } else {
                 format!("{system}\n\n{input}")
             };
-            let result = invoke(&runner, &model, &prompt, cancel, &mut trace);
+            let result = invoke(
+                &runner,
+                &model,
+                &prompt,
+                cancel,
+                &mut trace,
+                Duration::from_secs(180),
+            );
             let outcome = result.as_ref().err().copied().unwrap_or("completed");
             let exit = trace.exit.map_or_else(|| "none".into(), |n| n.to_string());
             let version = if trace.version.is_empty() {
@@ -756,7 +836,9 @@ impl Task {
             } else {
                 &trace.version
             };
-            self.event(host,format!("runner={runner} version={version} stage={role} elapsed_ms={} exit={exit} outcome={outcome}",start.elapsed().as_millis()))?;
+            let stage = trace.stage(role);
+            let version_ms = trace.version_ms.unwrap_or_default();
+            self.event(host,format!("runner={runner} version={version} stage={stage} elapsed_ms={} exit={exit} outcome={outcome} version_ms={version_ms}",start.elapsed().as_millis()))?;
             result?
         };
         let extra = reply.input.saturating_sub(required);
@@ -929,6 +1011,33 @@ mod tests {
         ] {
             assert!(decode("opencode", format!("{text}{bad}{stop}").as_bytes()).is_err());
         }
+    }
+    #[test]
+    fn distinguish_unsupported_invalid_failed_and_slow_startup() {
+        let mut trace = Trace::default();
+        assert_eq!(trace.stage("plan"), "setup");
+        trace.version_ms = Some(24_000);
+        assert_eq!(trace.stage("plan"), "version");
+        use std::io::ErrorKind::*;
+        assert_eq!(launch_error(NotFound, false, true), "agent_unavailable");
+        assert_eq!(launch_error(PermissionDenied, false, true), "agent_launch");
+        assert_eq!(launch_error(TimedOut, false, true), "agent_version_timeout");
+        assert_eq!(launch_error(TimedOut, false, false), "timeout");
+        assert_eq!(launch_error(TimedOut, true, true), "cancelled");
+        assert_eq!(
+            require_version("agy", &mut trace, b"1.6.1 private", b""),
+            Err("agent_version_invalid")
+        );
+        assert!(trace.version.is_empty());
+        assert_eq!(
+            require_version("agy", &mut trace, b"1.5.0", b""),
+            Err("agent_version")
+        );
+        assert_eq!(trace.version, "1.5.0");
+        assert_eq!(require_version("agy", &mut trace, b"", b"1.6.1"), Ok(()));
+        assert_eq!(failure_code(b"", b"UNAUTHENTICATED private"), "agent_login");
+        trace.admitted = true;
+        assert_eq!(trace.stage("plan"), "plan");
     }
     #[test]
     fn version_trace_never_contains_arbitrary_cli_output() {
