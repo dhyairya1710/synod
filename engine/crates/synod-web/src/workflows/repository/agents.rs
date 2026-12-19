@@ -314,7 +314,7 @@ pub(crate) fn probe(
         return json!({"status":status});
     }
     json!({"status":status, "runner":input.runner, "stage": trace.stage("generation"),
-           "version":trace.version, "elapsedMs":start.elapsed().as_millis(),
+           "runnerVersion":trace.version, "elapsedMs":start.elapsed().as_millis(),
            "versionMs":trace.version_ms, "exit":trace.exit})
 }
 

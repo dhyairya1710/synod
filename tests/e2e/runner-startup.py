@@ -67,10 +67,11 @@ def test(page, root, live):
             with page.expect_response(lambda r: r.url.endswith('/agents/check'), timeout=120000) as event:
                 agy.get_by_role('button', name='Test Antigravity').click()
             result = event.value.json()
-            assert set(result) == {'status','runner','version','stage','elapsedMs','exit','versionMs'}
+            assert set(result) == {'status','runner','version','runnerVersion','stage','elapsedMs','exit','versionMs'}
             assert 'fixture-private' not in json.dumps(result)
             assert result['runner'] == 'agy'
-            assert result['version'] in ('', '1.5.0', '1.6.1')
+            assert result['version'] == 1  # Workspace protocol version is reserved.
+            assert result['runnerVersion'] in ('', '1.5.0', '1.6.1')
             print(case, json.dumps(result), flush=True)
             assert result['status'] == status and result['stage'] == stage
             expect(agy).to_contain_text(hint)
