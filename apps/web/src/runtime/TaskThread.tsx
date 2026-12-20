@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ChevronLeft, ChevronRight, CircleCheck, Copy, FileDiff, GitBranch, ListChecks, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { SynodMark } from '@synod/ui/components/SynodMark';
 import { Assignment } from './TaskComposer';
-import { checks, profiles, runners, stages, taskMessage, type Task } from '../adapters/webTasks';
+import { checks, profiles, runners, currentStep, taskMessage, type Task } from '../adapters/webTasks';
 import type { TaskCommand } from './useProjectTasks';
 
 const tabs = ['Plan','Activity','Changes','Usage'] as const;
@@ -13,18 +13,6 @@ const perPage = 150;
 const usage = (t:Task) => Math.max(t.charged ?? 0, t.estimated, t.reported);
 const inputTokens = (t:Task) => t.last_reported_input || t.last_input;
 const localPlan = (c:Task['config']) => c.mode === 'custom' && c.limitToPins && c.profile === 'efficient';
-
-function currentStep(t:Task) {
-  if (t.status !== 'running') return stages[t.status];
-  const event = t.events.at(-1) ?? '';
-  if (event.startsWith('Reading committed')) return 'Reading committed paths';
-  if (event.startsWith('Running approved checks')) return 'Running approved checks';
-  if (event.startsWith('plan ·')) return 'Boss is planning';
-  if (event.startsWith('implement ·')) return 'Preparing edits';
-  if (event.startsWith('repair ·')) return 'Repairing a failed check';
-  if (event.startsWith('review ·')) return 'Reviewing changes';
-  return stages.running;
-}
 
 function requestSummary(t:Task) {
   const locallyBlocked = t.calls===1 && !t.reported_calls && t.events.some(e=>e.endsWith(' provider=none'));

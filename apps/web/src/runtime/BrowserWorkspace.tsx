@@ -98,6 +98,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     view.change('chat');
     tasks.select(id);
   }
+  const assignment = useRef(0);
   const handoff = useRef<string | undefined>(undefined);
   const [alternateDraft,setAlternateDraft] = useState('');
   async function newTask(seed?: string, alternate = false) {
@@ -212,7 +213,6 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const thread = active ? data.threads[active] : null;
   const chatDraft = state.drafts[active ?? '']?.trim();
   const message = chatDraft || thread?.messages.findLast(m => m.role==='user')?.content;
-  const assignment = useRef(0);
   function closeSetup() {
     assignment.current++;
     setSettings(undefined);

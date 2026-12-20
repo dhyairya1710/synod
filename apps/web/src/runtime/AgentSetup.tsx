@@ -82,6 +82,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
             <>{enabled && <>{model(id) || (id === 'codex-api' ? 'gpt-5.3-codex' : 'Default model')} · </>}{result.detail}</>}</p>
           {!restricted && tested[id] && <p>Experimental · {tested[id]}</p>}
           {!checking && last && <p>{last.runnerVersion && 'CLI '+last.runnerVersion+' · '}
+            {typeof last.elapsedMs==='number' && (last.elapsedMs/1000).toFixed(1)+'s · '}
             {last.requests === null ? 'Provider request count unknown' : last.requests + (last.requests===1?' provider request':' provider requests')}</p>}
           {excluded && enabled && !restricted && <p>Unavailable for this project. Refresh discovery to check again.</p>}
           <div className="agent-actions">

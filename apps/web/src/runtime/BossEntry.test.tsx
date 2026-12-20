@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Working } from '@synod/ui/chat/ChatWorkspace';
 import { waitingForText } from '@synod/ui/chat/waiting';
-import { defaults, probeResult } from '../adapters/webTasks';
+import { currentStep, defaults, probeResult } from '../adapters/webTasks';
 import { TaskComposer } from './TaskComposer';
 import { blocked, runnerResult } from './runnerStatus';
 
@@ -26,6 +26,15 @@ describe('work in the composer', () => {
     expect(blocked('agent_scratch_home')).toBe(true);
     expect(runnerResult('claude','eligible').label).toBe('Eligible');
     expect(runnerResult('codex','cancelled').label).toBe('Cancelled');
+  });
+  it('shows a repair only when the host starts one after a failed check', () => {
+    const events = ['implement · codex · ~500 input tokens'];
+    const step = () => currentStep({status:'running',events});
+    expect(step()).toBe('Preparing edits');
+    events.push('Running approved checks on a private copy');
+    expect(step()).toBe('Running approved checks');
+    events.push('Repairing the implementation with the approved plan',events[0]);
+    expect(step()).toBe('Repairing a failed check');
   });
   it('shows Boss roles and the reason a selected runner cannot start', () => {
     const start = vi.fn();

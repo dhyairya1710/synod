@@ -56,6 +56,22 @@ function summary(raw: unknown): asserts raw is Summary {
     typeof raw.goal === 'string' && raw.goal.length <= 8000 && known(stages, raw.status));
 }
 
+export function currentStep(t:Pick<Task,'status'|'events'>) {
+  if (t.status !== 'running') return stages[t.status];
+  const event = t.events.at(-1) ?? '';
+  if (event.startsWith('Reading committed')) return 'Reading committed paths';
+  if (event.startsWith('Running approved checks')) return 'Running approved checks';
+  if (event.startsWith('plan ·')) return 'Boss is planning';
+  // A repair reuses the implementation step after the host invalidates the failed tree.
+  if (event.startsWith('Repairing the implementation') ||
+      (event.startsWith('implement ·') && t.events.at(-2)?.startsWith('Repairing the implementation'))) {
+    return 'Repairing a failed check';
+  }
+  if (event.startsWith('implement ·')) return 'Preparing edits';
+  if (event.startsWith('review ·')) return 'Reviewing changes';
+  return stages.running;
+}
+
 export function parseTask(value: unknown, id?: string): Task {
   summary(value);
   check(record(value) && (!id || value.id === id) && natural(value.version) &&
