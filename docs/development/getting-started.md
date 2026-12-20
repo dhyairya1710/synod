@@ -7,7 +7,7 @@
 - **C toolchain / linker** for compiling `libsqlite3-sys` and `node-pty`:
   - **Linux:** `gcc`/`clang`, OpenSSL development headers (`libssl-dev` / `openssl-devel`), Python/make for `node-pty` if installing Electron dependencies; `wl-clipboard` or `xclip`/`xsel` for CLI clipboard handoffs.
   - **macOS:** Xcode Command Line Tools.
-  - **Windows:** Visual Studio C++ Build Tools (MSVC), **or** the GNU Rust toolchain (`stable-x86_64-pc-windows-gnu`) with `zig`/`rust-lld` (automatically detected by [`scripts/build-embedded.mjs`](../../scripts/build-embedded.mjs) when `%TEMP%\synod-tools` is configured).
+  - **Windows:** Visual Studio C++ Build Tools (MSVC), **or** the GNU Rust toolchain (`stable-x86_64-pc-windows-gnu`) with `zig`/`rust-lld` (opt in using the `--use-temp-zig` flag in [`scripts/build-embedded.mjs`](../../scripts/build-embedded.mjs) when `%TEMP%\synod-tools` is configured).
 - **Optional:** Git, `codex` / `claude` CLIs, or a local OpenAI-compatible server (e.g., Ollama on `http://127.0.0.1:11434`).
 
 ## Installation
@@ -85,7 +85,11 @@ The Rust conversation service (`synod-conversation`) and legacy Electron `Conver
 | `SYNOD_CHAT_URL` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI-compatible Chat Completions endpoint (`https://` or loopback `http://127.0.0.1` / `localhost` / `[::1]` only; redirects and URL credentials rejected). |
 | `SYNOD_CHAT_KEY` | Unset | Optional bearer token sent only in the `Authorization` header (never exposed to browser storage or renderer). |
 | `SYNOD_CHAT_STREAM` | Enabled (`!= "0"`) | Set to `0` for non-streaming JSON-only endpoints. |
-| `SYNOD_CONTEXT_TOKENS` | Unset (`max_tokens` up to 4096) | Context capacity hint (`>= 8192`) bounding reserved output tokens. |
+| `SYNOD_CONTEXT_TOKENS` | Unset (`max_tokens` up to 4096) | For ordinary chat, a hint of 8,192 tokens or more reserves 15% for output up to 4,096 tokens. The host estimates input as UTF-8 bytes divided by three, plus eight tokens per message. It keeps the 96,000 UTF-16 unit ceiling, drops older complete pairs first and refuses an oversized newest turn. Provider counts can differ. |
+
+## Repository tasks in development builds
+
+Start the embedded binary with `ui --workspace <path>` or choose **Open project** on Windows. Select the root of a trusted Git repository with a commit. Install the command-line tools needed by your selected check. Test commands can run arbitrary project code with your account permissions. See [repository task behavior](../contracts/repository-tasks.md).
 
 ## Verification Commands
 

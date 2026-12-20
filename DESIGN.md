@@ -1,23 +1,23 @@
 ---
 name: Synod
-description: Monochrome desktop workspace for reviewing AI-directed work
+description: Graphite browser workspace for reviewing AI-directed work
 colors:
-  primary: "#FFFFFF"
-  canvas: "#000000"
-  surface: "#111111"
-  divider: "#262626"
-  secondary: "#A3A3A3"
+  primary: "#F28B64"
+  canvas: "#101112"
+  surface: "#1C1D1F"
+  divider: "#2B2D30"
+  secondary: "#A6A8AC"
 typography:
   display:
-    fontFamily: "Bricolage Grotesque"
+    fontFamily: "Geist"
     fontWeight: 600
     lineHeight: 1.1
     letterSpacing: "-0.03em"
   body:
-    fontFamily: "Plus Jakarta Sans"
-    fontSize: "0.875rem"
+    fontFamily: "Geist"
+    fontSize: "1rem"
     fontWeight: 500
-    lineHeight: 1.6
+    lineHeight: 1.65
   code:
     fontFamily: "JetBrains Mono"
     fontSize: "0.8125rem"
@@ -32,35 +32,24 @@ spacing:
   lg: "24px"
 ---
 
-# Design System
+# Synod interface
 
-## Overview
-Use a precise desktop layout for repeated work. Reserve the unfolding ring mark and a still field of contour lines for the welcome screen. Setup guides one decision at a time. The exercise uses the production file comparison controls.
+## Composition
 
-## Colors
-Use the tokens in src/index.css. White identifies the primary action and keyboard focus. Charcoal separates navigation from the black working area. Muted gray carries supporting text. Pair every state with words or a distinct glyph.
+The browser workspace starts with chat. Place the project name, model status and task history where the user can find them without changing modes. Keep one composer and a centered reader up to 760px wide. Preserve drafts when switching tasks. The 256px navigation rail can collapse and becomes a dialog on compact screens.
 
-## Typography
-Use the three bundled variable fonts. Balance heading lines. Use tabular figures for evidence, counts and line numbers. Preserve file paths with wrapping or a full-text tooltip.
+Open Plan, Activity, Changes and Usage in a right sheet around 42% of the workspace. Use a full-width reading surface on narrow screens. Expand a diff without repeating the file name in multiple navigation bars. Keep Stop available whenever an agent is working.
 
-## Layout
-Keep the navigation rail at 256px. At widths below 960px use the sidebar dialog. Keep the reading area within 760px, setup within 560px, the app picker within 660px and code internally scrollable. Maintain window controls and draggable titlebar space. Preserve keyboard resizing of the terminal.
+## Color and type
 
-## Elevation & Depth
-Let a hairline or adjacent neutral surface separate tools. Use restrained directional shadows only for floating panels. No glow or moving blur.
+Use a graphite canvas (#101112), sidebar (#151617), elevated surface (#1C1D1F) and quiet dividers (#2B2D30). Pair primary text (#F1F1EF) and secondary text (#A6A8AC) with a warm accent (#F28B64). Reserve added and removed line colors for diffs, with textual markers. A status must make sense in grayscale.
 
-## Shapes
-Rounded controls, 16px file reviews and 20px dialogs. Reserve pills for short actions. Use Lucide SVGs for controls.
+Use locally bundled Geist Sans at 16px with a 1.65 reading line height, 14px for controls and JetBrains Mono for code and measures. Keep headings short, use sentence case and wrap long paths or expose their complete text on demand. Use the interlocking ring mark consistently.
 
-## Components
-- Provide a visible focus ring and distinct hover, pressed and disabled states. Keep desktop buttons at least 32px high and primary setup controls at least 44px.
-- Onboarding has a single next action, Back and Skip. Save each decision explicitly. Show the active server origin without credentials.
-- Offer Changes, Original and Proposed views. Keep file changes, model evidence and host checks distinguishable.
+## Interaction
 
-## Do's and Don'ts
-Use 180ms for presses and 320ms for panels. On navigation, fade the previous page over 260ms and bring in the next over 540ms with a 120ms offset. Reverse the direction on Back. Respect reduced motion and keep keyboard focus immediate. Do not animate reading text or live numerical updates. Preserve draft content when moving between settings and setup.
-
-
-## Component references
-
-The Boss picker adapts the native input, selectable wrapper and inner control pattern from [WhiteNervosa on Uiverse](https://uiverse.io/WhiteNervosa/wicked-deer-90). The staggered entrance uses [Magic UI Blur Fade](https://magicui.design/docs/components/blur-fade) with zero blur. The team overview uses the [Magic UI Animated Beam](https://magicui.design/docs/components/animated-beam) pattern for a single pass through the stage connections. These local adaptations use CSS and native view transitions. They require no remote scripts or styles. See [UI notices](UI-NOTICES.md).
+- Prefer a clear primary action per decision, rounded controls of 8–12px and a 20px composer. Use shadows only for floating surfaces.
+- Keep the current step and the next user decision visible. Distinguish a saved-file integrity check, a real command exit status and a model opinion.
+- Give progress and phase changes polite live announcements. Keep token streams and logs still.
+- Use only transform or opacity for sheet entrances. Honor reduced motion immediately, restore focus on close and provide keyboard access to every control.
+- Test narrow and wide layouts, long identifiers, unavailable providers, failure recovery and large diffs. Follow the [workspace skill](.agents/skills/synod-ui/SKILL.md).

@@ -2,7 +2,8 @@ import {
   modelPreferences, readProviderInfo, supportsChat, webConversation,
   type ConversationTransport, type ModelTransport, type ProviderInfo,
 } from '../adapters/webConversation';
-import { webProject, type ProjectTransport } from '../adapters/webProject';
+import { webTasks, type TaskAPI } from '../adapters/webTasks';
+import { check as assertValid, response, webProject, type ProjectTransport } from '../adapters/webProject';
 import { webWorkflows, type WorkflowTransport } from '../adapters/webWorkflows';
 
 type Endpoint = 'health' | 'session' | 'capabilities';
@@ -28,6 +29,8 @@ const flags = [
 
 export type WebCapabilities = Readonly<Record<typeof flags[number], boolean>>;
 export interface WebChat {
+  tasks?: TaskAPI;
+  openProject?: (fallback?: boolean) => Promise<{ project: NonNullable<ReturnType<typeof webProject>>; workflows?: ReturnType<typeof webWorkflows> }>;
   api: ReturnType<typeof webConversation>;
   preferences: ReturnType<typeof modelPreferences>;
   provider: ProviderInfo;
@@ -109,6 +112,24 @@ async function check(transport: WebTransport, previous: WebStatus, current: () =
     const project = capabilities.workspaceInspection ? webProject(transport.workspace) : undefined;
     const workflows = project && capabilities.workflows ? webWorkflows(transport.workflows, capabilities.fileModification) : undefined;
     return { ...connected, project, workflows, chat: {
+      tasks: prior?.tasks ?? webTasks(transport.workspace),
+      openProject: transport.workspace?.open ? async fallback => {
+        const wire = transport.workspace!;
+        const launch = fallback ? wire.confirm : wire.open;
+        assertValid(launch);
+        // A previous confirmation may have succeeded just before a disconnect.
+        if (!wire.opening || response(await wire.opening()).status !== 'ready') {
+          const opened = response(await launch());
+          assertValid(opened.opened === true);
+        }
+        const fresh = await read(transport, 'capabilities');
+        const granted = fresh.workspaceInspection === true && webProject(transport.workspace);
+        assertValid(granted);
+        return {
+          project: granted,
+          workflows: fresh.workflows === true ? webWorkflows(transport.workflows, fresh.fileModification === true) : undefined,
+        };
+      } : undefined,
       api: prior?.api ?? webConversation(transport.conversations),
       preferences: prior?.preferences ?? modelPreferences(transport.chatModel),
       provider,

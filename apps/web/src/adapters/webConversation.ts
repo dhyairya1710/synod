@@ -74,7 +74,7 @@ const errors = {
   generation_busy: 'A reply is already in progress in this chat.',
   generation_mismatch: 'This response has already changed. Check the latest message.',
   capacity: 'Synod is handling too many requests. Wait for a response to finish.',
-  invalid_input: 'Check the message, model ID and length limits.',
+  invalid_input: 'Check the model ID or shorten your message to fit the context window.',
   request_failed: 'Synod could not confirm this operation. Check the saved conversation.',
 };
 
@@ -117,7 +117,7 @@ export function supportsChat(value: unknown): value is ConversationTransport {
 }
 
 export function validModel(model: unknown): model is string {
-  return typeof model === 'string' && model === model.trim() && getProviderCapability(model).supported;
+  return typeof model === 'string' && model === model.trim() && (getProviderCapability(model).supported || /^@codex\/[a-zA-Z0-9][\w.-]{0,111}$/.test(model));
 }
 
 interface ModelPreferences {
@@ -145,7 +145,7 @@ export function modelPreferences(transport?: ModelTransport): ModelPreferences |
   return {
     load: async () => parse(await call(() => transport.get())),
     check: typeof transport.check !== 'function' ? undefined : async (model: string) => {
-      if (model && !validModel(model)) throw new ChatError('unsupported_model');
+      if (model && model !== '@codex' && !validModel(model)) throw new ChatError('unsupported_model');
       return parseModelCheck(await call(() => transport.check!(model)));
     },
     save: async (model: string) => {

@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 struct Live {
+    listener: std::sync::Weak<tokio::net::TcpListener>,
     authority: String,
     ticket: String,
     stop: oneshot::Sender<()>,
@@ -28,11 +29,13 @@ impl Live {
             .1
             .to_string();
         let (stop, receiver) = oneshot::channel();
+        let listener = std::sync::Arc::downgrade(&server.listener);
         let task = tokio::spawn(server.serve(async {
             let _ = receiver.await;
             Ok(())
         }));
         Self {
+            listener,
             authority,
             ticket,
             stop,
@@ -89,7 +92,13 @@ impl Live {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(TcpStream::connect(self.authority).await.is_err());
+        // Another parallel test can bind the same ephemeral port while
+        // shutdown drains. Check this exact listener, not its former address.
+        // The dedicated rebind and incomplete-request tests exercise TCP.
+        assert!(
+            self.listener.upgrade().is_none(),
+            "listener survived shutdown"
+        );
     }
 }
 
@@ -702,3 +711,48 @@ async fn only_the_explicit_project_is_readable() {
 }
 
 mod workflows;
+
+#[tokio::test]
+async fn workspace_selection_requires_host_consent() {
+    let live = Live::start(0).await;
+    let auth = live.login().await;
+    let open = "/api/v1/workspace/open";
+    assert_eq!(live.get(open, "").await.0, 401);
+    for route in [open, "/api/v1/workspace/confirm"] {
+        assert_eq!(live.post(route, &auth, r#"{"path":"C:/"}"#).await.0, 413);
+    }
+    let (status, _, body) = live.get(open, &auth).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["status"],
+        "idle"
+    );
+    live.finish().await;
+}
+
+#[tokio::test]
+async fn locally_rejected_checks_never_attempt_generation() {
+    let live = Live::start(0).await;
+    let auth = live.login().await;
+    for route in [
+        "/api/v1/workspace/agents/eligibility",
+        "/api/v1/workspace/agents/check",
+    ] {
+        for (input, reason) in [
+            (r#"{"runner":"codex","model":"--unsafe"}"#, "agent_model"),
+            (
+                r#"{"runner":"foreign-runner","model":""}"#,
+                "agent_unavailable",
+            ),
+        ] {
+            let (status, _, body) = live.post(route, &auth, input).await;
+            assert_eq!(status, 200);
+            let result = serde_json::from_str::<Value>(&body).unwrap();
+            assert_eq!(result["status"], reason);
+            assert_eq!(result["attempted"], false);
+            assert_eq!(result["requests"], 0);
+            assert!(!body.contains("foreign-runner"));
+        }
+    }
+    live.finish().await;
+}

@@ -57,9 +57,22 @@ pub(super) async fn complete(
     cancel: &CancellationToken,
     progress: &(dyn Fn(String) + Send + Sync),
 ) -> Result<String, &'static str> {
+    complete_with_usage(chat, model, system, input, cancel, progress)
+        .await
+        .map(|(text, _)| text)
+}
+
+pub(super) async fn complete_with_usage(
+    chat: &Service,
+    model: &str,
+    system: &str,
+    input: String,
+    cancel: &CancellationToken,
+    progress: &(dyn Fn(String) + Send + Sync),
+) -> Result<(String, Option<synod_conversation::Usage>), &'static str> {
     let mut raw = String::new();
     let mut threshold = 1;
-    let work = chat.generate_isolated(model, system, input, |delta| {
+    let work = chat.generate_isolated_with_usage(model, system, input, |delta| {
         if raw.len() <= 196608 {
             raw.push_str(delta)
         }
@@ -68,7 +81,7 @@ pub(super) async fn complete(
             threshold = if threshold == 1 { 1024 } else { threshold * 4 };
         }
     });
-    tokio::select! {
+    let usage = tokio::select! {
         biased;
         _ = async {
             while !cancel.is_cancelled() {
@@ -85,11 +98,11 @@ pub(super) async fn complete(
             Error::DeliveryUnknown | Error::Interrupted => "interrupted",
             _ => "invalid_response"
         })?,
-    }
+    };
     if raw.len() > 196608 {
         return Err("invalid_response");
     }
-    Ok(raw)
+    Ok((raw, usage))
 }
 
 fn append_rule(original: &str, response: &str) -> Result<String, &'static str> {

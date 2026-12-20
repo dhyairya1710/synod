@@ -1,6 +1,6 @@
 # Native project and workflow HTTP v1
 
-ASTRA-013 adds a one-file development workflow to the embedded browser. The desktop Boss interview, planning, agent discovery, terminal, shell checks and Git rollback stay outside this API. There is no browser endpoint for generic commands, patches, agents, provider URLs, directory grants or arbitrary writes.
+This contract covers one-file Boss workflows. See [repository tasks](repository-tasks.md) for multi-file changes, test commands, agent selection and local branches. Both use the same session guard. No generic shell or arbitrary-path write endpoint is available.
 
 ## Launch and permissions
 
@@ -10,11 +10,9 @@ Build the [embedded application](web-runtime-v1.md#development-and-release-build
 .\synod.exe ui --workspace "C:\Projects\example"
 ```
 
-The optional flags `--no-open` and `--port 0` work as before. Without `--workspace` the session has no project privileges. A chat label cannot grant them. To switch projects, stop Synod and start it with the new directory. A reload or process restart requires a fresh single-use link. A transient network failure can use **Retry connection** in the original tab.
+The optional flags `--no-open` and `--port 0` work as before. Without a launch grant the session has no project privileges until a user chooses a folder through the Windows picker. A chat label cannot grant them. To switch projects, stop Synod and start it with the new directory. A reload or process restart requires a fresh single-use link. A transient network failure can use **Retry connection** in the original tab.
 
-Set the model ID in Conversation settings. The workflow uses the existing OpenAI-compatible host configuration, including the default local endpoint on port 11434, `SYNOD_CHAT_URL`, `SYNOD_CHAT_KEY` and `SYNOD_CHAT_STREAM`. A selected model may be unavailable or incur charges. Review the configured endpoint before sending private data. There is no separate CLI agent installation requirement.
-
-Choose IDE and select one existing UTF-8 file. From Chat, **Start workflow** transfers a draft to the IDE without submitting it. The explicit start in the IDE sends the task, relative path and complete selected file to the configured model. It never includes a chat transcript, unrelated files, workspace root or tools. File contents and proposals may contain secrets. Keep the host, application data and chosen provider trusted.
+Configure the team separately from chat. The default server is an OpenAI-compatible endpoint on loopback port 11434. The development build can also use the signed-in Codex provider. Granting a project allows inspection. Starting a Boss task sends the request, selected file and any included guidance to the chosen provider. Enabled specialists receive these inputs and their own skill text. Requests may leave the device or incur charges. Keep credentials and private files out of the prompt.
 
 ## Access and limits
 
@@ -25,8 +23,10 @@ All paths below are relative to `/api/v1`. The [session guard](web-runtime-v1.md
 | GET `/workspace` | Server-owned SHA-256 identity over canonical path and filesystem identity, plus directory name as `{id,name}`. |
 | POST `/workspace/list` | `{path}`, empty string for root. Returns `{entries:[{name,directory}],truncated}`. |
 | POST `/workspace/read` | `{path}`. Returns `{path,text,revision}`. The revision is SHA-256 of exact UTF-8 bytes, lowercase hex. |
-| POST `/workflows` | `{task,path,revision,model}`. Returns 201 with the created run. No inference or file writing. |
-| GET `/workflows` | `{runs:[Run]}`, pending first, newest first within each category, up to 50. |
+| POST `/workflows` | `{task,path,revision,model,team,guidance?}`. Returns 201 with the created run. No inference or file writing. |
+| GET or POST `/workflows/roles` | Inspect available models and saved roles or save a validated team. GET `/workflows/roles/codex` queries Codex. |
+| POST `/workflows/{id}/delegate` | `{plan}`. Delegate the exact stored plan to the Implementer after review. |
+| GET `/workflows` | `{runs:[Run]}`, newest 50 plus unresolved recovery, conflict, interruption and pending records, pending first. |
 | GET `/workflows/{id}` | Current Run, including final outcome and verification evidence. |
 | POST `/workflows/{id}/start` | Start a created run once. Returns its running snapshot. |
 | GET `/workflows/{id}/events` | Authenticated fetch SSE. Each `data:` line is one complete Run snapshot. Starts at the latest state, coalesces slow readers and closes at a non-running state. |
@@ -38,14 +38,14 @@ All paths below are relative to `/api/v1`. The [session guard](web-runtime-v1.md
 
 A Run contains `version,id,task,path,revision,model,status,events,error`. The server creates a canonical UUID. The task is nonblank, at most 2,000 UTF-16 units. Model IDs follow the existing named-model contract. The last 16 bounded human-readable events describe actual step lifecycle, received byte counts and decisions. No raw upstream output, request secrets or filesystem diagnostics are streamed. Error is null or a public code. SSE has no execution side effects. EOF alone never confirms success. On a lost acknowledgement read status and history, never automatically repeat a mutation.
 
-* Workspace JSON is capped at 8 KiB, creation at 20 KiB, decisions at 512 bytes. The active stream limit is shared with chat. The provider has a 120-second deadline. Normal HTTP deadlines, CSP and session expiry remain in force.
+* Workspace JSON is capped at 8 KiB, creation at 240 KiB, decisions at 512 bytes. The active stream limit is shared with chat. The provider has a 120-second deadline. Normal HTTP deadlines, CSP and session expiry remain in force.
 * Use slash-separated relative components only, up to 32 components, 255 bytes each and 1,024 bytes overall. No absolute paths, empty components, dot components, backslashes, drive names, streams or devices. The browser hides links, reparse points, hard-linked files, special files and selected private names such as .git, .synod and .env*. This is not a secret scanner.
 * Listing examines at most 512 entries and returns at most 128. A truncated directory has no pagination in this release. Text inspection and replacements are limited to 32 KiB, valid UTF-8, no control characters except tab, CR and LF. Windows pins traversed directories and checks final handle names. Unix uses descriptor-relative no-follow opens and checks device IDs. Use ordinary local directories. Cloud placeholders, mounts and linked worktrees may be unavailable.
 * Errors use `{"error":{"code":"..."}}`. Invalid input or path is 400, unavailable files or unknown IDs 404, unsupported type or binary 415 and excessive size 413. A missing grant, denied access, workspace contention, stale revision, unsupported write or invalid state returns 409. An invalid provider configuration returns 503. Storage or unconfirmed application failures can return 500. Check run status for execution failures, rate limits, malformed output and conflicts. A transport error cannot determine whether a mutation committed.
 
 ## Execution, review and recovery
 
-The [Rust runtime](rust-runtime-v1.md) executes exactly one fixed read-only planner step through its cancellable handoff. The handoff issues a tool-free provider request with a system instruction and one JSON user message containing task, path and text. It accepts only a JSON object with a single nonblank, changed `text` field. Model output supplies neither a path nor executable instructions. No Git snapshots, checkout copies, shell commands or local agent children are needed. The engine uses its normal run and workspace leases. Closing the tab detaches only the observer. Cancelling drops the host HTTP request, which cannot guarantee a remote provider stopped computation or billing.
+The Boss receives optional specialist advice and plans the edit. The Implementer receives the selected file, exact approved plan, task and guidance, then proposes a replacement through a read-only handoff. A root instructions update uses the special rule proposal flow. The one-file route exposes no command or arbitrary patch endpoint. Closing the tab detaches the observer. Cancelling a request cannot guarantee that the upstream provider stopped computation or billing.
 
 The server keeps engine turns and a review journal in separate SQLite databases under the local Synod web-v1/workflows directory, keyed by project identity. These include task and source content in plaintext. Access is controlled by the OS user profile. Retention is local and unbounded by time. One listener owns a project's journal exclusively. A competing launch fails. Projects must be separate from Synod private data. Workflow creation and start compare live bytes with the selected revision. A run goes from created to running and then review, cancelled, failed or interrupted. Restart reconciles abandoned native turns and marks unfinished generation interrupted without calling the model again.
 

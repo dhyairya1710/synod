@@ -12,7 +12,7 @@ use synod_core::{
 };
 
 pub use cancellation::{CancellationToken, Cancelled};
-pub use process::ProcessError;
+pub use process::{ProcessError, private_server_output, single_process_output, supervised_output};
 pub use runner::RunnerError;
 use runner::{GitSnapshot, rollback_git_snapshot};
 use workspace::WorkspaceGuard;
@@ -20,7 +20,10 @@ pub use workspace::WorkspaceLockError;
 
 /// Coordinate host-side file operations with DAG execution and rollback.
 /// This advisory lease does not authorize paths or exclude external editors.
-pub fn with_workspace_lock<T>(root: &Path, work: impl FnOnce() -> T) -> Result<T, WorkspaceLockError> {
+pub fn with_workspace_lock<T>(
+    root: &Path,
+    work: impl FnOnce() -> T,
+) -> Result<T, WorkspaceLockError> {
     let _guard = WorkspaceGuard::acquire(root)?;
     Ok(work())
 }

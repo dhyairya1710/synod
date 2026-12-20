@@ -20,8 +20,8 @@ const empty = () => undefined;
 const labels: Record<NativeRun['status'], string> = {
   planned: 'Plan ready for approval', created: 'Not started', running: 'Generating proposal', cancelled: 'Cancelled',
   failed: 'Execution failed', interrupted: 'Interrupted', review: 'Ready for your review',
-  rejected: 'Proposal rejected', applied: 'Applied · Verify changes', conflict: 'External edit detected',
-  verification_failed: 'Verification failed', verified: 'File verification passed', recovery: 'Inspect interrupted write',
+  rejected: 'Proposal rejected', applied: 'Applied · Check saved file', conflict: 'External edit detected',
+  verification_failed: 'File check failed', verified: 'Saved file matches', recovery: 'Inspect interrupted write',
 };
 
 export function ProjectStudio({ project, active, runs }: Props) {
@@ -105,9 +105,9 @@ export function ProjectStudio({ project, active, runs }: Props) {
         <strong role="status">{running && current.team ? current.plan ? 'Implementer working' : 'Boss AI working' : labels[current.status]}</strong>
         {current.error && <p role="alert">{projectMessage({ code: current.error })}</p>}
         {['applied', 'verified', 'verification_failed'].includes(current.status) && <>
-          <p>Verification compares the file with the approved bytes and parses JSON files. It does not run project tests.</p>
+          <p>The file check compares saved bytes and parses JSON files. Project tests run only in a project task.</p>
           <ActionButton className="synod-button synod-primary" disabled={!!state?.busy}
-            onClick={() => void runs.verify(current)}>{current.status === 'applied' ? 'Verify changes' : 'Verify again'}</ActionButton>
+            onClick={() => void runs.verify(current)}>{current.status === 'applied' ? 'Check saved file' : 'Check again'}</ActionButton>
         </>}
         {['applied', 'rejected', 'verified', 'verification_failed'].includes(current.status) &&
           <ActionButton className="synod-button" onClick={() => setInspect(current.id)}>View saved proposal</ActionButton>}

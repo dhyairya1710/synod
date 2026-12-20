@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Compass,
   Copy,
+  FilePenLine,
   Folder,
   GitBranch,
   Pencil,
@@ -29,7 +30,14 @@ import { ChatSurface } from '../workspace/useWorkspaceMode';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ActionButton, InputField, MultilineField } from '../components/Controls';
 import { SynodMark } from '../components/SynodMark';
+import { waitingForText } from './waiting';
 import './ChatWorkspace.css';
+
+export function Working() {
+  return <div className="chat-assistant-body chat-waiting" aria-hidden="true">
+    Working<span className="working-dots"><i>.</i><i>.</i><i>.</i></span>
+  </div>;
+}
 
 interface ChatWorkspaceProps {
   conversation: Conversation | null;
@@ -46,6 +54,8 @@ interface ChatWorkspaceProps {
   workflowDisabled?: boolean;
   results?: { id: string; title: string; stage: Stage; open(): void }[];
   onStartWorkflow?: (seedGoal?: string) => void;
+  projectAction?: React.ReactNode;
+  projectMeta?: React.ReactNode;
   isStreaming: boolean;
   isCreating?: boolean;
   isDeleting?: boolean;
@@ -98,6 +108,8 @@ export function ChatWorkspace({
   workflowDisabled,
   results,
   onStartWorkflow,
+  projectAction,
+  projectMeta,
   isStreaming,
   isCreating = false,
   isDeleting = false,
@@ -133,6 +145,9 @@ export function ChatWorkspace({
 
   const messages = conversation?.messages ?? [];
   const isEmpty = messages.length === 0;
+  const last = messages.at(-1);
+  const isBusySending = isStreaming || isCreating || pendingSubmission?.status === 'sending';
+  const waiting = waitingForText(isCreating, isStreaming, last, pendingSubmission?.status, !!conversationError);
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
   const regenPrompt = getLastUserPromptForRegeneration(conversation);
   const lastMessageContent = messages.at(-1)?.content ?? '';
@@ -207,7 +222,7 @@ export function ChatWorkspace({
   };
 
   const canSend =
-    !!draft.trim() && !isStreaming && !isCreating && !isDeleting && providerStatus.available;
+    !!draft.trim() && !isBusySending && !isDeleting && providerStatus.available;
 
   const submitChat = () => {
     const trimmed = draft.trim();
@@ -338,7 +353,7 @@ export function ChatWorkspace({
         placeholder={
           providerStatus.available
             ? 'Ask anything, explore an idea, or describe a change…'
-            : needsSetup ? 'Write a draft…' : 'Configure a model above to start chatting…'
+            : needsSetup ? projectAction ? 'Ask a question or describe a change…' : 'Write a draft…' : 'Configure a model above to start chatting…'
         }
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
@@ -349,13 +364,13 @@ export function ChatWorkspace({
           }
         }}
       />
-      {needsSetup && <p className="chat-disabled">{providerStatus.reason}</p>}
+      {needsSetup && !projectAction && <p className="chat-disabled">{providerStatus.reason}</p>}
       <div className="composer-line">
-        {onEditLabel && !conversation && <ActionButton
+        {onEditLabel && repoPath && !conversation && <ActionButton
           type="button" className="composer-chip label-choice" aria-label="Chat label"
-          title={repoPath || 'Chat label'} onClick={onEditLabel}>
+          title={repoPath} onClick={onEditLabel}>
           <Tag size={14} />
-          <span className="truncated">{repoPath || 'Chat label'}</span>
+          <span className="truncated">{repoPath}</span>
         </ActionButton>}
         {onChooseFolder && <ActionButton
           type="button"
@@ -373,26 +388,26 @@ export function ChatWorkspace({
           type="button"
           className="composer-chip"
           onClick={onOpenSettings}
-          title="Set up chat model"
+          title={projectAction && providerStatus.model ? "Chat model · " + providerStatus.model : "Set up chat model"}
         >
           <span className="truncated">
-            {providerStatus.available ? providerStatus.model : needsSetup ? 'Set up model' : 'Model unavailable'}
+            {projectAction && 'Chat model · '}{providerStatus.available ? providerStatus.model : needsSetup ? 'Set up model' : 'Model unavailable'}
           </span>
           <ChevronDown size={13}/>
         </ActionButton>}
 
+        {projectAction}
         {onStartWorkflow && <ActionButton
           type="button"
           className="chat-workflow-btn"
-          disabled={workflowDisabled || isStreaming || isCreating}
+          disabled={workflowDisabled || isBusySending}
           onClick={() => onStartWorkflow(draft.trim() || undefined)}
-          title="Open staged file-editing workflow (requires explicit approval)"
+          title={onEditLabel ? 'Edit a single file with Boss AI' : 'Open staged file-editing workflow (requires explicit approval)'}
         >
-          <GitBranch size={13} />
-          {onEditLabel ? 'Boss AI' : 'Start workflow'}
+          {onEditLabel ? <><FilePenLine size={15} />Single file</> : <><GitBranch size={13} />Start workflow</>}
         </ActionButton>}
 
-        {isStreaming ? (
+        {isBusySending ? (
           <ActionButton
             type="button"
             className="synod-button stop-task"
@@ -464,6 +479,7 @@ export function ChatWorkspace({
 
   return (
     <div className="chat-shell">
+      <span className="chat-announcement" role="status" aria-atomic="true">{waiting ? 'Working' : ''}</span>
       {conversation && (
         <header className="chat-header">
           <div className="chat-header-title-wrap">
@@ -560,8 +576,8 @@ export function ChatWorkspace({
         <div className="chat-empty-wrap">
           <section className="chat-empty-center">
             <SynodMark />
-            <h1>{needsSetup ? 'Connect a chat model' : 'What are we building?'}</h1>
-            {needsSetup && <>
+            <h1>{needsSetup && !projectAction ? 'Connect a chat model' : 'What are we building?'}</h1>
+            {needsSetup && !projectAction && <>
               <p className="chat-empty-subtitle">Choose a local model or connect an OpenAI-compatible provider.</p>
               <ActionButton className="synod-button synod-primary" onClick={onOpenSettings}
                 aria-haspopup="dialog">Set up model</ActionButton>
@@ -574,7 +590,16 @@ export function ChatWorkspace({
             {providerSetupCard}
             {errorBanner}
             {composer}
-            {!needsSetup && <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>}
+            {(!needsSetup || waiting) && (
+              <div className="chat-empty-slot">
+                {waiting ? <Working /> : <p className="chat-shortcut-hint">Enter to send · Shift+Enter for newline</p>}
+              </div>
+            )}
+            {needsSetup && projectAction && <div className="chat-setup-hint">
+              Connect a chat model to send messages.
+              <ActionButton type="button" onClick={onOpenSettings} aria-haspopup="dialog">Set up model</ActionButton>
+            </div>}
+            {projectMeta}
             {preview && onExploreSample && (
               <div className="chat-sample-entry">
                 <ActionButton
@@ -623,8 +648,8 @@ export function ChatWorkspace({
                       <div className="chat-assistant-meta">
                         <SynodMark />
                         <span className="chat-assistant-role">Synod</span>
-                        {msg.status === 'streaming' && (
-                          <span className="chat-status-badge" data-status="streaming" role="status">
+                        {msg.status === 'streaming' && msg.content.trim() && (
+                          <span className="chat-status-badge" data-status="streaming">
                             Streaming…
                           </span>
                         )}
@@ -645,15 +670,12 @@ export function ChatWorkspace({
                         )}
                       </div>
 
-                      {msg.content ? (
+                      {msg.content.trim() ? (
                         <div className="chat-assistant-body">
                           <ChatMarkdown content={msg.content} />
                         </div>
-                      ) : msg.status === 'streaming' ? (
-                        <div className="chat-assistant-body chat-waiting">
-                          Waiting for Synod…
-                          <span className="chat-stream-cursor" aria-hidden="true" />
-                        </div>
+                      ) : waiting && isLatestAssistant && msg.status === 'streaming' ? (
+                        <Working />
                       ) : null}
 
                       {msg.status !== 'streaming' && (
@@ -684,6 +706,15 @@ export function ChatWorkspace({
                     </li>
                   );
                 })}
+                {waiting && last?.status !== 'streaming' && (
+                  <li className="chat-turn chat-turn-assistant" data-status="streaming" data-pending="true">
+                    <div className="chat-assistant-meta">
+                      <SynodMark />
+                      <span className="chat-assistant-role">Synod</span>
+                    </div>
+                    <Working />
+                  </li>
+                )}
               </ol>
               {preview && orbitSampleState?.conversationId && conversation?.id === orbitSampleState.conversationId && (
                 <section className="orbit-sample-stages" aria-label="Orbit guided sample stages">
@@ -815,6 +846,7 @@ export function ChatWorkspace({
             {providerSetupCard}
             {errorBanner}
             {composer}
+            {projectMeta}
           </div>
         </>
       )}

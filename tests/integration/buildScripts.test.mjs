@@ -222,6 +222,8 @@ describe('package-release Windows release packaging', () => {
     expect(readme).toContain('Synod v0.1.0 Developer Preview');
     expect(readme).toContain('SYNOD_CHAT_URL');
     expect(readme).toContain('11434');
+    expect(readme).toContain('synod.cmd');
+    expect(readme).toContain('Unattended execution is disabled');
     expect(readme).toContain('%LOCALAPPDATA%\\synod\\chat-v1\\');
 
     const repoRoot = path.resolve(import.meta.dirname, '../..');

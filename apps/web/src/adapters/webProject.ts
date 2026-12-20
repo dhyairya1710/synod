@@ -2,6 +2,14 @@ import type { ProjectAPI } from '@synod/shared/contracts/native';
 import { chatError } from './webConversation';
 
 export interface ProjectTransport {
+  eligibility?(runner: string, model: string): Promise<unknown>;
+  cancelProbe?(): Promise<unknown>;
+  opening?(): Promise<unknown>;
+  confirm?(): Promise<unknown>;
+  probe?(runner: string, model: string): Promise<unknown>;
+  agents?(): Promise<unknown>;
+  open?(): Promise<unknown>;
+  tasks?(input?: unknown): Promise<unknown>;
   info(): Promise<unknown>;
   list(path: string): Promise<unknown>;
   read(path: string): Promise<unknown>;

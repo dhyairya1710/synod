@@ -23,11 +23,12 @@ fn busy(path: &Path) {
 
 #[test]
 fn directory_identity_covers_equivalent_paths_and_repeated_release() {
-    let temp = tempfile::tempdir().unwrap();
+    // Relative paths cannot cross Windows drives (CI TEMP and sources may differ).
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let temp = tempfile::tempdir_in(&cwd).unwrap();
     let root = temp.path().join("Project \u{03a9}");
     fs::create_dir_all(root.join("nested")).unwrap();
     // Resolve a relative spelling without changing the test process's cwd.
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let base = cwd.ancestors().last().unwrap();
     let mut relative = PathBuf::new();
     for _ in cwd.strip_prefix(base).unwrap().components() {

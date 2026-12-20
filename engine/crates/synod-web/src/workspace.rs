@@ -41,7 +41,10 @@ pub(crate) fn limit(req: &Request) -> usize {
     if req.method() == Method::POST
         && matches!(
             req.uri().path(),
-            "/api/v1/workspace/list" | "/api/v1/workspace/read"
+            "/api/v1/workspace/list"
+                | "/api/v1/workspace/read"
+                | "/api/v1/workspace/agents/check"
+                | "/api/v1/workspace/agents/eligibility"
         )
     {
         8192
@@ -85,10 +88,121 @@ pub(crate) fn failure(code: &str) -> Response {
     error(status, code)
 }
 
-pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Response> {
+pub(crate) async fn handle(
+    ctx: &std::sync::Arc<Context>,
+    req: Request,
+) -> Result<Response, Response> {
+    let route = req.uri().path();
+    if route == "/api/v1/workspace/agents/cancel" && req.method() == Method::POST {
+        let active = ctx.probing.lock().unwrap();
+        if let Some(token) = active.as_ref() {
+            token.cancel();
+        }
+        return Ok(reply(serde_json::json!({"cancelled":active.is_some()})));
+    }
+    let quick = route == "/api/v1/workspace/agents/eligibility";
+    if (quick || route == "/api/v1/workspace/agents/check") && req.method() == Method::POST {
+        use synod_runtime::CancellationToken;
+        struct Stop(CancellationToken);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let max = limit(&req);
+        let input = parse_json(req, max).await?;
+        let stop = Stop(CancellationToken::new());
+        let token = stop.0.clone();
+        {
+            let mut active = ctx.probing.lock().unwrap();
+            if active.is_some() {
+                return Err(failure("workspace_busy"));
+            }
+            *active = Some(token.clone());
+        }
+        let host = ctx.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::workflows::repository::agents::probe(&host.chat, input, &token, quick)
+            }));
+            host.probing.lock().unwrap().take();
+            result.ok()
+        });
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(if quick { 30 } else { 60 }),
+            job,
+        )
+        .await
+        {
+            Ok(Ok(Some(result))) => result,
+            other => {
+                serde_json::json!({"status":if other.is_err(){"timeout"}else{"unverified"},"attempted":!quick,"requests":if quick{Some(0)}else{None}})
+            }
+        };
+        return Ok(reply(result));
+    }
+    if req.uri().path() == "/api/v1/workspace/agents" && req.method() == Method::GET {
+        let chat = ctx.chat.clone();
+        return tokio::task::spawn_blocking(move || {
+            reply(crate::workflows::repository::agents::discovery(&chat))
+        })
+        .await
+        .map_err(|_| failure("workspace_unavailable"));
+    }
+    let confirm = route == "/api/v1/workspace/confirm";
+    if route == "/api/v1/workspace/open" && req.method() == Method::GET {
+        let status = if ctx.workflows.get().is_some() {
+            "ready"
+        } else {
+            *ctx.picking.lock().unwrap()
+        };
+        return Ok(reply(serde_json::json!({"status":status})));
+    }
+    if (confirm || route == "/api/v1/workspace/open") && req.method() == Method::POST {
+        {
+            let mut state = ctx.picking.lock().unwrap();
+            if matches!(*state, "choosing" | "opening") || ctx.workflows.get().is_some() {
+                return Err(failure("workspace_busy"));
+            }
+            *state = "choosing";
+        }
+        // The worker owns the reservation through publication, even on disconnect.
+        let host = ctx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let selected = picker::choose(confirm)?;
+                *host.picking.lock().unwrap() = "opening";
+                let workspace = std::sync::Arc::new(
+                    Workspace::open(&selected).map_err(|_| "workspace_unavailable")?,
+                );
+                let service = crate::workflows::Workflows::open(
+                    workspace,
+                    host.profile.as_deref(),
+                    host.chat.clone(),
+                )
+                .map_err(|_| "workspace_busy")?;
+                host.workflows.set(service).map_err(|_| "workspace_busy")
+            }))
+            .unwrap_or(Err("selection_failed"));
+            *host.picking.lock().unwrap() = match result {
+                Ok(()) => "ready",
+                Err("selection_cancelled") => "cancelled",
+                Err("selection_timeout") => "timeout",
+                Err("workspace_unavailable") => "denied",
+                Err("workspace_busy") => "busy",
+                _ => "launch_failed",
+            };
+            result
+        })
+        .await
+        .map_err(|_| failure("selection_failed"))?
+        .map_err(failure)?;
+        return Ok(reply(serde_json::json!({"opened":true})));
+    }
     let workspace = ctx
-        .workspace
-        .clone()
+        .workflows
+        .get()
+        .map(|api| api.workspace.clone())
         .ok_or_else(|| failure("workspace_required"))?;
     let list = match (req.method(), req.uri().path()) {
         (&Method::GET | &Method::HEAD, ROOT) => {
@@ -123,4 +237,13 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
     .await
     .map_err(|_| failure("storage"))?
     .map_err(failure)
+}
+
+#[cfg(windows)]
+mod picker;
+#[cfg(not(windows))]
+mod picker {
+    pub fn choose(_: bool) -> Result<std::path::PathBuf, &'static str> {
+        Err("selection_failed")
+    }
 }

@@ -57,7 +57,7 @@ export interface Proposal {
 
 export interface WorkflowsAPI {
   canApply: boolean;
-  roles(): Promise<Roles>;
+  roles(provider?: 'codex'): Promise<Roles>;
   saveRoles(team: Team): Promise<Roles>;
   delegate(run: NativeRun): Promise<NativeRun>;
   decide(run: NativeRun, digest: string, action: 'approve' | 'reject'): Promise<NativeRun>;
