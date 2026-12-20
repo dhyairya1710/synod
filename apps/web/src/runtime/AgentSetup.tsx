@@ -1,4 +1,4 @@
-import { finding } from './runnerStatus';
+import { blocked, finding } from './runnerStatus';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { RunnerChecks } from './runnerStatus';
 import { runners, type Discovery, type Runner } from '../adapters/webTasks';
@@ -12,6 +12,9 @@ const tested: Partial<Record<Runner, string>> = {
 };
 
 export interface TaskSetup {
+  assign?(runner:Runner): void;
+  assigned?:Runner;
+  available?:Runner[];
   checks: RunnerChecks;
   project?: string;
   launch?(): void;
@@ -23,7 +26,15 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
   const [info,setInfo] = useState<Discovery>();
   const [error,setError] = useState(false);
   const [revision,refresh] = useState(0);
-  const {pending, status, model, test, clear} = setup.checks;
+  const {pending, status, model, test, clear, quick, live, since, stopping, cancel, report} = setup.checks;
+  const [elapsed,tick] = useState(0);
+  useEffect(() => {
+    if (!pending) return;
+    const update = () => tick(Math.floor((Date.now()-since)/1000));
+    update();
+    const timer = setInterval(update,1000);
+    return () => clearInterval(timer);
+  },[pending,since]);
   const [roles,showRoles] = useState(false);
   const discover = chat.tasks?.discover;
   useEffect(() => {
@@ -33,7 +44,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
     return () => { live = false; };
   },[discover,revision]);
   return <section className="agent-setup" aria-label="Coding agents">
-    <p>CLI runners work in project tasks only. Choose an available agent in <strong>Open project → New task → Coding agent</strong>.</p>
+    <p>Choose who works with Boss AI. Coding agents run in project tasks. Ordinary chat keeps its own model.</p>
     <div className="web-model-actions">
       {setup.launch && <button type="button" className="synod-button synod-primary" onClick={setup.launch}>{setup.project ? 'New task' : 'Open project'}</button>}
       {discover && <button type="button" className="synod-button" disabled={!!pending} onClick={() => {
@@ -46,7 +57,7 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
       {roles && <><p>Saved for this project. For repository tasks use Task settings → Custom to assign a planner, implementer and reviewer.</p>{setup.roles}</>}
     </>}
     <p>Codex, Claude Code, Antigravity and OpenCode are trusted integrations with your Windows file and network access. Restricted API runs Codex in a Windows AppContainer. Node tests use a separate sandbox.</p>
-    <p>Tests send a fixed prompt without project files or chat history and may use paid tokens. Ready confirms a reply for this selection. Experimental adapters require the exact CLI version shown.</p>
+    <p>Check runs locally. Test sends a short prompt with no files or chat history and may use paid tokens. Only a verified reply earns Ready.</p>
     {error ? <p role="alert">Could not verify runners. Reconnect and refresh discovery.</p> :
       !info ? <p role="status">Looking for native executables…</p> :
       (Object.keys(runners) as Runner[]).map(id => {
@@ -55,18 +66,36 @@ export function AgentSetup({chat, setup}: {chat:WebChat; setup:TaskSetup}) {
         const restricted = info.project ? !info.project.includes(id) : id !== 'local' && (id !== 'codex' || !info.windows);
         if (id === 'codex-api' && restricted) return null;
         const missing = id === 'local' && !model(id);
+        const excluded = setup.available && !setup.available.includes(id);
+        const last = report?.(id);
+        const cannotUse = !enabled || missing || restricted || excluded || blocked(status(id));
+        const checking = pending === id;
         return <div className="agent-line" key={id}>
           <div>
             <strong>{runners[id]}</strong>
             <span role="status" data-verified={result.label === 'Ready' && pending !== id}>
-              {pending === id ? 'Checking…' : restricted ? 'Test only · ' + result.label : result.label}
+              {checking ? stopping ? 'Stopping…' : live ? 'Testing live…' : 'Checking locally…' : restricted ? 'Test only · ' + result.label : result.label}
             </span>
           </div>
-          {enabled && !missing && <button type="button" className="task-link" disabled={!!pending}
-            aria-label={'Test ' + runners[id]} onClick={() => void test(id)}>Test</button>}
+          {checking && <p className="check-timing">{elapsed}s elapsed · {live ? 'Waiting for a provider reply' : 'Checking the installed version and setup'}</p>}
           <p>{enabled && missing ? 'Choose a local chat model or enter a model ID in Task settings.' :
             <>{enabled && <>{model(id) || (id === 'codex-api' ? 'gpt-5.3-codex' : 'Default model')} · </>}{result.detail}</>}</p>
           {!restricted && tested[id] && <p>Experimental · {tested[id]}</p>}
+          {!checking && last && <p>{last.runnerVersion && 'CLI '+last.runnerVersion+' · '}
+            {last.requests === null ? 'Provider request count unknown' : last.requests + (last.requests===1?' provider request':' provider requests')}</p>}
+          {excluded && enabled && !restricted && <p>Unavailable for this project. Refresh discovery to check again.</p>}
+          <div className="agent-actions">
+            {checking ? cancel && <button type="button" className="task-link" disabled={stopping} onClick={() => void cancel()}>Cancel {live?'test':'check'}</button> :
+              <>
+                {setup.assign && <button className="task-link use-agent" type="button" disabled={!!pending || cannotUse}
+                  aria-label={'Use '+runners[id]+' for task'} onClick={() => setup.assign?.(id)}>
+                  {setup.assigned===id ? 'Use selected agent' : 'Use for task'}</button>}
+                {enabled && !missing && quick && <button type="button" className="task-link" disabled={!!pending}
+                  aria-label={'Check ' + runners[id]} onClick={() => void test(id,false)}>Check</button>}
+                {enabled && !missing && <button type="button" className="task-link" disabled={!!pending}
+                  aria-label={'Test ' + runners[id]} onClick={() => void test(id)}>Test</button>}
+              </>}
+          </div>
         </div>;
       })}
 

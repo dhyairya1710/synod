@@ -63,6 +63,23 @@ afterEach(() => {
 });
 
 describe('browser workspace lifecycle', () => {
+  it('stops a first message during creation without losing the draft or dispatching later', async () => {
+    const { session, api, snapshot, release } = await start();
+    const created = deferred<Conversation>();
+    api.create.mockReturnValueOnce(created.promise);
+    await session.select(null);
+    session.draft('Fix pagination');
+    const sending = session.send('Fix pagination');
+    expect(snapshot().creating).toBe(true);
+    await session.stop();
+    expect(snapshot().creating).toBe(false);
+    created.resolve(thread(a));
+    await sending;
+    expect(api.send).not.toHaveBeenCalled();
+    expect(snapshot().drafts['']).toBe('Fix pagination');
+    release();
+  });
+
   it('keeps metadata checks and verified replies scoped to the selected model', async () => {
     const { session, snapshot, api, release } = await start();
     expect(snapshot().modelStatus).toBeUndefined();

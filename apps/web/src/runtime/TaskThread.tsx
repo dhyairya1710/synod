@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ChevronLeft, ChevronRight, CircleCheck, Copy, FileDiff, GitBranch, ListChecks, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { SynodMark } from '@synod/ui/components/SynodMark';
+import { Assignment } from './TaskComposer';
 import { checks, profiles, runners, stages, taskMessage, type Task } from '../adapters/webTasks';
 import type { TaskCommand } from './useProjectTasks';
 
@@ -13,6 +14,24 @@ const usage = (t:Task) => Math.max(t.charged ?? 0, t.estimated, t.reported);
 const inputTokens = (t:Task) => t.last_reported_input || t.last_input;
 const localPlan = (c:Task['config']) => c.mode === 'custom' && c.limitToPins && c.profile === 'efficient';
 
+function currentStep(t:Task) {
+  if (t.status !== 'running') return stages[t.status];
+  const event = t.events.at(-1) ?? '';
+  if (event.startsWith('Reading committed')) return 'Reading committed paths';
+  if (event.startsWith('Running approved checks')) return 'Running approved checks';
+  if (event.startsWith('plan ·')) return 'Boss is planning';
+  if (event.startsWith('implement ·')) return 'Preparing edits';
+  if (event.startsWith('repair ·')) return 'Repairing a failed check';
+  if (event.startsWith('review ·')) return 'Reviewing changes';
+  return stages.running;
+}
+
+function requestSummary(t:Task) {
+  const locallyBlocked = t.calls===1 && !t.reported_calls && t.events.some(e=>e.endsWith(' provider=none'));
+  if (locallyBlocked || !t.calls) return '0 provider requests';
+  return t.calls + (t.calls === 1 ? ' attempt' : ' attempts');
+}
+
 function Usage({task:t}: {task:Task}) {
   return <div className="task-usage">
     <h3>Last request</h3>
@@ -24,7 +43,7 @@ function Usage({task:t}: {task:Task}) {
     <p>{count(usage(t))} of {count(t.config.budget)} tokens counted</p>
     <dl>
       <dt>Synod message estimate</dt><dd>~{count(t.estimated)}</dd>
-      <dt>Requests</dt><dd>{t.calls}</dd>
+      <dt>Runner attempts</dt><dd>{t.calls}</dd>
       <dt>Requests with usage data</dt><dd>{t.reported_calls ?? 0}</dd>
       <dt>Reported input</dt><dd>{t.reported_calls ? count(t.reported_input ?? 0) : 'Unknown'}</dd>
       <dt>Reported output</dt><dd>{t.reported_calls ? count(t.reported_output ?? 0) : 'Unknown'}</dd>
@@ -178,9 +197,10 @@ export function TaskThread({ task:t, busy, act, draft, change, fresh, changes }:
       <div className="task-scroll">
         <div className="task-stream">
           <div className="task-user">{t.goal}</div>
-          <div className="task-agent"><SynodMark/>Synod <small>{runners[t.config.planner]}{t.config.planner !== t.config.runner && t.config.mode !== 'ask' && ' → ' + runners[t.config.runner]}</small></div>
-          <h2 role="status">{stages[t.status]}</h2>
-          {active && <p>{t.events.at(-1) ?? 'Preparing the project…'}</p>}
+          <div className="task-agent"><SynodMark/>Boss AI</div>
+          <Assignment config={t.config}/>
+          <h2 role="status">{currentStep(t)}</h2>
+          {active && !t.events.at(-1)?.startsWith('runner=') && <p>{t.events.at(-1) ?? 'Preparing the project…'}</p>}
           {t.error && <p role="alert">{taskMessage(t.error)}</p>}
           {t.plan && <p>{t.plan}</p>}
           {t.paths.length>0 && <ul className="task-paths">{t.paths.map(path => <li key={path}><code>{path}</code></li>)}</ul>}
@@ -229,7 +249,7 @@ export function TaskThread({ task:t, busy, act, draft, change, fresh, changes }:
           <button type="submit" disabled={busy || !draft.trim()} aria-label="Request revision and rerun checks"
             className="synod-button synod-primary"><ArrowUp size={17}/></button>
         </form>}
-        <button type="button" className="task-link" onClick={() => show('Usage')}>Input {!t.last_reported_input && '~'}{context}% · {t.calls} {t.calls === 1 ? 'request' : 'requests'} · {!t.reported_calls && '~'}{count(usage(t))} tokens</button>
+        <button type="button" className="task-link" onClick={() => show('Usage')}>Input {!t.last_reported_input && '~'}{context}% · {requestSummary(t)} · {!t.reported_calls && '~'}{count(usage(t))} tokens</button>
       </div>
     </div>
     {panel && (openModal ? <dialog ref={modal} className="task-sheet task-modal" aria-label="Task details" closedby="any"

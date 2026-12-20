@@ -1,67 +1,64 @@
-"""Opt-in Windows test. Only select a disposable folder in our Synod child dialog."""
+"""Windows opt-in. Only touch a uniquely titled dialog in this test's own host."""
 import ctypes
 from ctypes import wintypes
-import subprocess as sp
 import time
 
 user = ctypes.windll.user32
 callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+PRIMARY = 'Synod - Choose trusted project'
+MANUAL = 'Synod - Confirm trusted project'
 
 
-def window_class(hwnd):
-    name = ctypes.create_unicode_buffer(80)
-    user.GetClassNameW(hwnd, name, len(name))
-    return name.value
-
-
-def find_chooser(expected_pid):
-    found = set()
+def find_chooser(expected_pid, title=PRIMARY):
+    found = []
 
     @callback
     def window(hwnd, _):
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value != expected_pid or window_class(hwnd) != '#32770':
-            return True
-
-        @callback
-        def child(handle, _):
-            label = ctypes.create_unicode_buffer(320)
-            user.SendMessageW(handle, 0xD, len(label), label)  # WM_GETTEXT
-            if label.value.startswith('Allow Synod to read this trusted project'):
-                found.add(hwnd)
-            return True
-        user.EnumChildWindows(hwnd, child, 0)
+        if pid.value == expected_pid and user.IsWindowVisible(hwnd):
+            name = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, name, len(name))
+            if name.value == title:
+                found.append(hwnd)
         return True
 
     user.EnumWindows(window, 0)
+    assert len(found) < 2, 'duplicate picker'
     return found
 
 
-def choose_project(page, server_pid, root):
-    command = (f"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={server_pid}' "
-               "| Where-Object Name -eq powershell.exe).ProcessId")
-    pid = int(sp.check_output(['powershell.exe', '-NoProfile', '-Command', command],
-                              creationflags=sp.CREATE_NO_WINDOW).strip())
-    for _ in range(80):
-        handles = find_chooser(pid)
-        if handles:
-            break
+def dialog(pid, title=PRIMARY, previous=None):
+    until = time.monotonic() + 25
+    while time.monotonic() < until:
+        handles = find_chooser(pid, title)
+        if handles and handles[0] != previous:
+            return handles[0]
         time.sleep(.1)
-    assert len(handles) == 1
-    hwnd = handles.pop()
+    raise TimeoutError('No host-owned chooser')
+
+
+def enter_folder(hwnd, root):
     edits = []
 
     @callback
     def control(handle, _):
-        if window_class(handle) == 'Edit':
+        name = ctypes.create_unicode_buffer(80)
+        user.GetClassNameW(handle, name, len(name))
+        if name.value == 'Edit' and user.IsWindowVisible(handle):
             edits.append(handle)
         return True
 
+    time.sleep(.45)
     user.EnumChildWindows(hwnd, control, 0)
-    assert len(edits) == 1
-    user.SendMessageW(edits[0], 0xC, 0, ctypes.c_wchar_p(str(root)))  # WM_SETTEXT
-    time.sleep(1)
-    user.SendMessageW(user.GetDlgItem(hwnd, 1), 0xF5, 0, 0)  # BM_CLICK, IDOK
-    page.get_by_label('Coding agent', exact=True).wait_for(timeout=20000)
+    assert len(edits) == 1, 'unexpected folder input controls'
+    assert user.SendMessageW(edits[0], 0xC, 0, ctypes.c_wchar_p(str(root)))
+    time.sleep(.65)
+    ok = user.GetDlgItem(hwnd, 1)
+    assert ok and user.PostMessageW(ok, 0xF5, 0, 0)
+
+
+def choose_project(page, server_pid, root):
+    enter_folder(dialog(server_pid), root)
+    page.get_by_label('Coding agent', exact=True).wait_for(timeout=25000)
     assert page.evaluate("window.synodWeb.workspace.info().then(r=>r.name)") == root.name

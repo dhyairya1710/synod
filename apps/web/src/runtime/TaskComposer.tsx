@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, FlaskConical, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { SynodMark } from '@synod/ui/components/SynodMark';
-import { runnerResult, type RunnerChecks } from './runnerStatus';
+import { blocked, runnerResult, type RunnerChecks } from './runnerStatus';
 import { defaults, validateConfig } from '../adapters/webTasks';
 import { modes, profiles, runners, type Config, type Library, type Runner } from '../adapters/webTasks';
 
@@ -87,7 +87,18 @@ function Options({ initial, agents, apply, close }: {
   </dialog>;
 }
 
-export function TaskComposer({ library, draft, change, settings, save, busy, start, retry, select, back, setup, readiness }: {
+export function Assignment({config:c}:{config:Config}) {
+  return <div className="boss-assignment" aria-label="Task roles" role="group">
+    <span>Boss · Planner <b>{c.mode==='custom' && c.limitToPins && c.profile==='efficient' ? 'Pinned scope' : runners[c.planner]}</b></span>
+    {c.mode!=='ask' && <>
+      <span>Implementer <b>{runners[c.runner]}</b></span>
+      <span>Reviewer <b>{c.profile==='efficient' ? 'You' : runners[c.reviewer] + ' + you'}</b></span>
+    </>}
+  </div>;
+}
+
+export function TaskComposer({ library, draft, change, settings, save, busy, start, retry, select, back, setup, readiness, swapDraft }: {
+  swapDraft?():void;
   readiness: Pick<RunnerChecks, 'model' | 'status'>;
   setup?(): void;
   library: Library; draft: string; change(text: string): void;
@@ -101,13 +112,20 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
   // Never silently replace a saved runner or switch an old check to another command.
   const c: Config = saved.mode === 'autonomous' ? {...saved, mode:'guided'} : saved;
   const names = {...runners};
+  const status = (id:Runner) => readiness.status(id,id===c.runner ? c.model : undefined);
+  const eligible = agents.filter(id => !blocked(status(id)));
+  // The model editor must stay usable after the provider rejects a model.
+  const configurable = agents.filter(id => eligible.includes(id) || status(id)==='agent_model' || status(id)==='agent_broker_model');
   for (const id of agents) {
-    const result = readiness.status(id, id === c.runner ? c.model : undefined);
+    const result = status(id);
     if (id !== 'codex-api' && id !== 'local') names[id] += ' · Trusted';
     names[id] += ' · ' + runnerResult(id,result).label;
     if (id !== 'codex' && id !== 'local') names[id] += ' · Experimental';
   }
-  const problem = !git ? 'Install Git to start a project task.' :
+  const denied = [c.planner,c.runner,...(c.profile==='efficient'?[]:[c.reviewer])]
+    .find(id=>agents.includes(id) && !eligible.includes(id));
+  const problem = denied ? runners[denied] + ' · ' + runnerResult(denied,status(denied)).detail :
+    !git ? 'Install Git to start a project task.' :
     c.mode !== 'ask' && library.isolatedNode === false ? 'Isolated checks need Windows and Node 24 or newer. Choose Ask for a plan only.' :
     c.mode !== 'ask' && c.check !== 'node' ? 'Choose Node tests. Other checks are paused until they can run in isolation.' : validateConfig(c,agents);
   const bytes = new TextEncoder().encode(draft).length;
@@ -118,8 +136,10 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
   return <section className="task-compose">
     <div className="task-welcome">
       <SynodMark/>
-      <h1>What should change?</h1>
-      <p>Start from the latest local commit. Uncommitted changes stay out of this task.</p>
+      <h1>Plan with Boss AI</h1>
+      <p>Review your request and team. Boss starts from the latest local commit and leaves uncommitted changes out.</p>
+      <Assignment config={c}/>
+      {swapDraft && <button type="button" className="task-link" onClick={swapDraft}>Switch to previous draft</button>}
       <form className="task-input" onSubmit={e => { e.preventDefault(); if (valid) start(c); }}>
         <textarea aria-label="Project task" rows={3} autoFocus value={draft} disabled={busy} onChange={e => change(e.target.value)}
           placeholder="Describe a bug, a feature or a test to add…"
@@ -129,7 +149,7 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
             }
           }} />
         <div className="task-tools">
-          <div className="task-pick agent-pick"><span>Coding agent</span><Picker label="Coding agent" options={names} available={agents}
+          <div className="task-pick agent-pick"><span>Coding agent</span><Picker label="Coding agent" options={names} available={eligible}
             value={c.runner} onChange={runner => save({ ...c, runner, model: runner === 'local' ? readiness.model(runner) : '',
               ...(c.profile !== 'custom' && { planner:runner, reviewer:runner }) })}/><ChevronDown size={13}/></div>
           <div className="task-pick"><ShieldCheck size={15}/><Picker label="Autonomy" options={modes} available={['guided','custom','ask']} value={c.mode}
@@ -156,6 +176,6 @@ export function TaskComposer({ library, draft, change, settings, save, busy, sta
       </div>
       <button className="task-link" type="button" onClick={back}>Back to chat</button>
     </div>
-    {options && <Options initial={c} agents={agents} close={() => configure(false)} apply={save}/>}
+    {options && <Options initial={c} agents={configurable} close={() => configure(false)} apply={save}/>}
   </section>;
 }

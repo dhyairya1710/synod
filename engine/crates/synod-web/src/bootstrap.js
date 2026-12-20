@@ -14,7 +14,7 @@
       // A no-referrer policy can turn the same-origin POST's Origin into "null".
       credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
       signal: AbortSignal.timeout(listener ? 150_000 :
-        path === 'workspace/open' || path === 'workspace/agents/check' ? 120_000 : path.startsWith('workflows/roles') || path === 'preferences/chat-model/check' ? 24_000 : 8_000),
+        ['workspace/open','workspace/confirm','workspace/agents/check','workspace/agents/eligibility'].includes(path) ? 75_000 : path.startsWith('workflows/roles') || path === 'preferences/chat-model/check' ? 24_000 : 8_000),
     }).catch(() => { throw failure(offline); });
     if (response.status === 401 || response.status === 403) throw failure('authentication');
     if (!response.ok) {
@@ -124,6 +124,10 @@
   });
   const workspace = Object.freeze({
     open: async () => (await ready)('workspace/open', 'POST'),
+    opening: async () => (await ready)('workspace/open', 'GET'),
+    confirm: async () => (await ready)('workspace/confirm', 'POST'),
+    eligibility: async (runner, model) => (await ready)('workspace/agents/eligibility', 'POST', { runner, model }),
+    cancelProbe: async () => (await ready)('workspace/agents/cancel', 'POST'),
     probe: async (runner, model) => (await ready)('workspace/agents/check', 'POST', { runner, model }),
     agents: async () => (await ready)('workspace/agents', 'GET'),
     tasks: async input => (await ready)('workflows/tasks', input ? 'POST' : 'GET', input),

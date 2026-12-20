@@ -21,7 +21,7 @@ import { useRunnerChecks } from './runnerStatus';
 import { TaskComposer } from './TaskComposer';
 import { TaskThread } from './TaskThread';
 import { useProjectTasks } from './useProjectTasks';
-import { stages, type Config } from '../adapters/webTasks';
+import { defaults, stages, type Config, type Runner } from '../adapters/webTasks';
 import './BrowserWorkspace.css';
 import './Tasks.css';
 
@@ -98,10 +98,17 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     view.change('chat');
     tasks.select(id);
   }
-  async function newTask(seed?: string) {
+  const handoff = useRef<string | undefined>(undefined);
+  const [alternateDraft,setAlternateDraft] = useState('');
+  async function newTask(seed?: string, alternate = false) {
     mobile.current?.close();
-    if (!tasks.active && !await tasks.pick()) return;
-    if (seed) setDrafts(old => ({ ...old, '': old[''] || seed }));
+    handoff.current = seed;
+    if (!tasks.active && !await tasks.pick(alternate)) return;
+    if (seed) {
+      const prior = drafts[''];
+      if (prior && prior !== seed) setAlternateDraft(prior);
+      setDrafts(old => ({ ...old, '': seed }));
+    }
     showTask('');
   }
   function choose(id: string | null) {
@@ -134,7 +141,8 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const brand = <span className="synod-brand"><SynodMark/>Synod</span>;
   const projectName = tasks.name || 'Project';
   const taskEnabled = !!chat.tasks && (!!tasks.active || !!chat.openProject);
-  const taskLabel = tasks.picking ? 'Opening…' : tasks.active ? 'New task' : 'Open project';
+  const taskLabel = tasks.phase === 'choosing' ? 'Choose a folder…' : tasks.phase === 'opening' ? 'Opening folder…'
+    : tasks.phase === 'loading' ? 'Loading tasks…' : tasks.active ? 'New task' : 'Open project';
   const matches = tasks.library?.history.filter(item => item.goal.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
   const groups = groupConversationsByRecency(data.summaries.filter(item =>
     item.title.toLowerCase().includes(query.trim().toLowerCase())));
@@ -202,6 +210,28 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
     </aside>
   );
   const thread = active ? data.threads[active] : null;
+  const chatDraft = state.drafts[active ?? '']?.trim();
+  const message = chatDraft || thread?.messages.findLast(m => m.role==='user')?.content;
+  const assignment = useRef(0);
+  function closeSetup() {
+    assignment.current++;
+    setSettings(undefined);
+  }
+  async function assign(runner:Runner) {
+    const request = ++assignment.current;
+    const model = checks.model(runner);
+    if (checks.quick && !['eligible','verified'].includes(checks.status(runner) ?? '')) {
+      const result = await checks.test?.(runner,false,model);
+      if (request !== assignment.current || result?.status !== 'eligible') return;
+    }
+    const previous = config ?? defaults([runner]);
+    const keepRoles = previous.profile === 'custom';
+    saveConfig({...previous, runner, model, ...(keepRoles ? {} : {
+      planner:runner,reviewer:runner,plannerModel:'',reviewerModel:''
+    })});
+    setSettings(undefined);
+    if (tasks.selected !== '') await newTask(message);
+  }
   const configured = model.startsWith('@codex/') || chat.provider.valid;
   const ready = configured && validModel(model);
   const reason = !configured ? 'Sending is disabled. Fix your provider in Advanced setup.'
@@ -212,6 +242,7 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
   const body = current ? <TaskThread key={current.id + review.revision} changes={review.id === current.id} task={current} busy={tasks.busy} act={tasks.act}
       draft={draft} change={change} fresh={() => void newTask()} />
     : tasks.selected === '' && tasks.library ? <TaskComposer library={tasks.library} readiness={checks}
+      swapDraft={alternateDraft ? () => { change(alternateDraft); setAlternateDraft(draft); } : undefined}
       draft={draft} change={change} settings={config} save={saveConfig} back={() => tasks.select()}
       setup={() => setSettings('agents')} retry={tasks.retry} select={showTask} busy={tasks.busy}
       start={c => void tasks.act({action:'start',goal:draft.trim(),config:c}).then(value => { if(value) change(''); })} />
@@ -240,9 +271,19 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
           ...data.summaries.map(item => ({ label: item.title, detail: 'Chat', run: () => choose(item.id) })),
         ]}
         notice={<>
+          {tasks.phase && <div className="task-notice" role="status">{
+            tasks.phase==='choosing' ? tasks.fallback ? 'Enter a project folder in the Windows prompt and confirm access.' :
+            'Choose a project in the Windows dialog. If it is behind this window, use Alt+Tab. Esc cancels.' :
+            tasks.phase==='opening' ? 'Opening the selected folder…' : 'Folder authorized. Loading project tasks…'
+          }</div>}
           {tasks.error && <div className="task-notice" role="alert">
             <span>{tasks.error}</span>
             {tasks.active && <button className="task-link" onClick={tasks.retry}>Refresh</button>}
+            {!tasks.active && <>
+              <button className="task-link" onClick={() => void newTask(handoff.current)}>Retry</button>
+              {chat.tasks?.canConfirm && <button className="task-link" onClick={() => void newTask(handoff.current,true)}>Enter folder path</button>}
+              <details><summary>PowerShell recovery</summary><code>synod ui --workspace "path"</code></details>
+            </>}
             <ActionButton className="synod-icon-button" aria-label="Dismiss project alert" onClick={tasks.dismiss}><X size={16}/></ActionButton>
           </div>}
           {state.notice && <div className="synod-error-banner" role="alert">{state.notice}
@@ -257,10 +298,11 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
               draft={state.drafts[active ?? ''] ?? ''} onDraftChange={session.draft} inputRef={input}
               repoPath={label} onEditLabel={editLabel}
               providerStatus={{ available: ready, model, reason }}
-              projectAction={taskEnabled && <button type="button" className="chat-project" disabled={tasks.busy || tasks.picking}
-                onClick={() => void newTask(state.drafts[active ?? '']?.trim())}>
+              projectAction={taskEnabled && <button type="button" className="chat-project" disabled={tasks.busy || tasks.picking || streaming || state.creating}
+                title={message ? 'Review your message as a project task before planning' : 'Prepare a project task with Boss AI'}
+                onClick={() => void newTask(message)}>
                 {tasks.active ? <GitBranch size={15}/> : <FolderOpen size={15}/>}
-                {tasks.active ? 'Use draft in task' : 'Open project with draft'}
+                {tasks.active ? 'Boss AI' : 'Boss AI · Open project'}
               </button>}
               onStartWorkflow={runs && (seed => { runs.compose(seed); view.change('ide'); })}
               onOpenSettings={openSettings}
@@ -311,17 +353,19 @@ export function BrowserWorkspace({ chat, online, children, project, workflows }:
       </dialog>
       {settings && <ModelDialog startAgents={settings === 'agents'} setup={{
           checks,
+          assigned:config?.runner, available:tasks.library?.agents,
+          assign: taskEnabled && !tasks.busy && !tasks.picking ? id => void assign(id) : undefined,
           project: tasks.active ? projectName : undefined,
           launch: taskEnabled && !tasks.busy && !tasks.picking ? () => {
-            setSettings(undefined);
-            void newTask();
+            closeSetup();
+            void newTask(message);
           } : undefined,
           refresh: tasks.retry,
           roles: tasks.active && runs && <BossComposer rolesOnly runs={runs} project={tasks.active}
             busy={tasks.busy || !!tasks.running} draft="" />,
         }} selected={model} chat={chat} checked={session.checked} save={session.saveModel}
         close={saved => {
-          setSettings(undefined);
+          closeSetup();
           if (saved) requestAnimationFrame(() => input.current?.focus());
         }} />}
       <dialog ref={confirm} className="synod-dialog web-delete" closedby="any" aria-labelledby="delete-heading">

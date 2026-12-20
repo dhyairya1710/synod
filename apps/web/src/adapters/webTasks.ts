@@ -73,15 +73,33 @@ export function parseTask(value: unknown, id?: string): Task {
   return value as unknown as Task;
 }
 
+export type OpeningStatus = 'idle' | 'choosing' | 'opening' | 'ready' | 'cancelled' | 'timeout' | 'denied' | 'busy' | 'launch_failed';
+const openingStatuses: readonly OpeningStatus[] = ['idle', 'choosing', 'opening', 'ready', 'cancelled', 'timeout', 'denied', 'busy', 'launch_failed'];
+export type ProbeResult = { status: string; runnerVersion?: string; requests: number | null; stage?: string; elapsedMs?: number };
+export function probeResult(raw: unknown): ProbeResult {
+  const { status, runnerVersion, requests, stage, elapsedMs } = response(raw);
+  check(typeof status === 'string' && /^[a-z_]{1,64}$/.test(status));
+  return {
+    status,
+    runnerVersion: typeof runnerVersion === 'string' && /^\d+\.\d+\.\d+$/.test(runnerVersion) ? runnerVersion : undefined,
+    requests: typeof requests === 'number' && natural(requests) ? requests : null,
+    stage: typeof stage === 'string' && /^[a-z_]{1,32}$/.test(stage) ? stage : undefined,
+    elapsedMs: typeof elapsedMs === 'number' && natural(elapsedMs) ? elapsedMs : undefined,
+  };
+}
 export function webTasks(wire?: ProjectTransport) {
   if (!wire?.tasks) return;
   const tasks = wire.tasks;
   return {
-    probe: wire.probe ? async (runner: Runner, model: string) => {
-      const {status} = response(await wire.probe!(runner,model));
-      check(typeof status === 'string');
-      return status;
+    opening: wire.opening ? async (): Promise<OpeningStatus> => {
+      const { status } = response(await wire.opening!());
+      check(typeof status === 'string' && openingStatuses.some(item => item === status));
+      return status as OpeningStatus;
     } : undefined,
+    canConfirm: !!wire.confirm,
+    probe: wire.probe ? async (runner: Runner, model: string) => probeResult(await wire.probe!(runner,model)) : undefined,
+    eligibility: wire.eligibility ? async (runner: Runner, model: string) => probeResult(await wire.eligibility!(runner,model)) : undefined,
+    cancelProbe: wire.cancelProbe ? async () => response(await wire.cancelProbe!()).cancelled === true : undefined,
     discover: wire.agents ? async () => parseDiscovery(await wire.agents!()) : undefined,
     async list(): Promise<Library> {
       const { history, agents, git, isolatedNode } = response(await tasks());
@@ -140,7 +158,10 @@ const messages: Record<string,string> = {
   stale_revision: 'The project or task revision changed. Reload the task and check the current Git base.',
   invalid_input: 'Check the goal, selected agents, token limits and pinned paths.',
   selection_cancelled: 'No folder selected.',
-  workspace_unavailable: 'Unable to open this project. You can launch Synod with synod ui --workspace "path".',
+  selection_timeout: 'The Windows folder dialog timed out. Choose again or enter the folder in the Windows prompt.',
+  selection_failed: 'Windows could not start the folder dialog. Try the alternate Windows prompt.',
+  workspace_unavailable: 'Synod could not read this folder. Check folder permissions or choose a different local folder.',
+  workspace_busy: 'Another operation has this project open. Finish it or close the other Synod session, then retry.',
   interrupted: 'Synod stopped before the task completed. Inspect the last known activity before starting again.',
 };
 export function taskMessage(error: unknown) {

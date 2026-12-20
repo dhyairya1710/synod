@@ -30,7 +30,7 @@ const flags = [
 export type WebCapabilities = Readonly<Record<typeof flags[number], boolean>>;
 export interface WebChat {
   tasks?: TaskAPI;
-  openProject?: () => Promise<{ project: NonNullable<ReturnType<typeof webProject>>; workflows?: ReturnType<typeof webWorkflows> }>;
+  openProject?: (fallback?: boolean) => Promise<{ project: NonNullable<ReturnType<typeof webProject>>; workflows?: ReturnType<typeof webWorkflows> }>;
   api: ReturnType<typeof webConversation>;
   preferences: ReturnType<typeof modelPreferences>;
   provider: ProviderInfo;
@@ -113,9 +113,15 @@ async function check(transport: WebTransport, previous: WebStatus, current: () =
     const workflows = project && capabilities.workflows ? webWorkflows(transport.workflows, capabilities.fileModification) : undefined;
     return { ...connected, project, workflows, chat: {
       tasks: prior?.tasks ?? webTasks(transport.workspace),
-      openProject: transport.workspace?.open ? async () => {
-        const opened = response(await transport.workspace!.open!());
-        assertValid(opened.opened === true);
+      openProject: transport.workspace?.open ? async fallback => {
+        const wire = transport.workspace!;
+        const launch = fallback ? wire.confirm : wire.open;
+        assertValid(launch);
+        // A previous confirmation may have succeeded just before a disconnect.
+        if (!wire.opening || response(await wire.opening()).status !== 'ready') {
+          const opened = response(await launch());
+          assertValid(opened.opened === true);
+        }
         const fresh = await read(transport, 'capabilities');
         const granted = fresh.workspaceInspection === true && webProject(transport.workspace);
         assertValid(granted);

@@ -294,6 +294,7 @@ export function chatSession({ api, preferences }: WebChat) {
       (!id && state.creating);
   }
 
+  let creation = 0;
   async function send(content: string, regenerate = false, workspace?: string) {
     let id = state.active ?? '';
     if (blocked(id) || retrying.has(id)) return;
@@ -330,16 +331,17 @@ export function chatSession({ api, preferences }: WebChat) {
     if (!id) {
       const revision = epoch;
       const version = navigation;
+      const attempt = ++creation;
       update({ creating: true, notice: '' });
       try {
         const created = await api.create(workspace);
-        if (revision !== epoch) return;
+        if (revision !== epoch || attempt !== creation) return;
         id = created.id;
         update({ data: upsertConversationRecord(state.data, created), creating: false,
           active: version === navigation ? id : state.active,
           drafts: { ...state.drafts, '': state.drafts[''] === original ? '' : state.drafts[''] } });
       } catch (error) {
-        if (revision === epoch) update({ creating: false, notice: chatError(error).message });
+        if (revision === epoch && attempt === creation) update({ creating: false, notice: chatError(error).message });
         return;
       }
     } else if (!regenerate) {
@@ -371,6 +373,11 @@ export function chatSession({ api, preferences }: WebChat) {
 
   async function stop() {
     const id = state.active;
+    if (!id && state.creating) {
+      creation++;
+      update({ creating:false });
+      return;
+    }
     if (!id || stopping.has(id)) return;
     stopping.add(id);
     const revision = epoch;

@@ -908,7 +908,14 @@ impl Task {
             };
             let stage = trace.stage(role);
             let version_ms = trace.version_ms.unwrap_or_default();
-            self.event(host,format!("runner={runner} version={version} stage={stage} elapsed_ms={} exit={exit} outcome={outcome} version_ms={version_ms}",start.elapsed().as_millis()))?;
+            let provider = if !trace.attempted {
+                "none"
+            } else if result.is_ok() {
+                "reply"
+            } else {
+                "unconfirmed"
+            };
+            self.event(host,format!("runner={runner} version={version} stage={stage} elapsed_ms={} exit={exit} outcome={outcome} version_ms={version_ms} provider={provider}",start.elapsed().as_millis()))?;
             result?
         };
         let extra = reply.input.saturating_sub(required);

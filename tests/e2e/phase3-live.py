@@ -107,8 +107,9 @@ def open_page(link):
     report['detected']=True
     save()
 
-def activate(goal, pinned=False, model=model, retries=None):
-    button('New task').click()
+def activate(goal, pinned=False, model=model, retries=None, handoff=False):
+    if not handoff:
+        button('New task').click()
     picker=page.get_by_label('Coding agent',exact=True)
     if runner != 'codex':
         picker.select_option('codex')
@@ -134,7 +135,13 @@ def activate(goal, pinned=False, model=model, retries=None):
             page.get_by_label('Restrict discovery and edits to pinned paths').check()
         page.get_by_label('Automatic repairs').select_option(str(retries if retries is not None else 2))
         button('Save settings').click()
-    page.get_by_role('textbox', name='Project task', exact=True).fill(goal)
+    field=page.get_by_role('textbox', name='Project task', exact=True)
+    if handoff:
+        assert field.input_value()==goal
+        assert not page.evaluate('window.synodWeb.workspace.tasks().then(r=>r.history.length)')
+        page.screenshot(path=output.with_suffix('.draft.png'), animations='disabled')
+    else:
+        field.fill(goal)
     button('Create plan').click()
 
 def child(pid):
@@ -276,9 +283,20 @@ def provider_failure():
         assert not git('branch','--list','synod/*')
 
 def workflow():
-    with serve(binary, root, env, kill=True) as (_, link):
-        open_page(link)
-        activate(goal)
+    handoff=os.environ.get('SYNOD_BOSS_ENTRY')=='1'
+    ids=[]
+    with serve(binary, root, env, kill=True, grant=not handoff, on_launch=ids.append) as (_, link):
+        if handoff:
+            from windows_picker import choose_project
+            page.goto(link)
+            page.locator('.chat-shell textarea').first.fill(goal)
+            button('Boss AI · Open project').click()
+            choose_project(page,ids[0],root)
+            report['detected']=runner in page.evaluate('window.synodWeb.workspace.tasks().then(r=>r.agents)')
+            assert report['detected']
+        else:
+            open_page(link)
+        activate(goal,handoff=handoff)
         page.locator('.task-thread').wait_for()
         t = wait_task()
         record('discovery', t)
@@ -306,6 +324,8 @@ def workflow():
         assert [t['config'][k] for k in ('planner','runner','reviewer')]==expected
         assert t['config']['model']==model and t['config']['mode']=='guided'
         report['plan'] = t['plan']
+        if handoff:
+            page.screenshot(path=output.with_suffix('.plan.png'), animations='disabled')
         assert_stale('approve', t, version=t['version']-1)
         assert not t['tree']
         button('Approve plan and run').click()
