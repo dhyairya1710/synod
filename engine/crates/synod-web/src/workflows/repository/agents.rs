@@ -305,16 +305,29 @@ pub(crate) fn probe(
     chat: &synod_conversation::Service,
     input: Probe,
     cancel: &CancellationToken,
+    quick: bool,
 ) -> Value {
     let start = std::time::Instant::now();
-    let mut trace = Trace::default();
+    let mut trace = Trace {
+        quick,
+        ..Default::default()
+    };
     let status = check_reply(chat, &input, cancel, &mut trace)
         .err()
-        .unwrap_or("verified");
-    if !RUNNERS.contains(&input.runner.as_str()) {
-        return json!({"status":status});
-    }
-    json!({"status":status, "runner":input.runner, "stage": trace.stage("generation"),
+        .unwrap_or(if quick { "eligible" } else { "verified" });
+    let requests = if !trace.attempted {
+        Some(0)
+    } else if status == "verified" {
+        Some(1)
+    } else {
+        None
+    };
+    let runner = if RUNNERS.contains(&input.runner.as_str()) || input.runner == "local" {
+        &input.runner
+    } else {
+        ""
+    };
+    json!({"status":status, "runner":runner, "stage": trace.stage("generation"),"attempted":trace.attempted,"requests":requests,
            "runnerVersion":trace.version, "elapsedMs":start.elapsed().as_millis(),
            "versionMs":trace.version_ms, "exit":trace.exit})
 }
@@ -329,11 +342,16 @@ fn check_reply(
     if invalid_model(model) {
         return Err("agent_model");
     }
+    cancel.check().map_err(|_| "cancelled")?;
     let prompt = "Return only the word OK. Do not use any tools.";
     let text = if runner == "local" {
         if model.is_empty() || model.starts_with('@') || chat.workflow_origin().is_none() {
             return Err("agent_model");
         }
+        if trace.quick {
+            return Ok(());
+        }
+        trace.attempted = true;
         tokio::runtime::Handle::current()
             .block_on(agent::complete_with_usage(
                 chat,
@@ -351,13 +369,13 @@ fn check_reply(
             prompt,
             cancel,
             trace,
-            Duration::from_secs(70),
+            Duration::from_secs(30),
         )?
         .text
     } else {
         return Err("agent_unavailable");
     };
-    if text.trim() == "OK" {
+    if trace.quick || text.trim() == "OK" {
         Ok(())
     } else {
         Err("invalid_response")
@@ -366,6 +384,8 @@ fn check_reply(
 
 #[derive(Default)]
 struct Trace {
+    quick: bool,
+    attempted: bool,
     version: String,
     exit: Option<i32>,
     version_ms: Option<u128>,
@@ -565,15 +585,29 @@ fn invoke(
     trace.version_ms = Some(start.elapsed().as_millis());
     cancel.check().map_err(|_| "cancelled")?;
     admission?;
-    trace.exit = None;
-    trace.admitted = true;
-    #[cfg(windows)]
     if runner == "codex-api" {
         if !matches!(model, "" | "gpt-5.3-codex") {
             return Err("agent_broker_model");
         }
-        let (bytes, answer) =
-            git::sandbox::broker::run_turn(cancel, Path::new(cmd.get_program()), prompt, timeout)?;
+        #[cfg(all(windows, not(test)))]
+        if trace.quick {
+            git::sandbox::broker::check_credential()?;
+        }
+    }
+    if trace.quick {
+        return Ok(Reply::default());
+    }
+    trace.exit = None;
+    trace.admitted = true;
+    #[cfg(windows)]
+    if runner == "codex-api" {
+        let (bytes, answer) = git::sandbox::broker::run_turn(
+            cancel,
+            Path::new(cmd.get_program()),
+            prompt,
+            timeout,
+            &mut trace.attempted,
+        )?;
         trace.exit = Some(0);
         return verified_reply(&bytes, &answer);
     }
@@ -715,6 +749,8 @@ fn invoke(
     } else {
         single_process_output
     };
+    cancel.check().map_err(|_| "cancelled")?;
+    trace.attempted = true;
     let output = execute(cancel, &mut cmd, data.as_bytes(), timeout)
         .map_err(|e| launch_error(e.kind(), cancel.is_cancelled(), false))?;
     trace.exit = output.status.code();

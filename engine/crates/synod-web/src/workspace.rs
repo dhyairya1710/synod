@@ -41,7 +41,10 @@ pub(crate) fn limit(req: &Request) -> usize {
     if req.method() == Method::POST
         && matches!(
             req.uri().path(),
-            "/api/v1/workspace/list" | "/api/v1/workspace/read" | "/api/v1/workspace/agents/check"
+            "/api/v1/workspace/list"
+                | "/api/v1/workspace/read"
+                | "/api/v1/workspace/agents/check"
+                | "/api/v1/workspace/agents/eligibility"
         )
     {
         8192
@@ -85,8 +88,20 @@ pub(crate) fn failure(code: &str) -> Response {
     error(status, code)
 }
 
-pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Response> {
-    if req.uri().path() == "/api/v1/workspace/agents/check" && req.method() == Method::POST {
+pub(crate) async fn handle(
+    ctx: &std::sync::Arc<Context>,
+    req: Request,
+) -> Result<Response, Response> {
+    let route = req.uri().path();
+    if route == "/api/v1/workspace/agents/cancel" && req.method() == Method::POST {
+        let active = ctx.probing.lock().unwrap();
+        if let Some(token) = active.as_ref() {
+            token.cancel();
+        }
+        return Ok(reply(serde_json::json!({"cancelled":active.is_some()})));
+    }
+    let quick = route == "/api/v1/workspace/agents/eligibility";
+    if (quick || route == "/api/v1/workspace/agents/check") && req.method() == Method::POST {
         use synod_runtime::CancellationToken;
         struct Stop(CancellationToken);
         impl Drop for Stop {
@@ -96,22 +111,33 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
         }
         let max = limit(&req);
         let input = parse_json(req, max).await?;
-        let permit = ctx
-            .probing
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| failure("workspace_busy"))?;
-        let chat = ctx.chat.clone();
         let stop = Stop(CancellationToken::new());
         let token = stop.0.clone();
+        {
+            let mut active = ctx.probing.lock().unwrap();
+            if active.is_some() {
+                return Err(failure("workspace_busy"));
+            }
+            *active = Some(token.clone());
+        }
+        let host = ctx.clone();
         let job = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            crate::workflows::repository::agents::probe(&chat, input, &token)
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::workflows::repository::agents::probe(&host.chat, input, &token, quick)
+            }));
+            host.probing.lock().unwrap().take();
+            result.ok()
         });
-        let result = match tokio::time::timeout(std::time::Duration::from_secs(110), job).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => serde_json::json!({"status":"unverified"}),
-            Err(_) => serde_json::json!({"status":"timeout"}),
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(if quick { 30 } else { 60 }),
+            job,
+        )
+        .await
+        {
+            Ok(Ok(Some(result))) => result,
+            other => {
+                serde_json::json!({"status":if other.is_err(){"timeout"}else{"unverified"},"attempted":!quick,"requests":if quick{Some(0)}else{None}})
+            }
         };
         return Ok(reply(result));
     }
@@ -123,30 +149,54 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
         .await
         .map_err(|_| failure("workspace_unavailable"));
     }
-    if req.uri().path() == "/api/v1/workspace/open" && req.method() == Method::POST {
-        let _busy = ctx
-            .picking
-            .try_lock()
-            .map_err(|_| failure("workspace_busy"))?;
-        if ctx.workflows.get().is_some() {
-            return Err(failure("workspace_busy"));
+    let confirm = route == "/api/v1/workspace/confirm";
+    if route == "/api/v1/workspace/open" && req.method() == Method::GET {
+        let status = if ctx.workflows.get().is_some() {
+            "ready"
+        } else {
+            *ctx.picking.lock().unwrap()
+        };
+        return Ok(reply(serde_json::json!({"status":status})));
+    }
+    if (confirm || route == "/api/v1/workspace/open") && req.method() == Method::POST {
+        {
+            let mut state = ctx.picking.lock().unwrap();
+            if matches!(*state, "choosing" | "opening") || ctx.workflows.get().is_some() {
+                return Err(failure("workspace_busy"));
+            }
+            *state = "choosing";
         }
-        let profile = ctx.profile.clone();
-        let chat = ctx.chat.clone();
-        let service = tokio::task::spawn_blocking(move || {
-            let selected = pick_folder()?;
-            let workspace = std::sync::Arc::new(
-                Workspace::open(&selected).map_err(|_| "workspace_unavailable")?,
-            );
-            crate::workflows::Workflows::open(workspace, profile.as_deref(), chat)
-                .map_err(|_| "workspace_busy")
+        // The worker owns the reservation through publication, even on disconnect.
+        let host = ctx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let selected = picker::choose(confirm)?;
+                *host.picking.lock().unwrap() = "opening";
+                let workspace = std::sync::Arc::new(
+                    Workspace::open(&selected).map_err(|_| "workspace_unavailable")?,
+                );
+                let service = crate::workflows::Workflows::open(
+                    workspace,
+                    host.profile.as_deref(),
+                    host.chat.clone(),
+                )
+                .map_err(|_| "workspace_busy")?;
+                host.workflows.set(service).map_err(|_| "workspace_busy")
+            }))
+            .unwrap_or(Err("selection_failed"));
+            *host.picking.lock().unwrap() = match result {
+                Ok(()) => "ready",
+                Err("selection_cancelled") => "cancelled",
+                Err("selection_timeout") => "timeout",
+                Err("workspace_unavailable") => "denied",
+                Err("workspace_busy") => "busy",
+                _ => "launch_failed",
+            };
+            result
         })
         .await
-        .map_err(|_| failure("workspace_unavailable"))?
+        .map_err(|_| failure("selection_failed"))?
         .map_err(failure)?;
-        ctx.workflows
-            .set(service)
-            .map_err(|_| failure("workspace_busy"))?;
         return Ok(reply(serde_json::json!({"opened":true})));
     }
     let workspace = ctx
@@ -190,35 +240,10 @@ pub(crate) async fn handle(ctx: &Context, req: Request) -> Result<Response, Resp
 }
 
 #[cfg(windows)]
-fn pick_folder() -> Result<std::path::PathBuf, &'static str> {
-    use std::os::windows::process::CommandExt;
-    let system = std::env::var_os("SystemRoot").ok_or("workspace_unavailable")?;
-    let program = Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut command = std::process::Command::new(program);
-    command.creation_flags(0x08000000).args(["-NoProfile","-STA","-NonInteractive","-Command",r#"
-        Add-Type -AssemblyName System.Windows.Forms
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dialog.Description = 'Allow Synod to read this trusted project and propose edits for review.'
-        $dialog.ShowNewFolderButton = $false
-        if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.SelectedPath) }
-    "#]);
-    let out = synod_runtime::supervised_output(
-        &Default::default(),
-        &mut command,
-        &[],
-        std::time::Duration::from_secs(110),
-    )
-    .map_err(|_| "workspace_unavailable")?;
-    let path = std::path::PathBuf::from(
-        String::from_utf8(out.stdout).map_err(|_| "workspace_unavailable")?,
-    );
-    if !out.status.success() || !path.is_absolute() {
-        return Err("selection_cancelled");
-    }
-    Ok(path)
-}
+mod picker;
 #[cfg(not(windows))]
-fn pick_folder() -> Result<std::path::PathBuf, &'static str> {
-    Err("workspace_unavailable")
+mod picker {
+    pub fn choose(_: bool) -> Result<std::path::PathBuf, &'static str> {
+        Err("selection_failed")
+    }
 }

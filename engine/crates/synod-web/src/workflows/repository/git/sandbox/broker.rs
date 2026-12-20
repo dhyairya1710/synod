@@ -357,11 +357,17 @@ fn interruptible<T>(
         })
 }
 
+#[cfg(not(test))]
+pub(in crate::workflows::repository) fn check_credential() -> Result<()> {
+    credential().map(drop)
+}
+
 pub(in crate::workflows::repository) fn run_turn(
     cancel: &CancellationToken,
     exe: &Path,
     prompt: &str,
     limit: Duration,
+    attempted: &mut bool,
 ) -> Result<(Vec<u8>, Value)> {
     let deadline = Deadline {
         cancel,
@@ -378,7 +384,11 @@ pub(in crate::workflows::repository) fn run_turn(
         prompt,
         |_| {},
         command,
-        || interruptible(&deadline, request(key, prompt, deadline.remaining()?)),
+        || {
+            let remaining = deadline.remaining()?;
+            *attempted = true;
+            interruptible(&deadline, request(key, prompt, remaining))
+        },
     );
     deadline.remaining()?;
     result

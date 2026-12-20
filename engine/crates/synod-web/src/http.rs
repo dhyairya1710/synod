@@ -18,8 +18,8 @@ pub(crate) struct Context {
     pub chat: synod_conversation::Service,
     pub workflows: std::sync::OnceLock<Arc<workflows::Workflows>>,
     pub profile: Option<std::path::PathBuf>,
-    pub probing: std::sync::Arc<tokio::sync::Semaphore>,
-    pub picking: tokio::sync::Mutex<()>,
+    pub probing: std::sync::Mutex<Option<synod_runtime::CancellationToken>>,
+    pub picking: std::sync::Mutex<&'static str>,
     pub streams: Arc<tokio::sync::Semaphore>,
 }
 
